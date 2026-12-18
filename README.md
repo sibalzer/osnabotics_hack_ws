@@ -12,7 +12,7 @@ out of git.
 | Path in `src/` | Repository | Revision |
 |---|---|---|
 | `acorn_maize_racer_gazebo` | `unklar/acorn_maize_racer_gazebo` | `a7855d1` |
-| `ultimate_keyboard_teleop` | `unklar/ultimate_keyboard_teleop` | `c1f66d1` |
+| `ultimate_keyboard_teleop` | `unklar/ultimate_keyboard_teleop` | `8ec4425` |
 | `fre-acorn-differential-drive` | `osnabotics/fre-acorn-differential-drive` | `4a19ef3` |
 | `fre-roboteq` | `osnabotics/fre-roboteq` | `2c34a48` |
 | `rmagine` | `uos/rmagine` | `6c90cb8` |
@@ -26,6 +26,8 @@ The private `osnabotics` and `unklar` repositories require GitHub access.
 - Ubuntu 26.04 (Resolute)
 - ROS 2 Lyrical
 - Gazebo Sim 10
+- `ultimate_keyboard_teleop` is distro-agnostic and has also been built and
+  tested on ROS 2 Humble (Python 3.10) and Jazzy (Python 3.12)
 - NVIDIA driver and NVIDIA Container Toolkit for the Docker workflow
 - X11 display for the Gazebo GUI and RViz (XWayland works)
 - SSH access to the private repositories

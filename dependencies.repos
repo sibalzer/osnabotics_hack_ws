@@ -7,7 +7,7 @@ repositories:
   ultimate_keyboard_teleop:
     type: git
     url: git@github.com:unklar/ultimate_keyboard_teleop.git
-    version: c1f66d16c1d0ca013918ed68a6d8ada1c6fc81f2
+    version: 8ec442547d612d7f27ce79a744b5955b34590095
 
   fre-acorn-differential-drive:
     type: git

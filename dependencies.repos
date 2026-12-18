@@ -1,9 +1,4 @@
 repositories:
-  fre-acorn-task-maize-gazebo:
-    type: git
-    url: git@github.com:unklar/fre-acorn-task-maize-gazebo.git
-    version: 33cc187b30679479cedd69fddc0bc192245d65f1
-
   acorn_maize_racer_gazebo:
     type: git
     url: git@github.com:unklar/acorn_maize_racer_gazebo.git

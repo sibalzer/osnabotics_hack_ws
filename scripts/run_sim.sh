@@ -13,4 +13,4 @@ fi
 # shellcheck disable=SC1091
 source "${ROOT_DIR}/install/setup.bash"
 
-exec ros2 launch fre-acorn-task-maize-gazebo acorn_gazebo.launch.py "$@"
+exec ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py "$@"

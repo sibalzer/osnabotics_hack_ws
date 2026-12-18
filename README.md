@@ -11,7 +11,6 @@ out of git.
 
 | Path in `src/` | Repository | Revision |
 |---|---|---|
-| `fre-acorn-task-maize-gazebo` | `unklar/fre-acorn-task-maize-gazebo` | `33cc187` |
 | `acorn_maize_racer_gazebo` | `unklar/acorn_maize_racer_gazebo` | `a7855d1` |
 | `ultimate_keyboard_teleop` | `unklar/ultimate_keyboard_teleop` | `c1f66d1` |
 | `fre-acorn-differential-drive` | `osnabotics/fre-acorn-differential-drive` | `4a19ef3` |
@@ -63,7 +62,7 @@ Inside the container:
 ./scripts/setup.sh
 ./scripts/build.sh
 source install/setup.bash
-ros2 launch fre-acorn-task-maize-gazebo acorn_gazebo.launch.py
+ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py
 ```
 
 A convenience wrapper is also available:
@@ -93,7 +92,7 @@ If ROS 2 Lyrical and the system dependencies are already installed:
 ./scripts/setup.sh
 ./scripts/build.sh
 source install/setup.bash
-ros2 launch fre-acorn-task-maize-gazebo acorn_gazebo.launch.py
+ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py
 ```
 
 `setup.sh` is idempotent. It installs build/system dependencies, imports the
@@ -111,13 +110,13 @@ pinned repositories, and runs `rosdep install`.
 ```
 
 It also applies
-`src/fre-acorn-task-maize-gazebo/cmake/ament_target_dependencies_compat.cmake`,
+`src/acorn_maize_racer_gazebo/cmake/ament_target_dependencies_compat.cmake`,
 which is required on ROS 2 Lyrical because the upstream Roboteq packages
 still use the removed `ament_target_dependencies()` macro.
 
 ## Running
 
-Default simulation (GUI + RViz, all plants breakable, real-time profile):
+Default race-track simulation (GUI + RViz):
 
 ```bash
 ./scripts/run_sim.sh
@@ -129,22 +128,15 @@ Headless:
 ./scripts/run_sim.sh gui:=false rviz:=false
 ```
 
-Race-track simulation (separate package):
+`run_sim.sh` launches `acorn_maize_racer_gazebo`'s
+`acorn_race_track.launch.py`; see `src/acorn_maize_racer_gazebo/README.md`
+for the track arguments and defaults.
 
-```bash
-ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py
-```
-
-The default `fre-acorn-task-maize-gazebo` profile uses plant-physics LOD,
-10 Hz camera updates at half resolution, a 10 Hz rmagine map update, and an
-8 ms physics step. It reaches approximately real-time factor `1.0` with GUI
-and RViz on the RTX 3090 development machine.
-
-For maximum visual/sensor fidelity, use the lower-level arguments:
+For finer terrain or higher sensor fidelity:
 
 ```bash
 ./scripts/run_sim.sh \
-  physics_step:=0.002 plant_lod:=false \
+  physics_step:=0.002 terrain_resolution:=1.0 \
   camera_rate:=30 camera_scale:=1.0 \
   lidar_map_rate:=20 rviz_profile:=full
 ```

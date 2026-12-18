@@ -23,9 +23,11 @@ The private `osnabotics` and `unklar` repositories require GitHub access.
 
 ## Requirements
 
-- Ubuntu 26.04 (Resolute) for the native ROS 2 Lyrical setup
-- ROS 2 Lyrical with Gazebo Sim 10 and RViz2 (see the Ubuntu installation
-  section below)
+- Ubuntu 26.04 (Resolute) with ROS 2 Lyrical and Gazebo Sim 10, Ubuntu 24.04
+  (Noble) with ROS 2 Jazzy and Gazebo Sim 8, or Ubuntu 22.04 (Jammy) with
+  ROS 2 Humble and Gazebo Sim 6/Fortress (see the Ubuntu installation section
+  below)
+- RViz2 and the matching ROS 2 Gazebo packages
 - NVIDIA GPU and driver for the Gazebo GUI, RViz OpenGL rendering, and the
   OptiX lidar backend; the Embree backend can run on CPU, but Gazebo/RViz
   still need working OpenGL/EGL
@@ -50,11 +52,26 @@ inside the provided Docker container. Choose one.
 
 ### Ubuntu (native)
 
-This section installs ROS 2 Lyrical, Gazebo Sim 10, RViz2, the build/runtime
-dependencies, and the pinned package repositories from `dependencies.repos`.
+Choose the subsection matching your Ubuntu release. Each subsection installs
+the matching ROS 2 distribution, Gazebo Sim, RViz2, and the system
+build/runtime dependencies. Then follow
+[Workspace setup (all Ubuntu versions)](#workspace-setup-all-ubuntu-versions)
+to clone, import, build, and launch the workspace.
 
-1. Install ROS 2 Lyrical and the required ROS packages on Ubuntu 26.04
-   (Resolute):
+| Ubuntu release | ROS 2 distribution | Gazebo Sim | Gazebo CLI |
+|---|---|---|---|
+| 26.04 (Resolute) | Lyrical | 10 | `gz` |
+| 24.04 (Noble) | Jazzy | 8 | `gz` |
+| 22.04 (Jammy) | Humble | 6 (Fortress) | `ign` |
+
+All releases require SSH access to the private repositories and a working X11
+display for the Gazebo GUI and RViz2.
+
+#### Ubuntu 26.04 (Resolute) — ROS 2 Lyrical / Gazebo Sim 10
+
+This matches the provided Docker image and is the primary workspace target.
+
+1. Install ROS 2 Lyrical and the required ROS/Gazebo/RViz packages:
 
 ```bash
 sudo apt update
@@ -86,12 +103,7 @@ sudo apt install -y \
   python3-rosdep
 ```
 
-For ROS 2 Jazzy or Humble, install the matching `ros-jazzy-*` or
-`ros-humble-*` packages instead (Gazebo Sim 8 on Jazzy; Gazebo Sim 6/Fortress
-on Humble). The simulation package selects the matching Gazebo API and CLI.
-
-2. Install the remaining system build and runtime dependencies:
-
+2. Install the system build and runtime dependencies:
 
 ```bash
 sudo apt install -y \
@@ -112,7 +124,120 @@ to build `rmagine`; `libgl1-mesa-dri`, `libegl1`, `libgles2`, Mesa utilities,
 and the X11/Qt packages are needed for Gazebo GUI and RViz2. `openssh-client`
 and an SSH agent are needed to fetch the private repositories.
 
-3. Clone the workspace and make your SSH key available for the private
+#### Ubuntu 24.04 (Noble) — ROS 2 Jazzy / Gazebo Sim 8
+
+1. Install ROS 2 Jazzy and the required ROS/Gazebo/RViz packages:
+
+```bash
+sudo apt update
+sudo apt install -y curl gnupg2 lsb-release ca-certificates
+
+# ROS 2 apt repository (Ubuntu 24.04 "noble")
+sudo curl -fsSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
+  -o /usr/share/keyrings/ros-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu noble main" \
+  | sudo tee /etc/apt/sources.list.d/ros2.list >/dev/null
+sudo apt update
+
+sudo apt install -y \
+  ros-jazzy-ros-base \
+  ros-jazzy-ros-gz-sim \
+  ros-jazzy-ros-gz-bridge \
+  ros-jazzy-rviz2 \
+  ros-jazzy-robot-state-publisher \
+  ros-jazzy-xacro \
+  ros-jazzy-tf2 \
+  ros-jazzy-tf2-ros \
+  ros-jazzy-tf2-msgs \
+  ros-jazzy-tf2-geometry-msgs \
+  ros-jazzy-nav-msgs \
+  ros-jazzy-sensor-msgs-py \
+  ros-jazzy-rmw-cyclonedds-cpp \
+  python3-colcon-common-extensions \
+  python3-vcstool \
+  python3-rosdep
+```
+
+2. Install the system build and runtime dependencies:
+
+```bash
+sudo apt install -y \
+  build-essential cmake git curl pkg-config patchelf \
+  python3 python3-pip python3-numpy python3-yaml \
+  libassimp-dev libyaml-cpp-dev libomp-dev libtbb-dev \
+  libeigen3-dev libjsoncpp-dev libboost-all-dev \
+  libgl1-mesa-dri libegl1 libgles2 libglu1-mesa mesa-utils \
+  libvulkan-dev vulkan-tools vulkan-validationlayers \
+  glslang-tools spirv-tools \
+  libx11-6 libxext6 libxrender1 libxcb-xinerama0 \
+  libxkbcommon-x11-0 libqt5x11extras5 libnss3 libasound2t64 \
+  libglfw3-dev xauth x11-apps x11-utils openssh-client
+```
+
+Gazebo Sim 8 uses the `gz` CLI (`gz sim`, `gz service`, `gz sdf`). The
+simulation launch and SDF helper select the Gazebo generation automatically.
+
+#### Ubuntu 22.04 (Jammy) — ROS 2 Humble / Gazebo Sim 6 (Fortress)
+
+1. Install ROS 2 Humble and the required ROS/Gazebo/RViz packages:
+
+```bash
+sudo apt update
+sudo apt install -y curl gnupg2 lsb-release ca-certificates
+
+# ROS 2 apt repository (Ubuntu 22.04 "jammy")
+sudo curl -fsSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
+  -o /usr/share/keyrings/ros-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu jammy main" \
+  | sudo tee /etc/apt/sources.list.d/ros2.list >/dev/null
+sudo apt update
+
+sudo apt install -y \
+  ros-humble-ros-base \
+  ros-humble-ros-gz-sim \
+  ros-humble-ros-gz-bridge \
+  ros-humble-rviz2 \
+  ros-humble-robot-state-publisher \
+  ros-humble-xacro \
+  ros-humble-tf2 \
+  ros-humble-tf2-ros \
+  ros-humble-tf2-msgs \
+  ros-humble-tf2-geometry-msgs \
+  ros-humble-nav-msgs \
+  ros-humble-sensor-msgs-py \
+  ros-humble-rmw-cyclonedds-cpp \
+  python3-colcon-common-extensions \
+  python3-vcstool \
+  python3-rosdep
+```
+
+2. Install the system build and runtime dependencies:
+
+```bash
+sudo apt install -y \
+  build-essential cmake git curl pkg-config patchelf \
+  python3 python3-pip python3-numpy python3-yaml \
+  libassimp-dev libyaml-cpp-dev libomp-dev libtbb-dev \
+  libeigen3-dev libjsoncpp-dev libboost-all-dev \
+  libgl1-mesa-dri libegl1 libgles2 libglu1-mesa mesa-utils \
+  libvulkan-dev vulkan-tools vulkan-validationlayers \
+  glslang-tools spirv-tools \
+  libx11-6 libxext6 libxrender1 libxcb-xinerama0 \
+  libxkbcommon-x11-0 libqt5x11extras5 libnss3 libasound2 \
+  libglfw3-dev xauth x11-apps x11-utils openssh-client
+```
+
+Note that Ubuntu 22.04 provides `libasound2` rather than `libasound2t64`.
+Gazebo Sim 6 (Fortress) uses the `ign` CLI (`ign gazebo`, `ign service`,
+`ign sdf`). The simulation launch and SDF helper detect this automatically.
+
+#### Workspace setup (all Ubuntu versions)
+
+After completing the subsection for your Ubuntu release, clone the workspace,
+import the pinned repositories, install any remaining package dependencies,
+build, and source it.
+
+1. Clone the workspace and make your SSH key available for the private
    repositories:
 
 ```bash
@@ -123,14 +248,20 @@ eval "$(ssh-agent -s)"
 ssh-add ~/.ssh/id_ed25519
 ```
 
-4. Import the pinned repositories, install remaining ROS package
-   dependencies, build, and source the workspace:
+2. Select and source the ROS 2 distribution matching your Ubuntu release,
+   enter the workspace dependencies, and install any remaining rosdep
+   packages:
 
 ```bash
+# Ubuntu 26.04: lyrical, Ubuntu 24.04: jazzy, Ubuntu 22.04: humble
+export ROS_DISTRO=lyrical
+
+source "/opt/ros/${ROS_DISTRO}/setup.bash"
+
 # Fetch the repositories pinned in dependencies.repos into src/
 vcs import --skip-existing --recursive src < dependencies.repos
 
-# Initialize/update rosdep (the init command can be skipped if already done)
+# Initialize/update rosdep (init can be skipped if already done)
 sudo rosdep init || true
 rosdep update
 
@@ -138,11 +269,14 @@ rosdep update
 rosdep install \
   --from-paths src \
   --ignore-src \
-  --rosdistro lyrical \
+  --rosdistro "${ROS_DISTRO}" \
   --skip-keys ament_python \
   -y
+```
 
-# Build the workspace in Release mode
+3. Build and source the workspace:
+
+```bash
 colcon build --symlink-install \
   --cmake-args \
     -DCMAKE_BUILD_TYPE=Release \
@@ -155,10 +289,10 @@ source install/setup.bash
 ```
 
 `vcs import --skip-existing` leaves existing local checkouts intact. The
-compatibility include is needed on ROS 2 Lyrical for the upstream Roboteq
-packages; see [Build details](#build-details).
+compatibility include is required on ROS 2 Lyrical and is a no-op on Jazzy
+and Humble; see [Build details](#build-details).
 
-5. Launch the simulation:
+4. Launch the simulation:
 
 ```bash
 ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py
@@ -273,7 +407,8 @@ integrated terminal with the `colcon build` command shown above.
 The standard workspace build command is:
 
 ```bash
-source /opt/ros/lyrical/setup.bash
+# ROS_DISTRO: lyrical on Ubuntu 26.04, jazzy on 24.04, humble on 22.04
+source "/opt/ros/${ROS_DISTRO}/setup.bash"
 colcon build --symlink-install \
   --cmake-args \
     -DCMAKE_BUILD_TYPE=Release \
@@ -339,7 +474,7 @@ nvcc --version              # if the CUDA toolkit is installed
 glxinfo -B                  # OpenGL renderer/version
 vulkaninfo --summary        # Vulkan devices, if Vulkan is installed
 
-source /opt/ros/lyrical/setup.bash
+source "/opt/ros/${ROS_DISTRO}/setup.bash"   # lyrical, jazzy, or humble
 source install/setup.bash
 ros2 pkg prefix ros_gz_sim
 gz sim --versions           # Lyrical/Jazzy; on Humble use: ign gazebo --versions

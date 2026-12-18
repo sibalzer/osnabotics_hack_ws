@@ -90,9 +90,8 @@ For ROS 2 Jazzy or Humble, install the matching `ros-jazzy-*` or
 `ros-humble-*` packages instead (Gazebo Sim 8 on Jazzy; Gazebo Sim 6/Fortress
 on Humble). The simulation package selects the matching Gazebo API and CLI.
 
-2. Install the remaining system build and runtime dependencies. Run the
-   command below yourself, or continue to step 4 and let `scripts/setup.sh`
-   install them for you:
+2. Install the remaining system build and runtime dependencies:
+
 
 ```bash
 sudo apt install -y \
@@ -124,19 +123,40 @@ eval "$(ssh-agent -s)"
 ssh-add ~/.ssh/id_ed25519
 ```
 
-4. Install workspace dependencies, build, and source the workspace:
+4. Import the pinned repositories, install remaining ROS package
+   dependencies, build, and source the workspace:
 
 ```bash
-./scripts/setup.sh
-./scripts/build.sh
+# Fetch the repositories pinned in dependencies.repos into src/
+vcs import --skip-existing --recursive src < dependencies.repos
+
+# Initialize/update rosdep (the init command can be skipped if already done)
+sudo rosdep init || true
+rosdep update
+
+# Install any remaining ROS/system dependencies declared by the packages
+rosdep install \
+  --from-paths src \
+  --ignore-src \
+  --rosdistro lyrical \
+  --skip-keys ament_python \
+  -y
+
+# Build the workspace in Release mode
+colcon build --symlink-install \
+  --cmake-args \
+    -DCMAKE_BUILD_TYPE=Release \
+    '-DCMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG' \
+    '-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG' \
+    '-DCMAKE_CUDA_FLAGS_RELEASE=-O3 -DNDEBUG' \
+    -DCMAKE_PROJECT_INCLUDE="$(pwd)/src/acorn_maize_racer_gazebo/cmake/ament_target_dependencies_compat.cmake"
+
 source install/setup.bash
 ```
 
-`scripts/setup.sh` is idempotent. It installs the system packages listed
-above, initializes/updates rosdep, imports the pinned repositories from
-`dependencies.repos` into `src/`, and runs `rosdep install` for any remaining
-ROS package dependencies. It requires ROS 2 to be installed already (step 1)
-and `sudo` access.
+`vcs import --skip-existing` leaves existing local checkouts intact. The
+compatibility include is needed on ROS 2 Lyrical for the upstream Roboteq
+packages; see [Build details](#build-details).
 
 5. Launch the simulation:
 
@@ -206,20 +226,29 @@ If your host UID/GID are not `1000`, build with matching values:
 USER_UID=$(id -u) USER_GID=$(id -g) docker compose build
 ```
 
-A convenience wrapper is also available. It builds the
-`osnabotics_hack_ws:lyrical` image automatically if it does not exist, and
-starts the same container with GPU, X11, and SSH-agent forwarding:
+4. Inside the container, import the pinned repositories, install any
+   remaining ROS package dependencies, build, and launch (the image already
+   has ROS 2, Gazebo, RViz2, and all system libraries):
 
 ```bash
-./scripts/docker_run.sh
-```
+vcs import --skip-existing --recursive src < dependencies.repos
+sudo rosdep init || true
+rosdep update
+rosdep install \
+  --from-paths src \
+  --ignore-src \
+  --rosdistro lyrical \
+  --skip-keys ament_python \
+  -y
 
-4. Inside the container, install the pinned repositories (the image already
-   has ROS 2, Gazebo, RViz2, and all system libraries), build, and launch:
+colcon build --symlink-install \
+  --cmake-args \
+    -DCMAKE_BUILD_TYPE=Release \
+    '-DCMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG' \
+    '-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG' \
+    '-DCMAKE_CUDA_FLAGS_RELEASE=-O3 -DNDEBUG' \
+    -DCMAKE_PROJECT_INCLUDE="$(pwd)/src/acorn_maize_racer_gazebo/cmake/ament_target_dependencies_compat.cmake"
 
-```bash
-./scripts/setup.sh
-./scripts/build.sh
 source install/setup.bash
 ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py
 ```
@@ -234,47 +263,67 @@ xhost -local:docker
 
 Open the repository in VS Code and select **Reopen in Container**. The
 `.devcontainer` configuration uses the same root `Dockerfile`, mounts the
-workspace, and runs `scripts/setup.sh` after creation. It mounts `~/.ssh`
-read-only for the private repositories.
+workspace, and automatically imports the pinned repositories with
+`vcs import` and installs their `rosdep` dependencies after creation. It
+mounts `~/.ssh` read-only for the private repositories. Build from the
+integrated terminal with the `colcon build` command shown above.
 
 ## Build details
 
-`scripts/build.sh` builds the entire workspace in Release mode with:
+The standard workspace build command is:
 
 ```bash
--DCMAKE_BUILD_TYPE=Release
--DCMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG
--DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG
--DCMAKE_CUDA_FLAGS_RELEASE=-O3 -DNDEBUG
+source /opt/ros/lyrical/setup.bash
+colcon build --symlink-install \
+  --cmake-args \
+    -DCMAKE_BUILD_TYPE=Release \
+    '-DCMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG' \
+    '-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG' \
+    '-DCMAKE_CUDA_FLAGS_RELEASE=-O3 -DNDEBUG' \
+    -DCMAKE_PROJECT_INCLUDE="$(pwd)/src/acorn_maize_racer_gazebo/cmake/ament_target_dependencies_compat.cmake"
+source install/setup.bash
 ```
 
-It also applies
+The CMake flags build in Release mode. `CMAKE_PROJECT_INCLUDE` points at
 `src/acorn_maize_racer_gazebo/cmake/ament_target_dependencies_compat.cmake`,
 which is required on ROS 2 Lyrical because the upstream Roboteq packages
-still use the removed `ament_target_dependencies()` macro.
+still use the removed `ament_target_dependencies()` macro. On distributions
+that still provide that macro the file is a no-op.
+
+To rebuild only one package after editing it, use e.g.:
+
+```bash
+colcon build --symlink-install --packages-select acorn_maize_racer_gazebo
+```
 
 ## Running
+
+Source the workspace first:
+
+```bash
+source install/setup.bash
+```
 
 Default race-track simulation (GUI + RViz):
 
 ```bash
-./scripts/run_sim.sh
+ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py
 ```
 
 Headless:
 
 ```bash
-./scripts/run_sim.sh gui:=false rviz:=false
+ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py \
+  gui:=false rviz:=false
 ```
 
-`run_sim.sh` launches `acorn_maize_racer_gazebo`'s
-`acorn_race_track.launch.py`; see `src/acorn_maize_racer_gazebo/README.md`
-for the track arguments and defaults.
+See `src/acorn_maize_racer_gazebo/README.md` for all track arguments and
+defaults.
 
 For finer terrain or higher sensor fidelity:
 
 ```bash
-./scripts/run_sim.sh \
+ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py \
   physics_step:=0.002 terrain_resolution:=1.0 \
   camera_rate:=30 camera_scale:=1.0 \
   lidar_map_rate:=20 rviz_profile:=full
@@ -282,12 +331,23 @@ For finer terrain or higher sensor fidelity:
 
 ## Diagnostics
 
+Useful commands to check the GPU, OpenGL, ROS, and Gazebo setup:
+
 ```bash
-./scripts/check_gpu.sh
+nvidia-smi
+nvcc --version              # if the CUDA toolkit is installed
+glxinfo -B                  # OpenGL renderer/version
+vulkaninfo --summary        # Vulkan devices, if Vulkan is installed
+
+source /opt/ros/lyrical/setup.bash
+source install/setup.bash
+ros2 pkg prefix ros_gz_sim
+gz sim --versions           # Lyrical/Jazzy; on Humble use: ign gazebo --versions
 ```
 
-This reports NVIDIA driver status, CUDA, OptiX runtime, Vulkan, ROS, and
-Gazebo versions.
+`nvidia-smi` verifies the NVIDIA driver, `glxinfo -B` verifies the X11/OpenGL
+context used by Gazebo GUI and RViz2, and `gz sim --versions` (or
+`ign gazebo --versions` on Humble) checks the Gazebo Sim version.
 
 ## Repository policy
 

@@ -25,7 +25,7 @@
   ],
   "remoteUser": "ubuntu",
   "workspaceFolder": "/workspaces/osnabotics_hack_ws",
-  "postCreateCommand": "bash scripts/setup.sh",
+  "postCreateCommand": "bash -lc 'vcs import --skip-existing --recursive src < dependencies.repos && rosdep update && rosdep install --from-paths src --ignore-src --rosdistro lyrical --skip-keys ament_python -y'",
   "customizations": {
     "vscode": {
       "extensions": [

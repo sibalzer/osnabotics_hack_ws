@@ -1,0 +1,9 @@
+.git
+.gitignore
+build
+install
+log
+build-*
+install-*
+log-*
+src

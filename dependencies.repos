@@ -1,0 +1,40 @@
+repositories:
+  fre-acorn-task-maize-gazebo:
+    type: git
+    url: git@github.com:unklar/fre-acorn-task-maize-gazebo.git
+    version: 33cc187b30679479cedd69fddc0bc192245d65f1
+
+  acorn_maize_racer_gazebo:
+    type: git
+    url: git@github.com:unklar/acorn_maize_racer_gazebo.git
+    version: a7855d1637b63c7453ab7749cf1b573447e8a4f7
+
+  ultimate_keyboard_teleop:
+    type: git
+    url: git@github.com:unklar/ultimate_keyboard_teleop.git
+    version: c1f66d16c1d0ca013918ed68a6d8ada1c6fc81f2
+
+  fre-acorn-differential-drive:
+    type: git
+    url: git@github.com:osnabotics/fre-acorn-differential-drive.git
+    version: 4a19ef325c40a72c5d4c6b7535d61d9be14b0477
+
+  fre-roboteq:
+    type: git
+    url: git@github.com:osnabotics/fre-roboteq.git
+    version: 2c34a4890df2a1ac8d6528d5521af54f8338f5be
+
+  rmagine:
+    type: git
+    url: https://github.com/uos/rmagine.git
+    version: 6c90cb89434dd46cc252f242eab867a778577080
+
+  rmagine_gazebo_plugins:
+    type: git
+    url: https://github.com/unklar/rmagine_gazebo_plugins.git
+    version: 0722e2b8a0ad0d55a85586cfedb16e76fad960e4
+
+  serial:
+    type: git
+    url: https://github.com/jinmenglei/serial.git
+    version: def526d378501e0d19d0a8724971688a3b174080

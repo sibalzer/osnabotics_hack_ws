@@ -2,7 +2,7 @@ repositories:
   acorn_maize_racer_gazebo:
     type: git
     url: git@github.com:unklar/acorn_maize_racer_gazebo.git
-    version: bd247664e28f7e4cd3eb3330f3e0e858693da364
+    version: 8dd1e4a0f9e20ad13059aa667f96e228845cb9f4
 
   ultimate_keyboard_teleop:
     type: git

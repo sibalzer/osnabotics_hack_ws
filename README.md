@@ -11,15 +11,13 @@ out of git.
 
 | Path in `src/` | Repository | Revision |
 |---|---|---|
-| `acorn_maize_racer_gazebo` | `unklar/acorn_maize_racer_gazebo` | `bd24766` |
+| `acorn_maize_racer_gazebo` | `unklar/acorn_maize_racer_gazebo` | `8dd1e4a` |
 | `ultimate_keyboard_teleop` | `unklar/ultimate_keyboard_teleop` | `8ec4425` |
 | `fre-acorn-differential-drive` | `osnabotics/fre-acorn-differential-drive` | `4a19ef3` |
 | `fre-roboteq` | `osnabotics/fre-roboteq` | `2c34a48` |
 | `rmagine` | `uos/rmagine` | `6c90cb8` |
 | `rmagine_gazebo_plugins` | `unklar/rmagine_gazebo_plugins` | `0722e2b` |
 | `serial` | `jinmenglei/serial` | `def526d` |
-
-The private `osnabotics` and `unklar` repositories require GitHub access.
 
 ## Requirements
 
@@ -32,7 +30,6 @@ The private `osnabotics` and `unklar` repositories require GitHub access.
   OptiX lidar backend; the Embree backend can run on CPU, but Gazebo/RViz
   still need working OpenGL/EGL
 - X11 display for the Gazebo GUI and RViz (XWayland works)
-- SSH access to the private `osnabotics` and `unklar` GitHub repositories
 - Docker Engine with the Compose plugin and the NVIDIA Container Toolkit for
   the Docker workflow (see the Docker installation section below)
 
@@ -64,8 +61,7 @@ to clone, import, build, and launch the workspace.
 | 24.04 (Noble) | Jazzy | 8 | `gz` |
 | 22.04 (Jammy) | Humble | 6 (Fortress) | `ign` |
 
-All releases require SSH access to the private repositories and a working X11
-display for the Gazebo GUI and RViz2.
+All releases require a working X11 display for the Gazebo GUI and RViz2.
 
 #### Ubuntu 26.04 (Resolute) — ROS 2 Lyrical / Gazebo Sim 10
 
@@ -116,13 +112,12 @@ sudo apt install -y \
   glslang-tools spirv-tools \
   libx11-6 libxext6 libxrender1 libxcb-xinerama0 \
   libxkbcommon-x11-0 libqt5x11extras5 libnss3 libasound2t64 \
-  libglfw3-dev xauth x11-apps x11-utils openssh-client
+  libglfw3-dev xauth x11-apps x11-utils
 ```
 
 `libassimp-dev`, `libomp-dev`, `libtbb-dev`, and `libboost-all-dev` are needed
 to build `rmagine`; `libgl1-mesa-dri`, `libegl1`, `libgles2`, Mesa utilities,
-and the X11/Qt packages are needed for Gazebo GUI and RViz2. `openssh-client`
-and an SSH agent are needed to fetch the private repositories.
+and the X11/Qt packages are needed for Gazebo GUI and RViz2.
 
 #### Ubuntu 24.04 (Noble) — ROS 2 Jazzy / Gazebo Sim 8
 
@@ -171,7 +166,7 @@ sudo apt install -y \
   glslang-tools spirv-tools \
   libx11-6 libxext6 libxrender1 libxcb-xinerama0 \
   libxkbcommon-x11-0 libqt5x11extras5 libnss3 libasound2t64 \
-  libglfw3-dev xauth x11-apps x11-utils openssh-client
+  libglfw3-dev xauth x11-apps x11-utils
 ```
 
 Gazebo Sim 8 uses the `gz` CLI (`gz sim`, `gz service`, `gz sdf`). The
@@ -224,7 +219,7 @@ sudo apt install -y \
   glslang-tools spirv-tools \
   libx11-6 libxext6 libxrender1 libxcb-xinerama0 \
   libxkbcommon-x11-0 libqt5x11extras5 libnss3 libasound2 \
-  libglfw3-dev xauth x11-apps x11-utils openssh-client
+  libglfw3-dev xauth x11-apps x11-utils
 ```
 
 Note that Ubuntu 22.04 provides `libasound2` rather than `libasound2t64`.
@@ -237,15 +232,11 @@ After completing the subsection for your Ubuntu release, clone the workspace,
 import the pinned repositories, install any remaining package dependencies,
 build, and source it.
 
-1. Clone the workspace and make your SSH key available for the private
-   repositories:
+1. Clone the workspace:
 
 ```bash
-git clone git@github.com:unklar/osnabotics_hack_ws.git ~/acorn_ws
-cd ~/acorn_ws
-
-eval "$(ssh-agent -s)"
-ssh-add ~/.ssh/id_ed25519
+git clone git@github.com:unklar/osnabotics_hack_ws.git
+cd osnabotics_hack_ws
 ```
 
 2. Select and source the ROS 2 distribution matching your Ubuntu release,
@@ -255,6 +246,8 @@ ssh-add ~/.ssh/id_ed25519
 ```bash
 # Ubuntu 26.04: lyrical, Ubuntu 24.04: jazzy, Ubuntu 22.04: humble
 export ROS_DISTRO=lyrical
+
+sudo apt update && sudo apt upgrade -y
 
 source "/opt/ros/${ROS_DISTRO}/setup.bash"
 
@@ -277,20 +270,11 @@ rosdep install \
 3. Build and source the workspace:
 
 ```bash
-colcon build --symlink-install \
-  --cmake-args \
-    -DCMAKE_BUILD_TYPE=Release \
-    '-DCMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG' \
-    '-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG' \
-    '-DCMAKE_CUDA_FLAGS_RELEASE=-O3 -DNDEBUG' \
-    -DCMAKE_PROJECT_INCLUDE="$(pwd)/src/acorn_maize_racer_gazebo/cmake/ament_target_dependencies_compat.cmake"
-
+colcon build --symlink-install
 source install/setup.bash
 ```
 
-`vcs import --skip-existing` leaves existing local checkouts intact. The
-compatibility include is required on ROS 2 Lyrical and is a no-op on Jazzy
-and Humble; see [Build details](#build-details).
+`vcs import --skip-existing` leaves existing local checkouts intact.
 
 4. Launch the simulation:
 
@@ -313,7 +297,7 @@ runtime on the host.
 
    ```bash
    sudo apt update
-   sudo apt install -y docker.io docker-compose-v2 x11-xserver-utils openssh-client
+   sudo apt install -y docker.io docker-compose-v2 x11-xserver-utils
    sudo usermod -aG docker "$USER"   # log out/in, or use sudo docker below
    ```
 
@@ -334,14 +318,11 @@ runtime on the host.
    You also need a working NVIDIA driver and an X11 display; `x11-xserver-utils`
    provides `xhost`.
 
-2. Clone the workspace and forward your SSH agent:
+2. Clone the workspace:
 
 ```bash
-git clone git@github.com:unklar/osnabotics_hack_ws.git ~/acorn_ws
-cd ~/acorn_ws
-
-eval "$(ssh-agent -s)"
-ssh-add ~/.ssh/id_ed25519
+git clone git@github.com:unklar/osnabotics_hack_ws.git
+cd osnabotics_hack_ws
 ```
 
 3. Allow the container to use the host X11 display, build the image, and
@@ -375,14 +356,7 @@ rosdep install \
   --skip-keys ament_python \
   -y
 
-colcon build --symlink-install \
-  --cmake-args \
-    -DCMAKE_BUILD_TYPE=Release \
-    '-DCMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG' \
-    '-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG' \
-    '-DCMAKE_CUDA_FLAGS_RELEASE=-O3 -DNDEBUG' \
-    -DCMAKE_PROJECT_INCLUDE="$(pwd)/src/acorn_maize_racer_gazebo/cmake/ament_target_dependencies_compat.cmake"
-
+colcon build --symlink-install
 source install/setup.bash
 ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py
 ```
@@ -398,32 +372,14 @@ xhost -local:docker
 Open the repository in VS Code and select **Reopen in Container**. The
 `.devcontainer` configuration uses the same root `Dockerfile`, mounts the
 workspace, and automatically imports the pinned repositories with
-`vcs import` and installs their `rosdep` dependencies after creation. It
-mounts `~/.ssh` read-only for the private repositories. Build from the
-integrated terminal with the `colcon build` command shown above.
+`vcs import` and installs their `rosdep` dependencies after creation. Build
+from the integrated terminal with the `colcon build` command shown above.
 
 ## Build details
 
-The standard workspace build command is:
-
-```bash
-# ROS_DISTRO: lyrical on Ubuntu 26.04, jazzy on 24.04, humble on 22.04
-source "/opt/ros/${ROS_DISTRO}/setup.bash"
-colcon build --symlink-install \
-  --cmake-args \
-    -DCMAKE_BUILD_TYPE=Release \
-    '-DCMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG' \
-    '-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG' \
-    '-DCMAKE_CUDA_FLAGS_RELEASE=-O3 -DNDEBUG' \
-    -DCMAKE_PROJECT_INCLUDE="$(pwd)/src/acorn_maize_racer_gazebo/cmake/ament_target_dependencies_compat.cmake"
-source install/setup.bash
-```
-
-The CMake flags build in Release mode. `CMAKE_PROJECT_INCLUDE` points at
-`src/acorn_maize_racer_gazebo/cmake/ament_target_dependencies_compat.cmake`,
-which is required on ROS 2 Lyrical because the upstream Roboteq packages
-still use the removed `ament_target_dependencies()` macro. On distributions
-that still provide that macro the file is a no-op.
+On ROS 2 Lyrical, add `--cmake-args -DCMAKE_PROJECT_INCLUDE="$(pwd)/src/acorn_maize_racer_gazebo/cmake/ament_target_dependencies_compat.cmake"`
+because the upstream Roboteq packages still use the removed
+`ament_target_dependencies()` macro.
 
 To rebuild only one package after editing it, use e.g.:
 

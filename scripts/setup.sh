@@ -23,8 +23,8 @@ fi
 echo "Installing workspace system dependencies..."
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
-  build-essential cmake git curl patchelf \
-  python3-numpy python3-yaml \
+  build-essential cmake git curl pkg-config patchelf \
+  python3 python3-pip python3-numpy python3-yaml \
   libassimp-dev libyaml-cpp-dev libomp-dev libtbb-dev \
   libeigen3-dev libjsoncpp-dev libboost-all-dev \
   libgl1-mesa-dri libegl1 libgles2 libglu1-mesa mesa-utils \
@@ -32,7 +32,7 @@ sudo apt-get install -y --no-install-recommends \
   glslang-tools spirv-tools \
   libx11-6 libxext6 libxrender1 libxcb-xinerama0 \
   libxkbcommon-x11-0 libqt5x11extras5 libnss3 libasound2t64 \
-  libglfw3-dev xauth x11-utils openssh-client
+  libglfw3-dev xauth x11-apps x11-utils openssh-client
 
 if [ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]; then
   sudo rosdep init

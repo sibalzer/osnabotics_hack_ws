@@ -1,7 +1,6 @@
 # Osnabotics Hack Workspace
 
-ROS 2 workspace for the ACORN field-robot Gazebo simulation and the generic
-`ultimate_keyboard_teleop` package.
+ROS 2 workspace for the ACORN field-robot Gazebo simulation.
 
 The workspace is a thin meta-repository: package sources are pinned in
 `dependencies.repos` and fetched by `vcstool`, while all build artifacts stay
@@ -12,7 +11,6 @@ out of git.
 | Path in `src/` | Repository | Revision |
 |---|---|---|
 | `acorn_maize_racer_gazebo` | `unklar/acorn_maize_racer_gazebo` | `8dd1e4a` |
-| `ultimate_keyboard_teleop` | `unklar/ultimate_keyboard_teleop` | `8ec4425` |
 | `fre-acorn-differential-drive` | `osnabotics/fre-acorn-differential-drive` | `4a19ef3` |
 | `fre-roboteq` | `osnabotics/fre-roboteq` | `2c34a48` |
 | `rmagine` | `uos/rmagine` | `6c90cb8` |
@@ -35,8 +33,6 @@ out of git.
 
 Compatibility notes:
 
-- `ultimate_keyboard_teleop` is distro-agnostic and has been built and tested
-  on ROS 2 Humble (Python 3.10), Jazzy (Python 3.12), and Lyrical (Python 3.14).
 - `acorn_maize_racer_gazebo` also builds and runs on ROS 2 Jazzy (Gazebo Sim 8)
   and ROS 2 Humble (Gazebo Sim 6/Fortress). The launch and SDF helpers
   automatically select `gz` or `ign`, and both Gazebo GUI and RViz2 were

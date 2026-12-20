@@ -25,8 +25,8 @@ out of git. Teams create their own package in `src/acorn_racer_<team_name>/`.
 
 | Path in `src/` | Repository | Revision |
 |---|---|---|
-| `acorn_maize_racer_gazebo` | [`unklar/acorn_maize_racer_gazebo`](https://github.com/unklar/acorn_maize_racer_gazebo) | `f361037` |
-| `acorn_racer_template` | [`unklar/acorn_racer_template`](https://github.com/unklar/acorn_racer_template) | `b3337c4` |
+| `acorn_maize_racer_gazebo` | [`unklar/acorn_maize_racer_gazebo`](https://github.com/unklar/acorn_maize_racer_gazebo) | `a505aa9` |
+| `acorn_racer_template` | [`unklar/acorn_racer_template`](https://github.com/unklar/acorn_racer_template) | `f944ca7` |
 | `rmagine` | [`uos/rmagine`](https://github.com/uos/rmagine) | `6c90cb8` |
 | `rmagine_gazebo_plugins` | [`unklar/rmagine_gazebo_plugins`](https://github.com/unklar/rmagine_gazebo_plugins) | `0722e2b` |
 

@@ -25,8 +25,14 @@ import subprocess
 import sys
 import time
 
+import yaml
+
 WORKSPACE = Path(__file__).resolve().parents[1]
-NON_LAUNCH_KEYS = {"wall_timeout", "label"}
+SKIP_CONFIG_KEYS = {"wall_timeout", "label", "racer_package"}
+CONFIG_ALIASES = {
+    "time_limit": "eval_time_limit",
+    "report_file": "eval_report",
+}
 
 
 def load_runs(path):
@@ -41,18 +47,29 @@ def average_score(scores):
     return sum(scores) / len(scores) if scores else 0.0
 
 
-def run_launch_args(package, report_file, run):
-    args = {}
+def load_sim_config(workspace):
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        path = Path(get_package_share_directory("acorn_maize_racer_gazebo")) / "config" / "sim.yaml"
+    except Exception:
+        path = workspace / "src" / "acorn_maize_racer_gazebo" / "config" / "sim.yaml"
+    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+
+
+def write_run_config(workspace, report_dir, index, package, report_file, run):
+    cfg = load_sim_config(workspace)
+    if not isinstance(cfg, dict):
+        raise RuntimeError("default simulation config is not a mapping")
     for key, value in run.items():
-        if key in NON_LAUNCH_KEYS or str(key).startswith("_"):
+        if key in SKIP_CONFIG_KEYS or str(key).startswith("_"):
             continue
-        args[str(key)] = str(value)
-    # These are controlled by the harness, not the hidden config.
-    args["gui"] = "false"
-    args["rviz"] = "false"
-    args["racer_package"] = package
-    args["report_file"] = str(report_file)
-    return [f"{key}:={value}" for key, value in args.items()]
+        cfg[CONFIG_ALIASES.get(str(key), str(key))] = value
+    cfg["gui"] = False
+    cfg["rviz"] = False
+    cfg["eval_report"] = str(report_file)
+    path = report_dir / f"run_{index}_sim.yaml"
+    path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    return path
 
 
 def build_package(workspace, package):
@@ -105,15 +122,20 @@ def main():
         report_file = report_dir / f"run_{index}.json"
         if report_file.exists():
             report_file.unlink()
-        launch_args = run_launch_args(package, report_file, run)
+        sim_config = write_run_config(
+            workspace, report_dir, index, package, report_file, run)
         cmd = [
             "ros2", "launch", "acorn_maize_racer_gazebo",
             "acorn_race_eval.launch.py",
-        ] + launch_args
+            f"sim_config:={sim_config}",
+            f"racer_package:={package}",
+        ]
         env = os.environ.copy()
         env["ROS_DOMAIN_ID"] = str(180 + (os.getpid() + index) % 40)
         env["GZ_PARTITION"] = f"acorn_competition_{os.getpid()}_{index}"
-        time_limit = float(run.get("time_limit", 180.0))
+        cfg_for_run = load_sim_config(workspace)
+        time_limit = float(run.get(
+            "time_limit", cfg_for_run.get("eval_time_limit", 180.0)))
         wall_timeout = float(run.get(
             "wall_timeout", max(120.0, time_limit * 3.0 + 120.0)))
         print(f"\n=== Run {index}/{len(runs)} ===", flush=True)

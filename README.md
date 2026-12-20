@@ -25,8 +25,8 @@ out of git. Teams create their own package in `src/acorn_racer_<team_name>/`.
 
 | Path in `src/` | Repository | Revision |
 |---|---|---|
-| `acorn_maize_racer_gazebo` | [`unklar/acorn_maize_racer_gazebo`](https://github.com/unklar/acorn_maize_racer_gazebo) | `a505aa9` |
-| `acorn_racer_template` | [`unklar/acorn_racer_template`](https://github.com/unklar/acorn_racer_template) | `f944ca7` |
+| `acorn_maize_racer_gazebo` | [`unklar/acorn_maize_racer_gazebo`](https://github.com/unklar/acorn_maize_racer_gazebo) | `2d39248` |
+| `acorn_racer_template` | [`unklar/acorn_racer_template`](https://github.com/unklar/acorn_racer_template) | `4512a81` |
 | `rmagine` | [`uos/rmagine`](https://github.com/uos/rmagine) | `6c90cb8` |
 | `rmagine_gazebo_plugins` | [`unklar/rmagine_gazebo_plugins`](https://github.com/unklar/rmagine_gazebo_plugins) | `0722e2b` |
 
@@ -86,19 +86,31 @@ ros2 launch acorn_maize_racer_gazebo acorn_race_eval.launch.py \
   racer_package:=acorn_racer_<team_name>
 ```
 
-Useful launch arguments:
+All simulation parameters live in
+`src/acorn_maize_racer_gazebo/config/sim.yaml` (track, terrain, border,
+scenery, lidar/camera settings, drive limits, evaluator settings, GUI/RViz
+flags). Launch arguments are intentionally minimal:
 
 | Argument | Default | Description |
 |---|---|---|
 | `racer_package` | `acorn_racer_template` | Package containing `launch/racer.launch.py` |
-| `start_delay` | `5.0` | Delay before starting the racer package (s) |
-| `time_limit` | `180.0` | Evaluator time limit after the first `/cmd_vel` (s) |
-| `report_file` | `/tmp/acorn_race_evaluation.json` | Evaluator JSON report path |
-| `gui`, `rviz` | `true`, `true` | Run with GUI/RViz or headless |
+| `sim_config` | package `config/sim.yaml` | Simulation parameter YAML config |
+| `sensor_config` | auto-detected | Optional team sensor YAML override |
 
 The evaluator starts timing on the first `/cmd_vel` message, writes the JSON
 report when the run ends, and then the launch shuts down the racer, ROS nodes,
-and Gazebo automatically. For headless practice, add `gui:=false rviz:=false`.
+and Gazebo automatically. Settings such as `start_delay`, `eval_time_limit`,
+`eval_report`, `gui`, and `rviz` are in `sim.yaml`.
+
+For headless practice or custom settings, copy and edit the config, then pass
+it explicitly:
+
+```bash
+cp src/acorn_maize_racer_gazebo/config/sim.yaml ~/sim.yaml
+# edit ~/sim.yaml, e.g. set gui: false and rviz: false
+ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py \
+  sim_config:=$HOME/sim.yaml
+```
 
 For development you can also launch the simulator and your node separately:
 
@@ -314,7 +326,7 @@ Submit only the source package directory `acorn_racer_<team_name>/`:
 - If used, `config/sensors.yaml` is valid and installed into
   `share/<package>/config/`
 - No `build/`, `install/`, `log/`, `.git/`, caches, or generated files
-- Works headless with `gui:=false rviz:=false`
+- Works headless with `gui: false` and `rviz: false` in the simulation config
 - All navigation logic contained in the package; no forbidden ground-truth,
   metadata, or simulator access
 
@@ -365,7 +377,7 @@ python3 tools/evaluate_submission.py \
 ```
 
 The helper builds the package unless `--skip-build` is passed, runs each
-configuration with `gui:=false rviz:=false`, prints each run score and the
+configuration with `gui` and `rviz` disabled, prints each run score and the
 final average, and writes `summary.json` in the report directory (or `--output`).
 
 ## Requirements
@@ -788,12 +800,14 @@ ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py
 Headless:
 
 ```bash
+cp src/acorn_maize_racer_gazebo/config/sim.yaml ~/sim_headless.yaml
+# In ~/sim_headless.yaml set gui: false and rviz: false
 ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py \
-  gui:=false rviz:=false
+  sim_config:=$HOME/sim_headless.yaml
 ```
 
-See `src/acorn_maize_racer_gazebo/README.md` for all track arguments and
-defaults.
+See `src/acorn_maize_racer_gazebo/config/sim.yaml` and
+`src/acorn_maize_racer_gazebo/README.md` for all parameters and defaults.
 
 To run the reference template in a second terminal:
 
@@ -811,21 +825,18 @@ ros2 launch acorn_maize_racer_gazebo acorn_race_eval.launch.py \
   racer_package:=acorn_racer_<team_name>
 ```
 
-The evaluator starts timing on the first `/cmd_vel` message. The default time
-limit is 180 s (`time_limit:=...`), and the JSON report is written to
-`/tmp/acorn_race_evaluation.json` (`report_file:=...`). Once the report is
-written, the launch shuts down the racer, ROS nodes, and Gazebo automatically.
-See the competition handbook above and
-`src/acorn_maize_racer_gazebo/README.md` for report details.
+The evaluator starts timing on the first `/cmd_vel` message. The time limit
+(`eval_time_limit`), report path (`eval_report`), start delay (`start_delay`),
+and all other simulation settings are in
+`src/acorn_maize_racer_gazebo/config/sim.yaml`. Once the report is written, the
+launch shuts down the racer, ROS nodes, and Gazebo automatically. See the
+competition handbook above and `src/acorn_maize_racer_gazebo/README.md` for
+report details.
 
-For finer terrain or higher sensor fidelity:
-
-```bash
-ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py \
-  physics_step:=0.002 terrain_resolution:=1.0 \
-  camera_rate:=30 camera_scale:=1.0 \
-  lidar_map_rate:=20 rviz_profile:=full
-```
+For finer terrain or higher sensor fidelity, copy and edit `sim.yaml` (for
+example set `physics_step: 0.002`, `terrain_resolution: 1.0`,
+`camera_rate: 30`, `camera_scale: 1.0`, `lidar_map_rate: 20`,
+`rviz_profile: full`) and launch with `sim_config:=$HOME/sim.yaml`.
 
 ## Diagnostics
 

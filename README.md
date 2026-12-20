@@ -4,7 +4,7 @@ ROS 2 workspace for the ACORN field-robot Gazebo race simulation and the
 Osnabotics navigation hackathon.
 
 This document is the complete competition handbook: setup, participant
-package contract, rules, allowed interfaces, submission checklist, parameter
+package contract, rules, allowed interfaces, submission format, parameter
 ranges, scoring, and organizer evaluation instructions.
 
 The workspace is a thin meta-repository: package sources are pinned in
@@ -300,17 +300,20 @@ The evaluator writes a JSON report containing `progress_m`, `score`,
 `maize_damaged`, `undamaged_maize_touches`, `other_objects_touched`, lists of
 touched/damaged names, `sensor_config`, `finished`, and `end_reason`.
 
-### Submission checklist (USB)
+### Submission format (USB)
 
-- [ ] Folder is `acorn_racer_<team_name>/` and package name matches.
-- [ ] `package.xml` is valid and declares all dependencies.
-- [ ] Package builds from source with `colcon build --symlink-install`.
-- [ ] `launch/racer.launch.py` exists and starts the navigation stack.
-- [ ] If used, `config/sensors.yaml` is valid and installed into `share/<package>/config/`.
-- [ ] No `build/`, `install/`, `log/`, `.git/`, or cache directories.
-- [ ] Package works headless with `gui:=false rviz:=false`.
-- [ ] All navigation logic contained in the submitted package.
-- [ ] No forbidden ground-truth/metadata access or simulator modifications.
+Submit only the source package directory `acorn_racer_<team_name>/`:
+
+- Folder and package names match: `acorn_racer_<team_name>`
+- Valid `package.xml` declaring all dependencies
+- Source builds with `colcon build --symlink-install`
+- `launch/racer.launch.py` starts the navigation stack
+- If used, `config/sensors.yaml` is valid and installed into
+  `share/<package>/config/`
+- No `build/`, `install/`, `log/`, `.git/`, caches, or generated files
+- Works headless with `gui:=false rviz:=false`
+- All navigation logic contained in the package; no forbidden ground-truth,
+  metadata, or simulator access
 
 ### Organizer evaluation helper
 
@@ -369,10 +372,10 @@ final average, and writes `summary.json` in the report directory (or `--output`)
   ROS 2 Humble and Gazebo Sim 6/Fortress (see the Ubuntu installation section
   below)
 - RViz2 and the matching ROS 2 Gazebo packages
-- **No dedicated GPU is required**: the default lidar backend is CPU-only
-  Embree, and Gazebo/RViz use OpenGL/EGL (Mesa software rendering is
-  sufficient). An NVIDIA/AMD/Intel GPU is optional for faster graphics or
-  optional GPU lidar backends.
+- **No NVIDIA GPU or other dedicated GPU is required**: the default lidar
+  backend is CPU-only Embree, and Gazebo/RViz use OpenGL/EGL (Mesa software
+  rendering is sufficient). An NVIDIA/AMD/Intel GPU is optional for faster
+  graphics or optional GPU lidar backends.
 - X11 display for the Gazebo GUI and RViz (XWayland works)
 - Docker Engine with the Compose plugin for the Docker workflow (no
   GPU-specific container runtime or toolkit is required; see the Docker

@@ -25,8 +25,8 @@ out of git. Teams create their own package in `src/acorn_racer_<team_name>/`.
 
 | Path in `src/` | Repository | Revision |
 |---|---|---|
-| `acorn_maize_racer_gazebo` | `unklar/acorn_maize_racer_gazebo` | `eb1471c` |
-| `acorn_racer_template` | `unklar/acorn_racer_template` | `3114db5` |
+| `acorn_maize_racer_gazebo` | `unklar/acorn_maize_racer_gazebo` | `3452164` |
+| `acorn_racer_template` | `unklar/acorn_racer_template` | `b3337c4` |
 | `rmagine` | `uos/rmagine` | `6c90cb8` |
 | `rmagine_gazebo_plugins` | `unklar/rmagine_gazebo_plugins` | `0722e2b` |
 
@@ -58,17 +58,20 @@ from `acorn_racer_template`.
 3. Keep the standard entrypoint `launch/racer.launch.py`. It may start one or
    more nodes, include parameters, and use Python or C++ internally.
 
-4. Declare every dependency in `package.xml` (ROS packages and rosdep keys) so
+4. Optionally edit `config/sensors.yaml` to choose your lidar/camera setup
+   (see [Configurable robot sensors](#configurable-robot-sensors)).
+
+5. Declare every dependency in `package.xml` (ROS packages and rosdep keys) so
    organizers can install them with `rosdep` in the evaluation environment.
 
-5. Build the package in the workspace:
+6. Build the package in the workspace:
 
    ```bash
    colcon build --symlink-install --packages-select acorn_racer_<team_name>
    source install/setup.bash
    ```
 
-6. Submit the package source directory only (valid `package.xml`, build files,
+7. Submit the package source directory only (valid `package.xml`, build files,
    launch file, source code, resources). Do not submit `build/`, `install/`,
    `log/`, `.git/`, caches, or generated files. USB delivery is used by the
    organizers.
@@ -119,6 +122,68 @@ Participants may use normal robot ROS interfaces:
 Robot maximum linear speed is fixed at **3.0 m/s** (the drive node clamps
 `/cmd_vel.linear.x` to `[-3.0, 3.0]`).
 
+### Configurable robot sensors
+
+Each team package may provide `config/sensors.yaml`. The evaluation launch
+auto-detects `share/<racer_package>/config/sensors.yaml`; if the file is
+missing, the default robot sensor setup is used. For local development an
+explicit `sensor_config:=/path/to/sensors.yaml` override is also supported.
+
+Example:
+
+```yaml
+lidar:
+  vertical_lines: 32          # allowed: 8, 16, 32, 64, 128
+  position:                   # metres, relative to base_footprint
+    x: 0.04
+    y: 0.0
+    z: 0.49                   # z max 0.50 m
+  rpy:                        # radians, any finite orientation
+    roll: 0.0
+    pitch: 0.349066
+    yaw: 0.0
+
+cameras:
+  left:
+    enabled: true             # RealSense D435, /camera/left/...
+    position:
+      x: 0.0
+      y: 0.20
+      z: 0.386
+    rpy:
+      roll: 0.0
+      pitch: 0.6
+      yaw: 1.570796
+  right:
+    enabled: true             # RealSense D435, /camera/right/...
+    position:
+      x: 0.0
+      y: -0.20
+      z: 0.381
+    rpy:
+      roll: 0.0
+      pitch: 0.6
+      yaw: -1.570796
+```
+
+Limits and validation:
+
+| Sensor | Allowed configuration |
+|---|---|
+| Lidar scan lines | `8`, `16`, `32`, `64`, or `128` vertical lines |
+| Lidar position | `x ∈ [-0.39, 0.39]`, `y ∈ [-0.30, 0.30]`, `z ∈ [0.05, 0.50]` m relative to `base_footprint` |
+| Lidar orientation | Any finite `roll`, `pitch`, `yaw` in radians |
+| Cameras | Up to two RealSense D435 units, IDs `left` and `right`, each independently enabled |
+| Camera position | `x ∈ [-0.39, 0.39]`, `y ∈ [-0.30, 0.30]`, `z ∈ [0.05, 0.50]` m relative to `base_footprint` |
+| Camera orientation | Any finite `roll`, `pitch`, `yaw` in radians |
+
+The following remain fixed to keep evaluation fair: lidar type, horizontal
+resolution/FOV, vertical FOV, range, noise; camera type/FOV/resolution/range/
+noise; robot drive/physics. Invalid configs (unsupported line counts,
+out-of-bounds positions, unknown keys, extra cameras) fail launch with a clear
+validation error. The effective config path is logged and included in the
+evaluation report. Omitting `position` or `rpy` fields keeps the stock defaults.
+
 ### Forbidden actions and fairness rules
 
 The following are not allowed during evaluation and can result in a
@@ -132,6 +197,8 @@ disqualified/zero run at organizer discretion:
   `manifest.json`, evaluation reports, or cache files.
 - Modifying the simulator, evaluator, drive node, bridge config, URDF/world
   generator, launch files, or any package outside `acorn_racer_<team_name>`.
+  Sensor changes must be expressed only through the validated
+  `config/sensors.yaml` interface.
 - Publishing directly to Gazebo topics or wheel `JointController` topics.
 - Spawning, teleporting, resetting, or applying forces to the robot/world.
 - Writing to evaluator reports/state or altering another process's files.
@@ -149,11 +216,14 @@ simulated sensors and normal ROS interfaces.
 - Fixed for every team and run:
   - robot model and drive calibration (`wheel_radius`, `axis_length`,
     `turning_adaptation`, drive node)
-  - physics step, sensor configuration, and lidar backend (`embree`)
+  - physics step, lidar backend (`embree`), and fixed sensor properties
+    (sensor types, FOV, resolution, range, noise)
   - maximum linear speed: `3.0 m/s`
   - startup delay before racer launch: `5.0 s`
   - simulated time limit: `180 s`, starting on the first `/cmd_vel`
   - scoring formula and evaluator behavior
+- Team-specific lidar/camera setup is allowed only through validated
+  `config/sensors.yaml`.
 - If no `/cmd_vel` is received after the racer starts, the organizers may end
   the run; it scores `0`.
 - After each report is written the evaluation launch shuts down all nodes and
@@ -228,7 +298,7 @@ run_score = max(0, progress_m - penalty)
 The evaluator writes a JSON report containing `progress_m`, `score`,
 `penalty`, `elapsed_time`, `time_limit`, `track_length`, `maize_touched`,
 `maize_damaged`, `undamaged_maize_touches`, `other_objects_touched`, lists of
-touched/damaged names, `finished`, and `end_reason`.
+touched/damaged names, `sensor_config`, `finished`, and `end_reason`.
 
 ### Submission checklist (USB)
 
@@ -236,6 +306,7 @@ touched/damaged names, `finished`, and `end_reason`.
 - [ ] `package.xml` is valid and declares all dependencies.
 - [ ] Package builds from source with `colcon build --symlink-install`.
 - [ ] `launch/racer.launch.py` exists and starts the navigation stack.
+- [ ] If used, `config/sensors.yaml` is valid and installed into `share/<package>/config/`.
 - [ ] No `build/`, `install/`, `log/`, `.git/`, or cache directories.
 - [ ] Package works headless with `gui:=false rviz:=false`.
 - [ ] All navigation logic contained in the submitted package.

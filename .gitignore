@@ -8,3 +8,6 @@
 !/src/.gitkeep
 /submissions/*
 !/submissions/.gitkeep
+
+__pycache__/
+*.pyc

@@ -6,3 +6,5 @@
 /log-*/
 /src/*
 !/src/.gitkeep
+/submissions/*
+!/submissions/.gitkeep

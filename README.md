@@ -1,19 +1,295 @@
 # Osnabotics Hack Workspace
 
-ROS 2 workspace for the ACORN field-robot Gazebo simulation.
+ROS 2 workspace for the ACORN field-robot Gazebo race simulation and the
+Osnabotics navigation hackathon.
+
+This document is the complete competition handbook: setup, participant
+package contract, rules, allowed interfaces, submission checklist, parameter
+ranges, scoring, and organizer evaluation instructions.
 
 The workspace is a thin meta-repository: package sources are pinned in
 `dependencies.repos` and fetched by `vcstool`, while all build artifacts stay
-out of git.
+out of git. Teams create their own package in `src/acorn_racer_<team_name>/`.
 
-## Included package repositories
+## Repository layout
+
+| Path | Purpose |
+|---|---|
+| `src/acorn_maize_racer_gazebo/` | Race-track simulator, robot model, drive node, evaluator plugin, evaluation launch |
+| `src/acorn_racer_template/` | Reference starter package; copy it to create a team package |
+| `src/rmagine/`, `src/rmagine_gazebo_plugins/` | Lidar simulation dependencies |
+| `tools/evaluate_submission.py` | Organizer helper: build a submitted package, run hidden configs, average scores |
+| `submissions/` | Local staging directory for packages copied from USB (ignored by git) |
+
+### Included package repositories
 
 | Path in `src/` | Repository | Revision |
 |---|---|---|
-| `acorn_maize_racer_gazebo` | `unklar/acorn_maize_racer_gazebo` | `199a44b` |
-| `acorn_racer_template` | `unklar/acorn_racer_template` | `608cd7e` |
+| `acorn_maize_racer_gazebo` | `unklar/acorn_maize_racer_gazebo` | `eb1471c` |
+| `acorn_racer_template` | `unklar/acorn_racer_template` | `3114db5` |
 | `rmagine` | `uos/rmagine` | `6c90cb8` |
 | `rmagine_gazebo_plugins` | `unklar/rmagine_gazebo_plugins` | `0722e2b` |
+
+## Competition handbook
+
+### Goal
+
+Write an autonomous navigation stack that moves the ACORN robot as far as
+possible along a hidden, procedurally generated race track in a fixed
+simulated time limit. The robot drives through maize borders and a scenic
+field using onboard sensors; participants write their own package starting
+from `acorn_racer_template`.
+
+### Team package contract
+
+1. Copy the reference template to a new package:
+
+   ```bash
+   cp -r src/acorn_racer_template src/acorn_racer_<team_name>
+   ```
+
+2. Rename the package everywhere from `acorn_racer_template` to
+   `acorn_racer_<team_name>`:
+   - folder name: `src/acorn_racer_<team_name>/`
+   - `package.xml`: `<name>acorn_racer_<team_name></name>`
+   - `CMakeLists.txt` or `setup.py`: package/project name
+   - `launch/racer.launch.py`: `package="acorn_racer_<team_name>"`
+
+3. Keep the standard entrypoint `launch/racer.launch.py`. It may start one or
+   more nodes, include parameters, and use Python or C++ internally.
+
+4. Declare every dependency in `package.xml` (ROS packages and rosdep keys) so
+   organizers can install them with `rosdep` in the evaluation environment.
+
+5. Build the package in the workspace:
+
+   ```bash
+   colcon build --symlink-install --packages-select acorn_racer_<team_name>
+   source install/setup.bash
+   ```
+
+6. Submit the package source directory only (valid `package.xml`, build files,
+   launch file, source code, resources). Do not submit `build/`, `install/`,
+   `log/`, `.git/`, caches, or generated files. USB delivery is used by the
+   organizers.
+
+### Run a local practice evaluation
+
+Once the workspace is built:
+
+```bash
+source install/setup.bash
+ros2 launch acorn_maize_racer_gazebo acorn_race_eval.launch.py \
+  racer_package:=acorn_racer_<team_name>
+```
+
+Useful launch arguments:
+
+| Argument | Default | Description |
+|---|---|---|
+| `racer_package` | `acorn_racer_template` | Package containing `launch/racer.launch.py` |
+| `start_delay` | `5.0` | Delay before starting the racer package (s) |
+| `time_limit` | `180.0` | Evaluator time limit after the first `/cmd_vel` (s) |
+| `report_file` | `/tmp/acorn_race_evaluation.json` | Evaluator JSON report path |
+| `gui`, `rviz` | `true`, `true` | Run with GUI/RViz or headless |
+
+The evaluator starts timing on the first `/cmd_vel` message, writes the JSON
+report when the run ends, and then the launch shuts down the racer, ROS nodes,
+and Gazebo automatically. For headless practice, add `gui:=false rviz:=false`.
+
+For development you can also launch the simulator and your node separately:
+
+```bash
+ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py
+# in another terminal
+ros2 launch acorn_racer_template racer.launch.py
+```
+
+### Allowed robot interfaces
+
+Participants may use normal robot ROS interfaces:
+
+- `/cmd_vel` (`geometry_msgs/msg/Twist`) to command the robot
+- `/odom`, `/tf`, `/tf_static`, `/joint_states`
+- `/ouster/points`, `/ouster/scan`, `/ouster/imu`
+- `/imu/data`
+- camera topic streams under `/camera/`
+- `/clock`, standard ROS 2 libraries, and simulator-independent algorithm code
+
+Robot maximum linear speed is fixed at **3.0 m/s** (the drive node clamps
+`/cmd_vel.linear.x` to `[-3.0, 3.0]`).
+
+### Forbidden actions and fairness rules
+
+The following are not allowed during evaluation and can result in a
+disqualified/zero run at organizer discretion:
+
+- Reading ground-truth robot/world state, including Gazebo pose/state topics,
+  `/world/*/pose*`, `/model/acorn/pose*`, Gazebo Transport, or introspection
+  APIs.
+- Reading generated hidden metadata or evaluator files: `track_layout.json`,
+  `track_centerline.txt`, `race_objects.txt`, `border_plants.txt`,
+  `manifest.json`, evaluation reports, or cache files.
+- Modifying the simulator, evaluator, drive node, bridge config, URDF/world
+  generator, launch files, or any package outside `acorn_racer_<team_name>`.
+- Publishing directly to Gazebo topics or wheel `JointController` topics.
+- Spawning, teleporting, resetting, or applying forces to the robot/world.
+- Writing to evaluator reports/state or altering another process's files.
+- Network access or external data at evaluation time.
+- Hardcoding track geometry, centerline points, waypoints, or hidden seeds.
+
+All navigation logic must live in the team package and respond to the
+simulated sensors and normal ROS interfaces.
+
+### Official evaluation procedure
+
+- **3 runs per team**, one per hidden seed.
+- Hidden seeds and hidden track/scenery parameters are selected by the
+  organizers within the published ranges below.
+- Fixed for every team and run:
+  - robot model and drive calibration (`wheel_radius`, `axis_length`,
+    `turning_adaptation`, drive node)
+  - physics step, sensor configuration, and lidar backend (`embree`)
+  - maximum linear speed: `3.0 m/s`
+  - startup delay before racer launch: `5.0 s`
+  - simulated time limit: `180 s`, starting on the first `/cmd_vel`
+  - scoring formula and evaluator behavior
+- If no `/cmd_vel` is received after the racer starts, the organizers may end
+  the run; it scores `0`.
+- After each report is written the evaluation launch shuts down all nodes and
+  Gazebo automatically.
+- Final score is the **average of the 3 run scores**.
+
+### Hidden parameter ranges
+
+| Parameter | Practice/default | Hidden evaluation range |
+|---|---:|---:|
+| `track_length` | `500.0` m | `600–1000` m |
+| `track_width` | `1.0` m | `0.8–1.8` m |
+| `track_curve_amplitude` | `90.0` m | `15–90` m |
+| `track_curve_harmonics` | `4` | `2–5` |
+| `terrain_amplitude` | `5.0` m | `0–5` m |
+| `terrain_wavelength` | `70.0` m | `50–100` m |
+| `terrain_roughness` | `3` | `2–3` |
+| `terrain_resolution` | `2.0` m | `1.0–2.5` m |
+| `border_rows` | `2` | `1–2` |
+| `border_spacing` | `1.0` m | `0.8–1.25` m |
+| `border_offset` | `1.15` m | `1.0–1.4` m |
+| `border_height_min/max` | `1.3 / 2.0` m | `1.2–2.2` m |
+| `num_hay_bales` | `32` | `20–40` |
+| `num_trees` | `45` | `30–60` |
+| `num_bushes` | `50` | `30–70` |
+| `num_rocks` | `25` | `15–35` |
+| `num_spectators` | `16` | `10–24` |
+| `num_dynamic_spectators` | `2` | `1–3` |
+
+The track generator internally caps effective curve amplitude relative to
+track length. Hidden values are not published in the workspace.
+
+### Dynamic obstacles (planned rule — not yet implemented)
+
+Official runs may include dynamic obstacles that temporarily block part of the
+track. Each blockage lasts up to **5 seconds**. Teams must handle temporary
+obstructions (for example by waiting or driving around them) and must not
+assume an always-static, unobstructed track. The exact obstacle placement,
+timing, and implementation are hidden evaluation settings and will be added to
+the simulator/evaluator later.
+
+### Scoring
+
+The evaluator uses absolute progress in meters — no normalization by track
+length. Finish/time bonuses are not used.
+
+Per run:
+
+```text
+penalty = 1 * (maize_touched - maize_damaged)
+        + 5 * maize_damaged
+        + 5 * other_objects_touched
+
+run_score = max(0, progress_m - penalty)
+```
+
+- `maize_touched`: plants whose stems were touched. Leaf-only visual contact
+  does not count.
+- `maize_damaged`: touched plants whose stems are flattened/broken over.
+- `other_objects_touched`: unique named non-maize objects touched (hay bales,
+  gantries, flags, spectators, trees, bushes, rocks, grass, etc.), counted once
+  per object.
+- Scores are floored at `0`; negative scores are not possible.
+- Final score:
+
+  ```text
+  final_score = (run_score_1 + run_score_2 + run_score_3) / 3
+  ```
+
+- Equal scores share the same rank; there are no tie-breakers.
+
+The evaluator writes a JSON report containing `progress_m`, `score`,
+`penalty`, `elapsed_time`, `time_limit`, `track_length`, `maize_touched`,
+`maize_damaged`, `undamaged_maize_touches`, `other_objects_touched`, lists of
+touched/damaged names, `finished`, and `end_reason`.
+
+### Submission checklist (USB)
+
+- [ ] Folder is `acorn_racer_<team_name>/` and package name matches.
+- [ ] `package.xml` is valid and declares all dependencies.
+- [ ] Package builds from source with `colcon build --symlink-install`.
+- [ ] `launch/racer.launch.py` exists and starts the navigation stack.
+- [ ] No `build/`, `install/`, `log/`, `.git/`, or cache directories.
+- [ ] Package works headless with `gui:=false rviz:=false`.
+- [ ] All navigation logic contained in the submitted package.
+- [ ] No forbidden ground-truth/metadata access or simulator modifications.
+
+### Organizer evaluation helper
+
+`tools/evaluate_submission.py` builds a submitted package, runs a hidden JSON
+configuration containing the three official runs, reads each evaluator report,
+and computes the average score. The hidden run file is kept outside the public
+workspace, for example:
+
+```json
+{
+  "runs": [
+    {
+      "seed": 101,
+      "track_length": 700,
+      "track_width": 1.0,
+      "track_curve_amplitude": 60,
+      "terrain_amplitude": 3.0,
+      "terrain_wavelength": 70,
+      "border_rows": 2,
+      "border_spacing": 1.0,
+      "num_hay_bales": 32
+    },
+    {
+      "seed": 202,
+      "track_length": 850,
+      "track_width": 1.2,
+      "terrain_amplitude": 5.0
+    },
+    {
+      "seed": 303,
+      "track_length": 1000,
+      "track_width": 1.4,
+      "terrain_amplitude": 4.0
+    }
+  ]
+}
+```
+
+Run from a shell with ROS 2 sourced:
+
+```bash
+python3 tools/evaluate_submission.py \
+  --package acorn_racer_<team_name> \
+  --config /path/to/hidden_runs.json \
+  --report-dir /tmp/acorn_competition/<team_name>
+```
+
+The helper builds the package unless `--skip-build` is passed, runs each
+configuration with `gui:=false rviz:=false`, prints each run score and the
+final average, and writes `summary.json` in the report directory (or `--output`).
 
 ## Requirements
 
@@ -405,27 +681,28 @@ ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py \
 See `src/acorn_maize_racer_gazebo/README.md` for all track arguments and
 defaults.
 
-To run the simple example forward-looking freespace racer in a second
-terminal:
+To run the reference template in a second terminal:
 
 ```bash
 source install/setup.bash
-ros2 launch acorn_racer_template freespace_racer.launch.py
+ros2 launch acorn_racer_template racer.launch.py
 ```
 
-To run a full evaluated race (race simulation + template racer after a 5 s
-startup delay):
+To run a full evaluated race for a team package (simulation + team racer after
+the 5 s startup delay):
 
 ```bash
 source install/setup.bash
-ros2 launch acorn_maize_racer_gazebo acorn_race_eval.launch.py
+ros2 launch acorn_maize_racer_gazebo acorn_race_eval.launch.py \
+  racer_package:=acorn_racer_<team_name>
 ```
 
 The evaluator starts timing on the first `/cmd_vel` message. The default time
 limit is 180 s (`time_limit:=...`), and the JSON report is written to
 `/tmp/acorn_race_evaluation.json` (`report_file:=...`). Once the report is
 written, the launch shuts down the racer, ROS nodes, and Gazebo automatically.
-See `src/acorn_maize_racer_gazebo/README.md` for the report fields.
+See the competition handbook above and
+`src/acorn_maize_racer_gazebo/README.md` for report details.
 
 For finer terrain or higher sensor fidelity:
 
@@ -459,9 +736,15 @@ context used by Gazebo GUI and RViz2, and `gz sim --versions` (or
 ## Repository policy
 
 - `src/` is intentionally ignored by git; it is populated from
-  `dependencies.repos`.
+  `dependencies.repos`. Team packages are copied under `src/` as well and are
+  not committed to this meta-repository.
+- `submissions/` is ignored by git except `.gitkeep`; use it as local staging
+  for packages copied from USB.
+- `tools/evaluate_submission.py` is tracked by this repository for organizers.
 - `build/`, `install/`, and `log/` are ignored.
 - The package repositories are independent; update their pins in
   `dependencies.repos` when a specific commit should be rolled out.
 - For an existing checkout, `vcs import --skip-existing` preserves local
   changes rather than overwriting them.
+- The root `README.md` is the authoritative source for competition rules,
+  scoring, allowed interfaces, parameter ranges, and submission instructions.

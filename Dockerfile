@@ -47,7 +47,6 @@ RUN curl -fsSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
       ros-lyrical-tf2-geometry-msgs \
       ros-lyrical-nav-msgs \
       ros-lyrical-sensor-msgs-py \
-      ros-lyrical-rmw-cyclonedds-cpp \
       python3-colcon-common-extensions \
       python3-vcstool \
       python3-rosdep \

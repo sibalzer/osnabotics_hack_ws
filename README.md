@@ -25,7 +25,7 @@ out of git. Teams create their own package in `src/acorn_racer_<team_name>/`.
 
 | Path in `src/` | Repository | Revision |
 |---|---|---|
-| `acorn_maize_racer_gazebo` | `unklar/acorn_maize_racer_gazebo` | `94f31c5` |
+| `acorn_maize_racer_gazebo` | `unklar/acorn_maize_racer_gazebo` | `f361037` |
 | `acorn_racer_template` | `unklar/acorn_racer_template` | `b3337c4` |
 | `rmagine` | `uos/rmagine` | `6c90cb8` |
 | `rmagine_gazebo_plugins` | `unklar/rmagine_gazebo_plugins` | `0722e2b` |
@@ -444,7 +444,6 @@ sudo apt install -y \
   ros-lyrical-tf2-geometry-msgs \
   ros-lyrical-nav-msgs \
   ros-lyrical-sensor-msgs-py \
-  ros-lyrical-rmw-cyclonedds-cpp \
   python3-colcon-common-extensions \
   python3-vcstool \
   python3-rosdep
@@ -501,7 +500,6 @@ sudo apt install -y \
   ros-jazzy-tf2-geometry-msgs \
   ros-jazzy-nav-msgs \
   ros-jazzy-sensor-msgs-py \
-  ros-jazzy-rmw-cyclonedds-cpp \
   python3-colcon-common-extensions \
   python3-vcstool \
   python3-rosdep
@@ -556,7 +554,6 @@ sudo apt install -y \
   ros-humble-tf2-geometry-msgs \
   ros-humble-nav-msgs \
   ros-humble-sensor-msgs-py \
-  ros-humble-rmw-cyclonedds-cpp \
   python3-colcon-common-extensions \
   python3-vcstool \
   python3-rosdep

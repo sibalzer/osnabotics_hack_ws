@@ -848,6 +848,18 @@ gz sim --versions           # Lyrical/Jazzy; on Humble use: ign gazebo --version
 Sim version. If you have an NVIDIA GPU and driver installed, `nvidia-smi` is
 still useful, but it is not required for the workspace.
 
+Quick GUI check using an empty world:
+
+```bash
+# Terminal 1 — Lyrical/Jazzy:
+gz sim
+# Terminal 1 — Humble:
+# ign gazebo
+
+# Terminal 2:
+rviz2
+```
+
 ## Repository policy
 
 - `src/` is intentionally ignored by git; it is populated from

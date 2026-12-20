@@ -593,17 +593,17 @@ git clone git@github.com:unklar/osnabotics_hack_ws.git
 cd osnabotics_hack_ws
 ```
 
-2. Select and source the ROS 2 distribution matching your Ubuntu release,
-   enter the workspace dependencies, and install any remaining rosdep
-   packages:
+2. Source ROS 2, import the pinned dependencies, and install remaining
+   dependencies with rosdep. Use the commands for your Ubuntu release:
 
 ```bash
-# Ubuntu 26.04: lyrical, Ubuntu 24.04: jazzy, Ubuntu 22.04: humble
-export ROS_DISTRO=lyrical
-
 sudo apt update && sudo apt upgrade -y
+```
 
-source "/opt/ros/${ROS_DISTRO}/setup.bash"
+**Ubuntu 26.04 (ROS 2 Lyrical):**
+
+```bash
+source /opt/ros/lyrical/setup.bash
 
 # Fetch the repositories pinned in dependencies.repos into src/
 vcs import --skip-existing --recursive src < dependencies.repos
@@ -616,7 +616,43 @@ rosdep update
 rosdep install \
   --from-paths src \
   --ignore-src \
-  --rosdistro "${ROS_DISTRO}" \
+  --rosdistro lyrical \
+  --skip-keys ament_python \
+  -y
+```
+
+**Ubuntu 24.04 (ROS 2 Jazzy):**
+
+```bash
+source /opt/ros/jazzy/setup.bash
+
+vcs import --skip-existing --recursive src < dependencies.repos
+
+sudo rosdep init || true
+rosdep update
+
+rosdep install \
+  --from-paths src \
+  --ignore-src \
+  --rosdistro jazzy \
+  --skip-keys ament_python \
+  -y
+```
+
+**Ubuntu 22.04 (ROS 2 Humble):**
+
+```bash
+source /opt/ros/humble/setup.bash
+
+vcs import --skip-existing --recursive src < dependencies.repos
+
+sudo rosdep init || true
+rosdep update
+
+rosdep install \
+  --from-paths src \
+  --ignore-src \
+  --rosdistro humble \
   --skip-keys ament_python \
   -y
 ```
@@ -797,7 +833,11 @@ glxinfo -B                  # OpenGL renderer/version
 LIBGL_ALWAYS_SOFTWARE=1 glxinfo -B  # verify Mesa software rendering fallback
 vulkaninfo --summary        # optional, if Vulkan is installed
 
-source "/opt/ros/${ROS_DISTRO}/setup.bash"   # lyrical, jazzy, or humble
+# Source the setup script matching your Ubuntu release:
+source /opt/ros/lyrical/setup.bash   # Ubuntu 26.04 / Lyrical
+# source /opt/ros/jazzy/setup.bash   # Ubuntu 24.04 / Jazzy
+# source /opt/ros/humble/setup.bash  # Ubuntu 22.04 / Humble
+
 source install/setup.bash
 ros2 pkg prefix ros_gz_sim
 gz sim --versions           # Lyrical/Jazzy; on Humble use: ign gazebo --versions

@@ -10,12 +10,10 @@ out of git.
 
 | Path in `src/` | Repository | Revision |
 |---|---|---|
-| `acorn_maize_racer_gazebo` | `unklar/acorn_maize_racer_gazebo` | `8dd1e4a` |
-| `fre-acorn-differential-drive` | `osnabotics/fre-acorn-differential-drive` | `4a19ef3` |
-| `fre-roboteq` | `osnabotics/fre-roboteq` | `2c34a48` |
+| `acorn_maize_racer_gazebo` | `unklar/acorn_maize_racer_gazebo` | `199a44b` |
+| `acorn_racer_template` | `unklar/acorn_racer_template` | `608cd7e` |
 | `rmagine` | `uos/rmagine` | `6c90cb8` |
 | `rmagine_gazebo_plugins` | `unklar/rmagine_gazebo_plugins` | `0722e2b` |
-| `serial` | `jinmenglei/serial` | `def526d` |
 
 ## Requirements
 
@@ -373,9 +371,9 @@ from the integrated terminal with the `colcon build` command shown above.
 
 ## Build details
 
-On ROS 2 Lyrical, add `--cmake-args -DCMAKE_PROJECT_INCLUDE="$(pwd)/src/acorn_maize_racer_gazebo/cmake/ament_target_dependencies_compat.cmake"`
-because the upstream Roboteq packages still use the removed
-`ament_target_dependencies()` macro.
+The workspace packages link against exported CMake targets, so the standard
+`colcon build --symlink-install` command works on ROS 2 Humble, Jazzy, and
+Lyrical without extra CMake flags.
 
 To rebuild only one package after editing it, use e.g.:
 
@@ -406,6 +404,28 @@ ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py \
 
 See `src/acorn_maize_racer_gazebo/README.md` for all track arguments and
 defaults.
+
+To run the simple example forward-looking freespace racer in a second
+terminal:
+
+```bash
+source install/setup.bash
+ros2 launch acorn_racer_template freespace_racer.launch.py
+```
+
+To run a full evaluated race (race simulation + template racer after a 5 s
+startup delay):
+
+```bash
+source install/setup.bash
+ros2 launch acorn_maize_racer_gazebo acorn_race_eval.launch.py
+```
+
+The evaluator starts timing on the first `/cmd_vel` message. The default time
+limit is 180 s (`time_limit:=...`), and the JSON report is written to
+`/tmp/acorn_race_evaluation.json` (`report_file:=...`). Once the report is
+written, the launch shuts down the racer, ROS nodes, and Gazebo automatically.
+See `src/acorn_maize_racer_gazebo/README.md` for the report fields.
 
 For finer terrain or higher sensor fidelity:
 

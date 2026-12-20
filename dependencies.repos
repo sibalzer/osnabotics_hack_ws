@@ -2,17 +2,12 @@ repositories:
   acorn_maize_racer_gazebo:
     type: git
     url: git@github.com:unklar/acorn_maize_racer_gazebo.git
-    version: 8dd1e4a0f9e20ad13059aa667f96e228845cb9f4
+    version: 199a44b85bb40a89b10f5c593ebd3a7b80eafdb7
 
-  fre-acorn-differential-drive:
+  acorn_racer_template:
     type: git
-    url: git@github.com:osnabotics/fre-acorn-differential-drive.git
-    version: 4a19ef325c40a72c5d4c6b7535d61d9be14b0477
-
-  fre-roboteq:
-    type: git
-    url: git@github.com:osnabotics/fre-roboteq.git
-    version: 2c34a4890df2a1ac8d6528d5521af54f8338f5be
+    url: https://github.com/unklar/acorn_racer_template.git
+    version: 608cd7e0432627f12c0bbe9503022998425e4646
 
   rmagine:
     type: git
@@ -23,8 +18,3 @@ repositories:
     type: git
     url: https://github.com/unklar/rmagine_gazebo_plugins.git
     version: 0722e2b8a0ad0d55a85586cfedb16e76fad960e4
-
-  serial:
-    type: git
-    url: https://github.com/jinmenglei/serial.git
-    version: def526d378501e0d19d0a8724971688a3b174080

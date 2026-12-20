@@ -1,3 +1,5 @@
+# CPU/software rendering works out of the box with Mesa/OpenGL and the Embree
+# lidar backend. A dedicated NVIDIA/AMD GPU is optional and not required.
 services:
   sim:
     build:
@@ -15,18 +17,9 @@ services:
     environment:
       DISPLAY: ${DISPLAY:-}
       QT_X11_NO_MITSHM: "1"
-      NVIDIA_VISIBLE_DEVICES: all
-      NVIDIA_DRIVER_CAPABILITIES: all
       SSH_AUTH_SOCK: /ssh-agent
     volumes:
       - .:/workspaces/osnabotics_hack_ws
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
       - ${SSH_AUTH_SOCK:-/dev/null}:/ssh-agent
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
     command: ["bash", "-l"]

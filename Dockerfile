@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM nvidia/cuda:13.3.1-devel-ubuntu26.04
+FROM ubuntu:26.04
 
 ARG USER_UID=1000
 ARG USER_GID=1000
@@ -9,12 +9,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
     ROS_DISTRO=lyrical \
-    NVIDIA_VISIBLE_DEVICES=all \
-    NVIDIA_DRIVER_CAPABILITIES=all \
-    CUDAToolkit_ROOT=/usr/local/cuda \
-    CUDA_HOME=/usr/local/cuda \
     QT_X11_NO_MITSHM=1 \
-    LD_LIBRARY_PATH=/usr/local/cuda/lib64:/usr/local/lib
+    LD_LIBRARY_PATH=/usr/local/lib
 
 SHELL ["/bin/bash", "-c"]
 

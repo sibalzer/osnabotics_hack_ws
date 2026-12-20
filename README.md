@@ -25,7 +25,7 @@ out of git. Teams create their own package in `src/acorn_racer_<team_name>/`.
 
 | Path in `src/` | Repository | Revision |
 |---|---|---|
-| `acorn_maize_racer_gazebo` | `unklar/acorn_maize_racer_gazebo` | `3452164` |
+| `acorn_maize_racer_gazebo` | `unklar/acorn_maize_racer_gazebo` | `94f31c5` |
 | `acorn_racer_template` | `unklar/acorn_racer_template` | `b3337c4` |
 | `rmagine` | `uos/rmagine` | `6c90cb8` |
 | `rmagine_gazebo_plugins` | `unklar/rmagine_gazebo_plugins` | `0722e2b` |
@@ -369,12 +369,14 @@ final average, and writes `summary.json` in the report directory (or `--output`)
   ROS 2 Humble and Gazebo Sim 6/Fortress (see the Ubuntu installation section
   below)
 - RViz2 and the matching ROS 2 Gazebo packages
-- NVIDIA GPU and driver for the Gazebo GUI, RViz OpenGL rendering, and the
-  OptiX lidar backend; the Embree backend can run on CPU, but Gazebo/RViz
-  still need working OpenGL/EGL
+- **No dedicated GPU is required**: the default lidar backend is CPU-only
+  Embree, and Gazebo/RViz use OpenGL/EGL (Mesa software rendering is
+  sufficient). An NVIDIA/AMD/Intel GPU is optional for faster graphics or
+  optional GPU lidar backends.
 - X11 display for the Gazebo GUI and RViz (XWayland works)
-- Docker Engine with the Compose plugin and the NVIDIA Container Toolkit for
-  the Docker workflow (see the Docker installation section below)
+- Docker Engine with the Compose plugin for the Docker workflow (no
+  GPU-specific container runtime or toolkit is required; see the Docker
+  installation section below)
 
 Compatibility notes:
 
@@ -396,6 +398,10 @@ build/runtime dependencies. Then follow
 [Workspace setup (all Ubuntu versions)](#workspace-setup-all-ubuntu-versions)
 to clone, import, build, and launch the workspace.
 
+**Already have the matching ROS 2 distribution and Gazebo packages installed?**
+Skip the ROS 2 installation step in your subsection (marked optional) and only
+run the system dependency installation step, then continue to workspace setup.
+
 | Ubuntu release | ROS 2 distribution | Gazebo Sim | Gazebo CLI |
 |---|---|---|---|
 | 26.04 (Resolute) | Lyrical | 10 | `gz` |
@@ -408,7 +414,8 @@ All releases require a working X11 display for the Gazebo GUI and RViz2.
 
 This matches the provided Docker image and is the primary workspace target.
 
-1. Install ROS 2 Lyrical and the required ROS/Gazebo/RViz packages:
+1. **Optional — only if ROS 2 Lyrical is not already installed:** install ROS 2
+   Lyrical and the required ROS/Gazebo/RViz packages:
 
 ```bash
 sudo apt update
@@ -440,7 +447,8 @@ sudo apt install -y \
   python3-rosdep
 ```
 
-2. Install the system build and runtime dependencies:
+2. Install the system build and runtime dependencies (required even if ROS 2
+   is already installed):
 
 ```bash
 sudo apt install -y \
@@ -458,11 +466,13 @@ sudo apt install -y \
 
 `libassimp-dev`, `libomp-dev`, `libtbb-dev`, and `libboost-all-dev` are needed
 to build `rmagine`; `libgl1-mesa-dri`, `libegl1`, `libgles2`, Mesa utilities,
-and the X11/Qt packages are needed for Gazebo GUI and RViz2.
+and the X11/Qt packages are needed for Gazebo GUI and RViz2. The Vulkan
+packages are optional for GPU lidar backends; CPU Embree needs no GPU.
 
 #### Ubuntu 24.04 (Noble) — ROS 2 Jazzy / Gazebo Sim 8
 
-1. Install ROS 2 Jazzy and the required ROS/Gazebo/RViz packages:
+1. **Optional — only if ROS 2 Jazzy is not already installed:** install ROS 2
+   Jazzy and the required ROS/Gazebo/RViz packages:
 
 ```bash
 sudo apt update
@@ -494,7 +504,8 @@ sudo apt install -y \
   python3-rosdep
 ```
 
-2. Install the system build and runtime dependencies:
+2. Install the system build and runtime dependencies (required even if ROS 2
+   is already installed):
 
 ```bash
 sudo apt install -y \
@@ -515,7 +526,8 @@ simulation launch and SDF helper select the Gazebo generation automatically.
 
 #### Ubuntu 22.04 (Jammy) — ROS 2 Humble / Gazebo Sim 6 (Fortress)
 
-1. Install ROS 2 Humble and the required ROS/Gazebo/RViz packages:
+1. **Optional — only if ROS 2 Humble is not already installed:** install ROS 2
+   Humble and the required ROS/Gazebo/RViz packages:
 
 ```bash
 sudo apt update
@@ -547,7 +559,8 @@ sudo apt install -y \
   python3-rosdep
 ```
 
-2. Install the system build and runtime dependencies:
+2. Install the system build and runtime dependencies (required even if ROS 2
+   is already installed):
 
 ```bash
 sudo apt install -y \
@@ -626,10 +639,16 @@ ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py
 ### Docker
 
 The provided Docker image contains the complete development environment: ROS 2
-Lyrical, Gazebo Sim 10, RViz2, CUDA 13.3, Vulkan, Embree, X11 utilities, and
-the workspace build and runtime dependencies. The source workspace is
-bind-mounted into the container, so you only need Docker and the NVIDIA
-runtime on the host.
+Lyrical, Gazebo Sim 10, RViz2, Embree, Mesa/OpenGL, optional Vulkan libraries,
+X11 utilities, and the workspace build and runtime dependencies. The source
+workspace is bind-mounted into the container, so you only need Docker and an
+X11 display on the host. No dedicated GPU, NVIDIA driver, or GPU container
+runtime is required; Mesa software rendering and the CPU Embree lidar backend
+work out of the box.
+
+GPU acceleration (NVIDIA/AMD/Intel) is optional. If you want hardware
+rendering, configure Docker GPU passthrough separately using your distribution
+and GPU vendor instructions; it is not needed for the default setup.
 
 1. Install the host prerequisites.
 
@@ -642,22 +661,7 @@ runtime on the host.
    sudo usermod -aG docker "$USER"   # log out/in, or use sudo docker below
    ```
 
-   NVIDIA Container Toolkit (required for GPU and GUI rendering):
-
-   ```bash
-   curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | \
-     sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
-   curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | \
-     sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' | \
-     sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
-   sudo apt update
-   sudo apt install -y nvidia-container-toolkit
-   sudo nvidia-ctk runtime configure --runtime=docker
-   sudo systemctl restart docker
-   ```
-
-   You also need a working NVIDIA driver and an X11 display; `x11-xserver-utils`
-   provides `xhost`.
+   You also need an X11 display; `x11-xserver-utils` provides `xhost`.
 
 2. Clone the workspace:
 
@@ -786,13 +790,12 @@ ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py \
 
 ## Diagnostics
 
-Useful commands to check the GPU, OpenGL, ROS, and Gazebo setup:
+Useful commands to check the OpenGL, ROS, and Gazebo setup:
 
 ```bash
-nvidia-smi
-nvcc --version              # if the CUDA toolkit is installed
 glxinfo -B                  # OpenGL renderer/version
-vulkaninfo --summary        # Vulkan devices, if Vulkan is installed
+LIBGL_ALWAYS_SOFTWARE=1 glxinfo -B  # verify Mesa software rendering fallback
+vulkaninfo --summary        # optional, if Vulkan is installed
 
 source "/opt/ros/${ROS_DISTRO}/setup.bash"   # lyrical, jazzy, or humble
 source install/setup.bash
@@ -800,9 +803,10 @@ ros2 pkg prefix ros_gz_sim
 gz sim --versions           # Lyrical/Jazzy; on Humble use: ign gazebo --versions
 ```
 
-`nvidia-smi` verifies the NVIDIA driver, `glxinfo -B` verifies the X11/OpenGL
-context used by Gazebo GUI and RViz2, and `gz sim --versions` (or
-`ign gazebo --versions` on Humble) checks the Gazebo Sim version.
+`glxinfo -B` verifies the X11/OpenGL context used by Gazebo GUI and RViz2, and
+`gz sim --versions` (or `ign gazebo --versions` on Humble) checks the Gazebo
+Sim version. If you have an NVIDIA GPU and driver installed, `nvidia-smi` is
+still useful, but it is not required for the workspace.
 
 ## Repository policy
 

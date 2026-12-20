@@ -67,7 +67,7 @@ from `acorn_racer_template`.
 6. Build the package in the workspace:
 
    ```bash
-   colcon build --symlink-install --packages-select acorn_racer_<team_name>
+   colcon build --packages-select acorn_racer_<team_name>
    source install/setup.bash
    ```
 
@@ -306,7 +306,7 @@ Submit only the source package directory `acorn_racer_<team_name>/`:
 
 - Folder and package names match: `acorn_racer_<team_name>`
 - Valid `package.xml` declaring all dependencies
-- Source builds with `colcon build --symlink-install`
+- Source builds with `colcon build`
 - `launch/racer.launch.py` starts the navigation stack
 - If used, `config/sensors.yaml` is valid and installed into
   `share/<package>/config/`
@@ -663,7 +663,7 @@ rosdep install \
 3. Build and source the workspace:
 
 ```bash
-colcon build --symlink-install
+colcon build
 source install/setup.bash
 ```
 
@@ -740,7 +740,7 @@ rosdep install \
   --skip-keys ament_python \
   -y
 
-colcon build --symlink-install
+colcon build
 source install/setup.bash
 ros2 launch acorn_maize_racer_gazebo acorn_race_track.launch.py
 ```
@@ -762,13 +762,13 @@ from the integrated terminal with the `colcon build` command shown above.
 ## Build details
 
 The workspace packages link against exported CMake targets, so the standard
-`colcon build --symlink-install` command works on ROS 2 Humble, Jazzy, and
-Lyrical without extra CMake flags.
+`colcon build` command works on ROS 2 Humble, Jazzy, and Lyrical without extra
+CMake flags.
 
 To rebuild only one package after editing it, use e.g.:
 
 ```bash
-colcon build --symlink-install --packages-select acorn_maize_racer_gazebo
+colcon build --packages-select acorn_maize_racer_gazebo
 ```
 
 ## Running

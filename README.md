@@ -126,8 +126,11 @@ Robot maximum linear speed is fixed at **3.0 m/s** (the drive node clamps
 
 Each team package may provide `config/sensors.yaml`. The evaluation launch
 auto-detects `share/<racer_package>/config/sensors.yaml`; if the file is
-missing, the default robot sensor setup is used. For local development an
-explicit `sensor_config:=/path/to/sensors.yaml` override is also supported.
+missing, the default robot sensor setup is used. RealSense cameras are
+**disabled by default**; set `enabled: true` for a camera to load it. Disabled
+cameras are completely omitted from the generated robot and Gazebo sensors.
+For local development an explicit `sensor_config:=/path/to/sensors.yaml`
+override is also supported.
 
 Example:
 
@@ -145,7 +148,7 @@ lidar:
 
 cameras:
   left:
-    enabled: true             # RealSense D435, /camera/left/...
+    enabled: false            # default; set true to load camera
     position:
       x: 0.0
       y: 0.20
@@ -155,7 +158,7 @@ cameras:
       pitch: 0.6
       yaw: 1.570796
   right:
-    enabled: true             # RealSense D435, /camera/right/...
+    enabled: false            # default; set true to load camera
     position:
       x: 0.0
       y: -0.20
@@ -173,7 +176,7 @@ Limits and validation:
 | Lidar scan lines | `8`, `16`, `32`, `64`, or `128` vertical lines |
 | Lidar position | `x ∈ [-0.39, 0.39]`, `y ∈ [-0.30, 0.30]`, `z ∈ [0.05, 0.50]` m relative to `base_footprint` |
 | Lidar orientation | Any finite `roll`, `pitch`, `yaw` in radians |
-| Cameras | Up to two RealSense D435 units, IDs `left` and `right`, each independently enabled |
+| Cameras | Up to two RealSense D435 units, IDs `left` and `right`, each independently enabled; **disabled by default** |
 | Camera position | `x ∈ [-0.39, 0.39]`, `y ∈ [-0.30, 0.30]`, `z ∈ [0.05, 0.50]` m relative to `base_footprint` |
 | Camera orientation | Any finite `roll`, `pitch`, `yaw` in radians |
 

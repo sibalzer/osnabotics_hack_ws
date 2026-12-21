@@ -50,6 +50,8 @@ class ControllerParams:
     central_block_half_width: float = 0.38
     central_block_range: float = 9.0
     central_block_min_points: int = 6
+    central_block_span: float = 0.65
+    central_block_side_min: int = 3
     block_resume_delay: float = 3.0
 
 
@@ -323,7 +325,25 @@ class ControllerCore:
             & (np.abs(oy) <= p.central_block_half_width)
         )
         central_count = int(np.count_nonzero(central_mask))
-        if central_count >= p.central_block_min_points:
+        central_y = oy[central_mask]
+        central_pos = int(np.count_nonzero(central_y > 0.06)) if central_count else 0
+        central_neg = int(np.count_nonzero(central_y < -0.06)) if central_count else 0
+        if central_count >= 2:
+            yspan = float(central_y.max() - central_y.min())
+            ymid = float(np.median(central_y))
+        else:
+            yspan = 0.0
+            ymid = 0.0
+        # A crossing sheep spans both sides of the centre and is wide across the
+        # corridor. Foliage intruding from one border stays one-sided and thin.
+        central_block = (
+            central_count >= p.central_block_min_points
+            and central_pos >= p.central_block_side_min
+            and central_neg >= p.central_block_side_min
+            and yspan >= p.central_block_span
+            and abs(ymid) <= 0.30
+        )
+        if central_block:
             self._blocked = True
             self._blocked_last = now
         if self._blocked:
@@ -336,6 +356,10 @@ class ControllerCore:
                 self.debug = {
                     "obstacles": int(obstacles.shape[0]),
                     "central": central_count,
+                    "central_pos": central_pos,
+                    "central_neg": central_neg,
+                    "yspan": round(yspan, 3),
+                    "ymid": round(ymid, 3),
                     "blocked": True,
                     "best_heading": 0.0,
                     "best_clear": 0.0,
@@ -386,6 +410,10 @@ class ControllerCore:
         self.debug = {
             "obstacles": int(obstacles.shape[0]),
             "central": central_count,
+            "central_pos": central_pos,
+            "central_neg": central_neg,
+            "yspan": round(yspan, 3),
+            "ymid": round(ymid, 3),
             "blocked": False,
             "best_heading": best_heading,
             "best_clear": best_clear,

@@ -130,7 +130,7 @@ class SwarmRacer(Node):
         v, w = self.controller.last_command
         d = self.controller.debug
         self.get_logger().info(
-            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg obs=%s cent=%s blk=%s hd=%.2f clr=%.2f"
+            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg obs=%s cent=%s pos=%s neg=%s span=%s ymid=%s blk=%s hd=%.2f clr=%.2f"
             % (
                 v,
                 w,
@@ -139,6 +139,10 @@ class SwarmRacer(Node):
                 self.pose[2],
                 d.get("obstacles", "-"),
                 d.get("central", "-"),
+                d.get("central_pos", "-"),
+                d.get("central_neg", "-"),
+                d.get("yspan", "-"),
+                d.get("ymid", "-"),
                 d.get("blocked", "-"),
                 d.get("best_heading", 0.0),
                 d.get("best_clear", 0.0),

@@ -31,7 +31,7 @@ class SwarmRacer(Node):
             y=float(self.declare_parameter("lidar_y", 0.0).value),
             z=float(self.declare_parameter("lidar_z", 0.49122).value),
             roll=float(self.declare_parameter("lidar_roll", 0.0).value),
-            pitch=float(self.declare_parameter("lidar_pitch", 0.0872664626).value),
+            pitch=float(self.declare_parameter("lidar_pitch", 0.3490658504).value),
             yaw=float(self.declare_parameter("lidar_yaw", 0.0).value),
         )
         self.params = core.ControllerParams(
@@ -39,8 +39,8 @@ class SwarmRacer(Node):
             max_turn_rate=float(self.declare_parameter("max_turn_rate", 3.5).value),
             max_range=float(self.declare_parameter("max_range", 12.0).value),
             path_half_width=float(self.declare_parameter("path_half_width", 0.32).value),
-            max_heading_deg=float(self.declare_parameter("max_heading_deg", 110.0).value),
-            steering_gain=float(self.declare_parameter("steering_gain", 3.5).value),
+            max_heading_deg=float(self.declare_parameter("max_heading_deg", 90.0).value),
+            steering_gain=float(self.declare_parameter("steering_gain", 2.2).value),
             stop_distance=float(self.declare_parameter("stop_distance", 0.90).value),
             slow_distance=float(self.declare_parameter("slow_distance", 3.5).value),
         )
@@ -100,11 +100,7 @@ class SwarmRacer(Node):
         if sensor_points.ndim != 2 or sensor_points.shape[1] < 3:
             return
         sensor_points = sensor_points[:, :3]
-        self.controller.process(
-            sensor_points,
-            now,
-            pose=(float(self.pose[0]), float(self.pose[1]), float(self.pose[2])),
-        )
+        self.controller.process(sensor_points, now)
         self._have_cloud = True
         self._maybe_log()
 
@@ -132,30 +128,9 @@ class SwarmRacer(Node):
             return
         self._last_log = now
         v, w = self.controller.last_command
-        d = self.controller.debug
-        haz = d.get("haz")
-        haz_txt = "-" if haz is None else "(%.2f,%.2f)" % haz
-        hi = self.controller._hazard_info
-        hi_txt = "-" if hi is None else "n%d,s%.2f" % (hi["count"], hi["span"])
         self.get_logger().info(
-            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg obs=%s haz=%s hz=%s hi=%s wait=%s cclr=%.2f hd=%.2f bclr=%.2f L=%.1f R=%.1f"
-            % (
-                v,
-                w,
-                self.pose[0],
-                self.pose[1],
-                self.pose[2],
-                d.get("obstacles", "-"),
-                d.get("hazard", "-"),
-                haz_txt,
-                hi_txt,
-                d.get("waiting", "-"),
-                d.get("center_clear", 0.0),
-                d.get("best_heading", 0.0),
-                d.get("best_clear", 0.0),
-                d.get("left", 0.0),
-                d.get("right", 0.0),
-            )
+            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f)"
+            % (v, w, self.pose[0], self.pose[1], self.pose[2])
         )
 
     def stop(self) -> None:

@@ -20,7 +20,7 @@ class LidarMount:
     y: float = 0.0
     z: float = 0.49122
     roll: float = 0.0
-    pitch: float = 0.0872664626
+    pitch: float = 0.3490658504
     yaw: float = 0.0
 
 
@@ -35,30 +35,18 @@ class ControllerParams:
     min_height: float = 0.30
     max_height: float = 3.0
     path_half_width: float = 0.32
-    max_heading_deg: float = 110.0
-    heading_step_deg: float = 1.25
-    side_weight: float = 0.90
+    max_heading_deg: float = 90.0
+    heading_step_deg: float = 2.5
+    side_weight: float = 0.60
     continuity_weight: float = 0.35
-    side_angle_deg: float = 8.0
-    side_fov_deg: float = 120.0
-    side_bias_deg: float = 25.0
-    steering_gain: float = 3.5
+    side_angle_deg: float = 15.0
+    side_fov_deg: float = 100.0
+    side_bias_deg: float = 40.0
+    steering_gain: float = 2.2
     stop_distance: float = 0.90
     slow_distance: float = 3.5
     lookahead_m: float = 6.0
     stale_timeout: float = 0.6
-    wait_resume_distance: float = 4.0
-    wait_clear_time: float = 1.5
-    wait_timeout: float = 10.0
-    hazard_speed_threshold: float = 0.45
-    hazard_min_disp: float = 0.12
-    hazard_max_lateral: float = 2.6
-    hazard_mask_radius: float = 1.20
-    sheep_stop_distance: float = 7.5
-    sheep_stop_lateral: float = 0.75
-    hazard_clear_lateral: float = 1.80
-    hazard_clear_time: float = 0.9
-    hazard_max_time: float = 14.0
 
 
 def rotation_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
@@ -170,143 +158,8 @@ def extract_obstacles(
         & (height <= max_height)
     )
     if not np.any(mask):
-        return np.empty((0, 3))
-    return np.column_stack((x[mask], y[mask], height[mask]))
-
-
-def cluster_compact_obstacles(
-    obstacles: np.ndarray,
-    max_height: float = 0.90,
-    max_x: float = 14.0,
-    max_abs_y: float = 4.5,
-    cell_size: float = 0.24,
-    min_cells: int = 2,
-    max_cells: int = 72,
-    max_extent: float = 3.0,
-) -> list[dict]:
-    """Find compact low clusters in robot frame from occupied grid cells.
-
-    Large connected foliage walls are deliberately rejected by cell-count and
-    extent limits; sheep, hay bales and stray foliage clumps stay compact.
-    """
-    if obstacles.size == 0 or obstacles.shape[1] < 3:
-        return []
-    mask = (
-        (obstacles[:, 2] <= max_height)
-        & (obstacles[:, 0] >= 0.4)
-        & (obstacles[:, 0] <= max_x)
-        & (np.abs(obstacles[:, 1]) <= max_abs_y)
-    )
-    sel = obstacles[mask]
-    if sel.shape[0] < min_cells:
-        return []
-    ix = np.floor(sel[:, 0] / cell_size).astype(np.int64)
-    iy = np.floor(sel[:, 1] / cell_size).astype(np.int64)
-    cells = {}
-    for a, b in zip(ix, iy):
-        cells[(int(a), int(b))] = None
-    visited = set()
-    clusters = []
-    for start in cells:
-        if start in visited:
-            continue
-        visited.add(start)
-        stack = [start]
-        comp = []
-        while stack:
-            c = stack.pop()
-            comp.append(c)
-            cx, cy = c
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    nb = (cx + dx, cy + dy)
-                    if nb in cells and nb not in visited:
-                        visited.add(nb)
-                        stack.append(nb)
-        n = len(comp)
-        if n < min_cells or n > max_cells:
-            continue
-        xs = [c[0] * cell_size for c in comp]
-        ys = [c[1] * cell_size for c in comp]
-        xmin, xmax = min(xs), max(xs) + cell_size
-        ymin, ymax = min(ys), max(ys) + cell_size
-        if (xmax - xmin) > max_extent or (ymax - ymin) > max_extent:
-            continue
-        ccx = float(np.mean([(c[0] + 0.5) * cell_size for c in comp]))
-        ccy = float(np.mean([(c[1] + 0.5) * cell_size for c in comp]))
-        clusters.append({
-            "cx": ccx,
-            "cy": ccy,
-            "n": n,
-            "xmin": xmin,
-            "xmax": xmax,
-            "ymin": ymin,
-            "ymax": ymax,
-            "cells": comp,
-        })
-    return clusters
-
-
-def detect_sheep_window(
-    obstacles: np.ndarray,
-    max_height: float = 0.90,
-    max_x: float = 12.0,
-    min_count: int = 18,
-    min_span: float = 0.85,
-    max_span: float = 1.75,
-    min_density: float = 0.62,
-    max_centre_lat: float = 1.30,
-    expected_centre_lat: float = 0.0,
-    centre_tolerance: float = 0.50,
-    cell_size: float = 0.20,
-) -> dict | None:
-    """Detect the crossing sheep proxy: a short-in-x, wide-in-y low curtain."""
-    if obstacles.size == 0 or obstacles.shape[1] < 3:
-        return None
-    mask = (
-        (obstacles[:, 2] <= max_height)
-        & (obstacles[:, 0] >= 0.55)
-        & (obstacles[:, 0] <= max_x)
-        & (np.abs(obstacles[:, 1]) <= 3.5)
-    )
-    pts = obstacles[mask]
-    if pts.shape[0] < min_count:
-        return None
-    ix = np.floor(pts[:, 0] / cell_size).astype(np.int64)
-    cols = np.unique(ix)
-    for col in cols:
-        sel = pts[(ix >= col) & (ix <= col + 2)]
-        if sel.shape[0] < min_count:
-            continue
-        ys = sel[:, 1]
-        y_lo = float(np.percentile(ys, 5.0))
-        y_hi = float(np.percentile(ys, 95.0))
-        span = y_hi - y_lo
-        if span < min_span or span > max_span:
-            continue
-        mid = 0.5 * (y_lo + y_hi)
-        if abs(mid) > max_centre_lat:
-            continue
-        if abs(mid - expected_centre_lat) > centre_tolerance:
-            continue
-        pos_count = int(np.count_nonzero(ys > 0.05))
-        neg_count = int(np.count_nonzero(ys < -0.05))
-        if pos_count < 3 and neg_count < 3 and span < 1.0:
-            continue
-        ny = np.unique(np.floor(ys / cell_size)).size
-        if ny < 4:
-            continue
-        # A solid sheep curtain fills most y-cells across its span; separated
-        # objects (e.g. spectators on both sides) leave gaps and fail here.
-        if ny * cell_size / span < min_density:
-            continue
-        return {
-            "cx": float(np.median(sel[:, 0])),
-            "cy": mid,
-            "count": int(sel.shape[0]),
-            "span": span,
-        }
-    return None
+        return np.empty((0, 2))
+    return np.column_stack((x[mask], y[mask]))
 
 
 def corridor_headings(
@@ -379,19 +232,6 @@ class ControllerCore:
         self.last_command = (0.0, 0.0)
         self.last_update_time: float | None = None
         self.good_ground_streak = 0
-        self._waiting = False
-        self._wait_started: float | None = None
-        self._clear_since: float | None = None
-        self._tracks: list[dict] = []
-        self._hazard_active = False
-        self._hazard_world: tuple[float, float] | None = None
-        self._hazard_robot: tuple[float, float] | None = None
-        self._hazard_present = False
-        self._hazard_started_t: float | None = None
-        self._hazard_clear_since: float | None = None
-        self._hazard_info: dict | None = None
-        self._sheep_waiting = False
-        self.debug: dict = {}
 
     def reset(self) -> None:
         self.ground_coeff = None
@@ -399,57 +239,8 @@ class ControllerCore:
         self.last_command = (0.0, 0.0)
         self.last_update_time = None
         self.good_ground_streak = 0
-        self._waiting = False
-        self._wait_started = None
-        self._clear_since = None
-        self._tracks = []
-        self._hazard_active = False
-        self._hazard_world = None
-        self._hazard_robot = None
-        self._hazard_present = False
-        self._hazard_started_t = None
-        self._hazard_clear_since = None
-        self._hazard_info = None
-        self._sheep_waiting = False
-        self.debug = {}
 
-    def _update_hazards(self, obstacles: np.ndarray, now: float, pose) -> None:
-        """Detect the wide low crossing-sheep proxy, latch it, and track clear."""
-        p = self.params
-        left, right = side_distances(obstacles, p)
-        centre_est = 0.5 * (left - right)
-        det = detect_sheep_window(obstacles, expected_centre_lat=centre_est)
-        if det is not None:
-            self._hazard_active = True
-            self._hazard_present = True
-            self._hazard_info = det
-            self._hazard_robot = (det["cx"], det["cy"])
-            if self._hazard_started_t is None:
-                self._hazard_started_t = now
-            self._hazard_clear_since = None
-            return
-        if not self._hazard_active:
-            return
-        self._hazard_present = False
-        self._hazard_info = None
-        if self._hazard_clear_since is None:
-            self._hazard_clear_since = now
-        timed_out = (
-            self._hazard_started_t is not None
-            and now - self._hazard_started_t >= p.hazard_max_time
-        )
-        if timed_out or (now - self._hazard_clear_since >= p.hazard_clear_time):
-            self._hazard_active = False
-            self._hazard_present = False
-            self._hazard_robot = None
-            self._hazard_started_t = None
-            self._hazard_clear_since = None
-            self._hazard_info = None
-            self._sheep_waiting = False
-
-    def process(
-        self, sensor_points: np.ndarray, now: float, pose=None
-    ) -> tuple[float, float]:
+    def process(self, sensor_points: np.ndarray, now: float) -> tuple[float, float]:
         """Process one lidar frame and return (linear_x, angular_z)."""
         p = self.params
         self.last_update_time = now
@@ -481,8 +272,6 @@ class ControllerCore:
             min_height=p.min_height,
             max_height=p.max_height,
         )
-        if pose is not None:
-            self._update_hazards(obstacles, now, pose)
         return self._command_from_obstacles(obstacles, now)
 
     def _fallback(self, now: float) -> tuple[float, float]:
@@ -499,70 +288,13 @@ class ControllerCore:
         self, obstacles: np.ndarray, now: float
     ) -> tuple[float, float]:
         p = self.params
-        # Dynamic crossing hazard (sheep): while it is identified in the
-        # corridor, keep its points out of the avoidance scorer so the robot
-        # holds its lane; stop and wait when it reaches the forward lane.
-        haz_override = False
-        if self._hazard_active and self._hazard_robot is not None:
-            hcx, hcy = self._hazard_robot
-            if (hcx <= p.sheep_stop_distance
-                    and abs(hcy) <= p.sheep_stop_lateral):
-                self._sheep_waiting = True
-            if self._sheep_waiting:
-                haz_override = True
-            else:
-                keep = np.hypot(
-                    obstacles[:, 0] - hcx, obstacles[:, 1] - hcy
-                ) > p.hazard_mask_radius
-                obstacles = obstacles[keep]
-        if self._sheep_waiting:
-            self.prev_heading *= 0.82
-            self.last_command = (0.0, 0.0)
-            self.debug = {
-                "obstacles": int(obstacles.shape[0]),
-                "hazard": True,
-                "waiting": True,
-                "haz": self._hazard_robot,
-                "center_clear": 0.0,
-                "best_heading": 0.0,
-                "best_clear": 0.0,
-            }
-            return self.last_command
-
         if obstacles.size == 0 or obstacles.shape[0] == 0:
             # Open space (e.g. start/finish clear zone): keep heading and drive.
             self.prev_heading *= 0.8
-            self._waiting = False
-            self._clear_since = None
-            self.debug = {
-                "obstacles": 0,
-                "hazard": self._hazard_active,
-                "waiting": False,
-                "best_heading": 0.0,
-                "best_clear": p.max_range,
-            }
             self.last_command = (float(p.max_speed), 0.0)
             return self.last_command
-
         headings = corridor_headings(obstacles, p)
         clear = heading_clearances(obstacles, headings, p)
-        center_idx = int(np.argmin(np.abs(headings)))
-        center_clear = float(clear[center_idx])
-
-        # All-round very-close blockage: stop this frame without spinning.
-        best_clear_now = float(clear.max())
-        if best_clear_now <= p.stop_distance:
-            self.prev_heading *= 0.82
-            self.last_command = (0.0, 0.0)
-            self.debug = {
-                "obstacles": int(obstacles.shape[0]),
-                "hazard": self._hazard_active,
-                "waiting": False,
-                "center_clear": center_clear,
-                "best_heading": 0.0,
-                "best_clear": 0.0,
-            }
-            return self.last_command
 
         left, right = side_distances(obstacles, p)
         denom = max(left, right, 1e-6)
@@ -589,19 +321,6 @@ class ControllerCore:
             frac = (best_clear - p.stop_distance) / (p.slow_distance - p.stop_distance)
             v_clear = p.max_speed * frac
 
-        # Curvature proxy: a large transient heading correction means a tight
-        # bend or hairpin; cap speed so steering authority and margin remain.
-        abs_h = abs(best_heading)
-        if abs_h >= math.radians(82.5):
-            v_curve = 1.2
-        elif abs_h >= math.radians(67.5):
-            v_curve = 1.5
-        elif abs_h >= math.radians(45.0):
-            v_curve = 2.0
-        else:
-            v_curve = p.max_speed
-        v_clear = min(v_clear, v_curve)
-
         # Steering: proportional to desired heading; pure pursuit style gain.
         omega = p.steering_gain * best_heading
         omega = float(np.clip(omega, -p.max_turn_rate, p.max_turn_rate))
@@ -613,17 +332,6 @@ class ControllerCore:
 
         # Update memory with a damped heading to avoid sudden reversals.
         self.prev_heading = 0.7 * self.prev_heading + 0.3 * best_heading
-        self.debug = {
-            "obstacles": int(obstacles.shape[0]),
-            "hazard": self._hazard_active,
-            "waiting": False,
-            "haz": self._hazard_robot,
-            "center_clear": center_clear,
-            "best_heading": best_heading,
-            "best_clear": best_clear,
-            "left": left,
-            "right": right,
-        }
         # Fail-safe: a commanded forward speed with too little free distance
         # collapses to zero; keep small steering to turn away from a blocker.
         if v <= 0.05:

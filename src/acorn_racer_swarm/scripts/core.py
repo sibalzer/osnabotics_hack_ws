@@ -50,6 +50,15 @@ class ControllerParams:
     wait_resume_distance: float = 4.0
     wait_clear_time: float = 1.5
     wait_timeout: float = 10.0
+    hazard_speed_threshold: float = 0.45
+    hazard_min_disp: float = 0.12
+    hazard_max_lateral: float = 2.6
+    hazard_mask_radius: float = 1.20
+    sheep_stop_distance: float = 7.5
+    sheep_stop_lateral: float = 0.75
+    hazard_clear_lateral: float = 1.80
+    hazard_clear_time: float = 0.9
+    hazard_max_time: float = 14.0
 
 
 def rotation_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
@@ -161,8 +170,81 @@ def extract_obstacles(
         & (height <= max_height)
     )
     if not np.any(mask):
-        return np.empty((0, 2))
-    return np.column_stack((x[mask], y[mask]))
+        return np.empty((0, 3))
+    return np.column_stack((x[mask], y[mask], height[mask]))
+
+
+def cluster_compact_obstacles(
+    obstacles: np.ndarray,
+    max_height: float = 0.90,
+    max_x: float = 14.0,
+    max_abs_y: float = 4.5,
+    cell_size: float = 0.24,
+    min_cells: int = 2,
+    max_cells: int = 72,
+    max_extent: float = 3.0,
+) -> list[dict]:
+    """Find compact low clusters in robot frame from occupied grid cells.
+
+    Large connected foliage walls are deliberately rejected by cell-count and
+    extent limits; sheep, hay bales and stray foliage clumps stay compact.
+    """
+    if obstacles.size == 0 or obstacles.shape[1] < 3:
+        return []
+    mask = (
+        (obstacles[:, 2] <= max_height)
+        & (obstacles[:, 0] >= 0.4)
+        & (obstacles[:, 0] <= max_x)
+        & (np.abs(obstacles[:, 1]) <= max_abs_y)
+    )
+    sel = obstacles[mask]
+    if sel.shape[0] < min_cells:
+        return []
+    ix = np.floor(sel[:, 0] / cell_size).astype(np.int64)
+    iy = np.floor(sel[:, 1] / cell_size).astype(np.int64)
+    cells = {}
+    for a, b in zip(ix, iy):
+        cells[(int(a), int(b))] = None
+    visited = set()
+    clusters = []
+    for start in cells:
+        if start in visited:
+            continue
+        visited.add(start)
+        stack = [start]
+        comp = []
+        while stack:
+            c = stack.pop()
+            comp.append(c)
+            cx, cy = c
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    nb = (cx + dx, cy + dy)
+                    if nb in cells and nb not in visited:
+                        visited.add(nb)
+                        stack.append(nb)
+        n = len(comp)
+        if n < min_cells or n > max_cells:
+            continue
+        xs = [c[0] * cell_size for c in comp]
+        ys = [c[1] * cell_size for c in comp]
+        xmin, xmax = min(xs), max(xs) + cell_size
+        ymin, ymax = min(ys), max(ys) + cell_size
+        if (xmax - xmin) > max_extent or (ymax - ymin) > max_extent:
+            continue
+        ccx = float(np.mean([(c[0] + 0.5) * cell_size for c in comp]))
+        ccy = float(np.mean([(c[1] + 0.5) * cell_size for c in comp]))
+        clusters.append({
+            "cx": ccx,
+            "cy": ccy,
+            "n": n,
+            "xmin": xmin,
+            "xmax": xmax,
+            "ymin": ymin,
+            "ymax": ymax,
+            "cells": comp,
+        })
+    return clusters
 
 
 def corridor_headings(
@@ -238,6 +320,14 @@ class ControllerCore:
         self._waiting = False
         self._wait_started: float | None = None
         self._clear_since: float | None = None
+        self._tracks: list[dict] = []
+        self._hazard_active = False
+        self._hazard_world: tuple[float, float] | None = None
+        self._hazard_robot: tuple[float, float] | None = None
+        self._hazard_present = False
+        self._hazard_started_t: float | None = None
+        self._hazard_clear_since: float | None = None
+        self._sheep_waiting = False
         self.debug: dict = {}
 
     def reset(self) -> None:
@@ -249,9 +339,148 @@ class ControllerCore:
         self._waiting = False
         self._wait_started = None
         self._clear_since = None
+        self._tracks = []
+        self._hazard_active = False
+        self._hazard_world = None
+        self._hazard_robot = None
+        self._hazard_present = False
+        self._hazard_started_t = None
+        self._hazard_clear_since = None
+        self._sheep_waiting = False
         self.debug = {}
 
-    def process(self, sensor_points: np.ndarray, now: float) -> tuple[float, float]:
+    def _update_hazards(self, obstacles: np.ndarray, now: float, pose) -> None:
+        """Track compact low clusters in odom frame and flag moving hazards."""
+        p = self.params
+        clusters = cluster_compact_obstacles(obstacles)
+        try:
+            px, py, yaw = float(pose[0]), float(pose[1]), float(pose[2])
+        except Exception:
+            px = py = yaw = 0.0
+        c_yaw, s_yaw = math.cos(yaw), math.sin(yaw)
+        world = []
+        for cl in clusters:
+            wx = px + c_yaw * cl["cx"] - s_yaw * cl["cy"]
+            wy = py + s_yaw * cl["cx"] + c_yaw * cl["cy"]
+            world.append((wx, wy))
+        # Match compact clusters to previous world tracks.
+        used = set()
+        current = []
+        for cl, (wx, wy) in zip(clusters, world):
+            best_i = -1
+            best_d = 0.75
+            for i, tr in enumerate(self._tracks):
+                if i in used:
+                    continue
+                lx, ly = tr["hist"][-1][1], tr["hist"][-1][2]
+                d = math.hypot(wx - lx, wy - ly)
+                if d < best_d:
+                    best_d = d
+                    best_i = i
+            if best_i >= 0:
+                used.add(best_i)
+                hist = list(self._tracks[best_i]["hist"])
+                hist.append((now, wx, wy))
+                while hist and now - hist[0][0] > 1.2:
+                    hist.pop(0)
+                if len(hist) < 2:
+                    speed = 0.0
+                    disp = 0.0
+                else:
+                    t0, x0, y0 = hist[0]
+                    dt = now - t0
+                    disp = math.hypot(wx - x0, wy - y0)
+                    speed = disp / dt if dt > 0.12 else 0.0
+                current.append((cl, {"hist": hist}, speed, disp))
+            else:
+                current.append((cl, {"hist": [(now, wx, wy)]}, 0.0, 0.0))
+
+        # Detect a compact moving cluster inside the forward corridor region.
+        dynamic = None
+        for cl, _tr, speed, disp in current:
+            if (
+                speed >= p.hazard_speed_threshold
+                and disp >= p.hazard_min_disp
+                and cl["cx"] > 0.4
+                and abs(cl["cy"]) <= p.hazard_max_lateral
+                and 3 <= cl["n"] <= 60
+            ):
+                dynamic = cl
+                self._hazard_world = (
+                    float(px + c_yaw * cl["cx"] - s_yaw * cl["cy"]),
+                    float(py + s_yaw * cl["cx"] + c_yaw * cl["cy"]),
+                )
+                self._hazard_robot = (float(cl["cx"]), float(cl["cy"]))
+                self._hazard_present = True
+                self._hazard_active = True
+                if self._hazard_started_t is None:
+                    self._hazard_started_t = now
+                self._hazard_clear_since = None
+                break
+
+        self._tracks = [tr for _cl, tr, _s, _d in current]
+        if self._tracks:
+            # Drop tracks not seen recently.
+            self._tracks = [
+                tr for tr in self._tracks if now - tr["hist"][-1][0] <= 1.2
+            ]
+
+        if not self._hazard_active:
+            return
+
+        if dynamic is None and self._hazard_world is not None:
+            # Follow the previously flagged hazard cluster by nearest world
+            # centroid to know whether it still sits in the corridor.
+            hx, hy = self._hazard_world
+            best = None
+            best_d = 0.95
+            for cl, (wx, wy) in zip(clusters, world):
+                d = math.hypot(wx - hx, wy - hy)
+                if d < best_d:
+                    best_d = d
+                    best = (cl, wx, wy)
+            if best is not None:
+                cl, wx, wy = best
+                self._hazard_world = (float(wx), float(wy))
+                self._hazard_robot = (float(cl["cx"]), float(cl["cy"]))
+                self._hazard_present = True
+            else:
+                self._hazard_present = False
+        elif dynamic is not None:
+            self._hazard_present = True
+
+        cleared = True
+        if self._hazard_present and self._hazard_robot is not None:
+            hcx, hcy = self._hazard_robot
+            cleared = (abs(hcy) > p.hazard_clear_lateral) or (hcx < -0.5)
+        if cleared:
+            if self._hazard_clear_since is None:
+                self._hazard_clear_since = now
+        else:
+            self._hazard_clear_since = None
+
+        timed_out = (
+            self._hazard_started_t is not None
+            and now - self._hazard_started_t >= p.hazard_max_time
+        )
+        clear_done = (
+            self._hazard_clear_since is not None
+            and now - self._hazard_clear_since >= p.hazard_clear_time
+        )
+        if (not self._hazard_present and self._hazard_clear_since is not None
+                and now - self._hazard_clear_since >= p.hazard_clear_time) \
+                or clear_done or timed_out:
+            self._hazard_active = False
+            self._hazard_present = False
+            self._hazard_world = None
+            self._hazard_robot = None
+            self._hazard_started_t = None
+            self._hazard_clear_since = None
+            self._sheep_waiting = False
+
+    def process(
+        self, sensor_points: np.ndarray, now: float, pose=None
+    ) -> tuple[float, float]:
         """Process one lidar frame and return (linear_x, angular_z)."""
         p = self.params
         self.last_update_time = now
@@ -283,6 +512,8 @@ class ControllerCore:
             min_height=p.min_height,
             max_height=p.max_height,
         )
+        if pose is not None:
+            self._update_hazards(obstacles, now, pose)
         return self._command_from_obstacles(obstacles, now)
 
     def _fallback(self, now: float) -> tuple[float, float]:
@@ -299,6 +530,36 @@ class ControllerCore:
         self, obstacles: np.ndarray, now: float
     ) -> tuple[float, float]:
         p = self.params
+        # Dynamic crossing hazard (sheep): while it is identified in the
+        # corridor, keep its points out of the avoidance scorer so the robot
+        # holds its lane; stop and wait when it reaches the forward lane.
+        haz_override = False
+        if self._hazard_active and self._hazard_robot is not None:
+            hcx, hcy = self._hazard_robot
+            if (hcx <= p.sheep_stop_distance
+                    and abs(hcy) <= p.sheep_stop_lateral):
+                self._sheep_waiting = True
+            if self._sheep_waiting:
+                haz_override = True
+            else:
+                keep = np.hypot(
+                    obstacles[:, 0] - hcx, obstacles[:, 1] - hcy
+                ) > p.hazard_mask_radius
+                obstacles = obstacles[keep]
+        if self._sheep_waiting:
+            self.prev_heading *= 0.82
+            self.last_command = (0.0, 0.0)
+            self.debug = {
+                "obstacles": int(obstacles.shape[0]),
+                "hazard": True,
+                "waiting": True,
+                "haz": self._hazard_robot,
+                "center_clear": 0.0,
+                "best_heading": 0.0,
+                "best_clear": 0.0,
+            }
+            return self.last_command
+
         if obstacles.size == 0 or obstacles.shape[0] == 0:
             # Open space (e.g. start/finish clear zone): keep heading and drive.
             self.prev_heading *= 0.8
@@ -306,6 +567,7 @@ class ControllerCore:
             self._clear_since = None
             self.debug = {
                 "obstacles": 0,
+                "hazard": self._hazard_active,
                 "waiting": False,
                 "best_heading": 0.0,
                 "best_clear": p.max_range,
@@ -417,7 +679,9 @@ class ControllerCore:
         self.prev_heading = 0.7 * self.prev_heading + 0.3 * best_heading
         self.debug = {
             "obstacles": int(obstacles.shape[0]),
+            "hazard": self._hazard_active,
             "waiting": False,
+            "haz": self._hazard_robot,
             "center_clear": center_clear,
             "best_heading": best_heading,
             "best_clear": best_clear,

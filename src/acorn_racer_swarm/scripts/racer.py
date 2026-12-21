@@ -100,7 +100,11 @@ class SwarmRacer(Node):
         if sensor_points.ndim != 2 or sensor_points.shape[1] < 3:
             return
         sensor_points = sensor_points[:, :3]
-        self.controller.process(sensor_points, now)
+        self.controller.process(
+            sensor_points,
+            now,
+            pose=(float(self.pose[0]), float(self.pose[1]), float(self.pose[2])),
+        )
         self._have_cloud = True
         self._maybe_log()
 
@@ -129,8 +133,10 @@ class SwarmRacer(Node):
         self._last_log = now
         v, w = self.controller.last_command
         d = self.controller.debug
+        haz = d.get("haz")
+        haz_txt = "-" if haz is None else "(%.2f,%.2f)" % haz
         self.get_logger().info(
-            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg obs=%s wait=%s cclr=%.2f hd=%.2f bclr=%.2f L=%.1f R=%.1f"
+            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg obs=%s haz=%s hz=%s wait=%s cclr=%.2f hd=%.2f bclr=%.2f L=%.1f R=%.1f"
             % (
                 v,
                 w,
@@ -138,6 +144,8 @@ class SwarmRacer(Node):
                 self.pose[1],
                 self.pose[2],
                 d.get("obstacles", "-"),
+                d.get("hazard", "-"),
+                haz_txt,
                 d.get("waiting", "-"),
                 d.get("center_clear", 0.0),
                 d.get("best_heading", 0.0),

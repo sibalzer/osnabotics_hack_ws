@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ACORN Racer Swarm — Live Test Dashboard</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">A</div>
+      <div>
+        <h1>ACORN Racer Swarm</h1>
+        <div class="sub">Continuous controller test telemetry · <span id="gen-time">starting…</span></div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <a id="issue-link" href="https://github.com/sibalzer/osnabotics_hack_ws/issues/1" target="_blank" rel="noreferrer" class="btn">Issue tracker ↗</a>
+      <span class="pill" id="live-pill">● LIVE · 5 s refresh</span>
+    </div>
+  </header>
+
+  <main>
+    <div id="error-banner" class="banner hidden"></div>
+
+    <section class="cards" aria-label="Summary">
+      <div class="card highlight">
+        <div class="card-label">Latest finished run</div>
+        <div class="card-value" id="c-latest">–</div>
+        <div class="card-note" id="c-latest-note">–</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Best score in dashboard</div>
+        <div class="card-value accent" id="c-best">–</div>
+        <div class="card-note" id="c-best-note">–</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Recorded runs</div>
+        <div class="card-value" id="c-runs">–</div>
+        <div class="card-note" id="c-runs-note">–</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Penalty / sheep hits</div>
+        <div class="card-value" id="c-pen">–</div>
+        <div class="card-note" id="c-pen-note">–</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Logs scanned</div>
+        <div class="card-value" id="c-logs">–</div>
+        <div class="card-note" id="c-logs-note">–</div>
+      </div>
+    </section>
+
+    <section class="panel" id="active-panel">
+      <div class="panel-head">
+        <h2>Active / recent test streams</h2>
+        <span class="hint">Parsed from local evaluation logs; unfinished streams show live command count.</span>
+      </div>
+      <div id="active-logs" class="active-grid"></div>
+    </section>
+
+    <section class="chart-grid">
+      <article class="panel span-2">
+        <div class="panel-head">
+          <h2>Score leaderboard</h2>
+          <span class="tag">latest runs</span>
+        </div>
+        <img id="img-leaderboard" class="chart" alt="Score leaderboard">
+        <div class="chart-cap">Green = zero penalty, yellow = light penalty, red = heavy penalty (e.g. sheep -25). Score is frozen from each evaluator JSON.</div>
+      </article>
+
+      <article class="panel span-2">
+        <div class="panel-head">
+          <h2>Run history</h2>
+          <span class="tag">score &amp; progress</span>
+        </div>
+        <img id="img-score_history" class="chart" alt="Score history">
+        <div class="chart-cap">Chronological sequence of all retained experiment reports, including failed / exploratory candidates and baseline runs.</div>
+      </article>
+
+      <article class="panel span-3">
+        <div class="panel-head">
+          <h2>Latest telemetry — command &amp; corridor estimate</h2>
+          <span class="tag" id="telemetry-log">–</span>
+        </div>
+        <img id="img-telemetry" class="chart tall" alt="Latest telemetry">
+        <div class="chart-cap">Latest log's <code>/cmd_vel</code> (cyan v, orange w) and wall-centreline estimate y0 / lookahead y3 (purple/blue). Cyan shading = fit valid; red shading = fallback.</div>
+      </article>
+
+      <article class="panel span-2">
+        <div class="panel-head">
+          <h2>Trajectory replay</h2>
+          <span class="tag">latest 6 logs</span>
+        </div>
+        <img id="img-trajectories" class="chart tall" alt="Trajectory replay">
+        <div class="chart-cap">Odometry path colored by forward speed; ▲ first pose, ■ last pose. Useful for spotting spirals, reversals and hay contacts.</div>
+      </article>
+
+      <article class="panel span-2">
+        <div class="panel-head">
+          <h2>Lidar capture view</h2>
+          <span class="tag" id="lidar-meta">–</span>
+        </div>
+        <img id="img-lidar" class="chart tall" alt="Lidar capture">
+        <div class="chart-cap">Latest raw sensor frame, transformed into robot frame; yellow obstacle returns, red points inside the centre lane &lt;0.7 m, cyan robot heading.</div>
+      </article>
+
+      <article class="panel span-2">
+        <div class="panel-head">
+          <h2>Penalty causes</h2>
+          <span class="tag">latest 18 runs</span>
+        </div>
+        <img id="img-penalties" class="chart" alt="Penalty breakdown">
+        <div class="chart-cap">Points per cause: 1× undamaged maize, 5× damaged maize, 5× other objects, 25× sheep.</div>
+      </article>
+
+      <article class="panel span-2">
+        <div class="panel-head">
+          <h2>Run table</h2>
+          <span class="tag">latest 15 reports</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Run</th><th>Score</th><th>Progress</th><th>Penalty</th><th>Elapsed</th><th>Contacts</th><th>Config</th></tr></thead>
+            <tbody id="run-table"></tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="panel span-3">
+        <div class="panel-head">
+          <h2>Screenshot gallery</h2>
+          <span class="tag">auto-captured</span>
+        </div>
+        <div class="shot-grid">
+          <figure class="shot">
+            <img id="shot-dashboard" alt="Dashboard screenshot">
+            <figcaption>Headless Edge screenshot of this dashboard, refreshed periodically while tests run.</figcaption>
+          </figure>
+          <figure class="shot">
+            <img id="shot-lidar" alt="Lidar sensor screenshot">
+            <figcaption>Sensor-frame screenshot of the latest lidar capture (same artifact as above).</figcaption>
+          </figure>
+        </div>
+      </article>
+    </section>
+
+    <footer class="foot">
+      <span>Generated locally from <code>test/results</code> reports, saved Racer logs and raw capture frames.</span>
+      <span>Dashboard refresh loop: every 5 s · graphs regenerated on each scan.</span>
+    </footer>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

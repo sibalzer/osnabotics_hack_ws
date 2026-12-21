@@ -247,6 +247,57 @@ def cluster_compact_obstacles(
     return clusters
 
 
+def detect_sheep_window(
+    obstacles: np.ndarray,
+    max_height: float = 0.90,
+    max_x: float = 12.0,
+    min_count: int = 18,
+    min_span: float = 0.85,
+    max_centre_lat: float = 1.30,
+    cell_size: float = 0.20,
+) -> dict | None:
+    """Detect the crossing sheep proxy: a short-in-x, wide-in-y low curtain."""
+    if obstacles.size == 0 or obstacles.shape[1] < 3:
+        return None
+    mask = (
+        (obstacles[:, 2] <= max_height)
+        & (obstacles[:, 0] >= 0.55)
+        & (obstacles[:, 0] <= max_x)
+        & (np.abs(obstacles[:, 1]) <= 3.5)
+    )
+    pts = obstacles[mask]
+    if pts.shape[0] < min_count:
+        return None
+    ix = np.floor(pts[:, 0] / cell_size).astype(np.int64)
+    cols = np.unique(ix)
+    for col in cols:
+        sel = pts[(ix >= col) & (ix <= col + 2)]
+        if sel.shape[0] < min_count:
+            continue
+        ys = sel[:, 1]
+        y_lo = float(np.percentile(ys, 5.0))
+        y_hi = float(np.percentile(ys, 95.0))
+        span = y_hi - y_lo
+        if span < min_span:
+            continue
+        mid = 0.5 * (y_lo + y_hi)
+        if abs(mid) > max_centre_lat:
+            continue
+        pos_count = int(np.count_nonzero(ys > 0.05))
+        neg_count = int(np.count_nonzero(ys < -0.05))
+        if pos_count < 3 and neg_count < 3 and span < 1.0:
+            continue
+        if np.unique(np.floor(ys / cell_size)).size < 4:
+            continue
+        return {
+            "cx": float(np.median(sel[:, 0])),
+            "cy": mid,
+            "count": int(sel.shape[0]),
+            "span": span,
+        }
+    return None
+
+
 def corridor_headings(
     obstacles: np.ndarray,
     params: ControllerParams,
@@ -350,8 +401,55 @@ class ControllerCore:
         self.debug = {}
 
     def _update_hazards(self, obstacles: np.ndarray, now: float, pose) -> None:
-        """Track compact low clusters in odom frame and flag moving hazards."""
+        """Detect the wide low sheep proxy crossing the corridor and latch it."""
         p = self.params
+        det = detect_sheep_window(obstacles)
+        if det is not None:
+            self._hazard_active = True
+            self._hazard_present = True
+            self._hazard_robot = (det["cx"], det["cy"])
+            if self._hazard_started_t is None:
+                self._hazard_started_t = now
+            self._hazard_clear_since = None
+            return
+        if not self._hazard_active:
+            return
+        self._hazard_present = False
+        if self._hazard_started_t is not None and (
+            now - self._hazard_started_t >= p.hazard_max_time
+        ):
+            cleared = True
+        else:
+            cleared = False
+        if self._hazard_robot is not None and abs(self._hazard_robot[1]) > p.hazard_clear_lateral:
+            cleared = True
+        if cleared:
+            if self._hazard_clear_since is None:
+                self._hazard_clear_since = now
+            if (
+                now - self._hazard_clear_since >= p.hazard_clear_time
+                or (self._hazard_started_t is not None
+                    and now - self._hazard_started_t >= p.hazard_max_time)
+            ):
+                self._hazard_active = False
+                self._hazard_present = False
+                self._hazard_robot = None
+                self._hazard_started_t = None
+                self._hazard_clear_since = None
+                self._sheep_waiting = False
+        else:
+            if self._hazard_clear_since is None:
+                self._hazard_clear_since = now
+            if self._hazard_started_t is not None and (
+                now - self._hazard_started_t >= p.hazard_max_time
+            ):
+                self._hazard_active = False
+                self._hazard_present = False
+                self._hazard_robot = None
+                self._hazard_started_t = None
+                self._hazard_clear_since = None
+                self._sheep_waiting = False
+        return
         clusters = cluster_compact_obstacles(obstacles)
         try:
             px, py, yaw = float(pose[0]), float(pose[1]), float(pose[2])

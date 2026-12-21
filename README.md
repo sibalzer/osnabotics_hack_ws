@@ -1,10 +1,23 @@
 # Osnabotics Hackathon: ACORN Maize Racer
 
-Write a controller that drives the ACORN field robot as far as possible along a
-race track between rows of maize, using only its onboard sensors. You have
-**180 s** of simulated time per run. The track is procedurally generated and
-the tracks used for scoring are hidden, so the controller must react to what
-it senses rather than follow a memorised route.
+## Your goal
+
+The ACORN field robot stands at the start of a race track between rows of
+maize. Your team writes a ROS 2 controller that gets it towards the end of the
+track:
+
+- **Read the sensors:** lidar, IMU, odometry and, if you enable them,
+  cameras.
+- **Publish velocity commands** on `/cmd_vel` (`geometry_msgs/Twist`): forward
+  speed in `linear.x`, turn rate in `angular.z`. This is the only way to move
+  the robot.
+- **Get as far along the track as possible in 180 s** of simulated time.
+  Every metre counts, whether or not you reach the end.
+- **Avoid collisions:** touching maize plants or other objects costs points.
+
+The scored tracks are generated randomly and kept hidden. Your controller must
+therefore steer by what it senses, not follow a memorised route. You hand in
+one ROS 2 package; see [Scoring](#scoring) and [Submission](#submission-usb-stick).
 
 ## Setup
 

@@ -1,0 +1,36 @@
+# Team sensor configuration.
+# Position is in metres relative to base_footprint; rpy is in radians.
+# This launch/evaluation discovers config/sensors.yaml automatically.
+lidar:
+  vertical_lines: 32          # allowed: 8, 16, 32, 64, 128
+  position:
+    x: 0.03839
+    y: 0.0
+    z: 0.49122               # allowed z: 0.05 .. 0.50 m
+  rpy:
+    roll: 0.0
+    pitch: 0.3490658504      # 20 deg downward tilt (controller matches this)
+    yaw: 0.0
+
+# RealSense cameras are disabled by default. Set enabled: true to load one.
+cameras:
+  left:
+    enabled: false
+    position:
+      x: 0.0
+      y: 0.20
+      z: 0.386474
+    rpy:
+      roll: 0.0
+      pitch: 0.6
+      yaw: 1.5707963268
+  right:
+    enabled: false
+    position:
+      x: 0.0
+      y: -0.20
+      z: 0.381066
+    rpy:
+      roll: 0.0
+      pitch: 0.6
+      yaw: -1.5707963268

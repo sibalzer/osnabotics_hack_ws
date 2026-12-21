@@ -1,0 +1,10 @@
+{
+  "runs": [
+    {
+      "seed": 42,
+      "track_length": 500.0,
+      "track_width": 1.0,
+      "time_limit": 100.0
+    }
+  ]
+}

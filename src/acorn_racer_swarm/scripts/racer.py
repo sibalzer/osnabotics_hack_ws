@@ -128,9 +128,21 @@ class SwarmRacer(Node):
             return
         self._last_log = now
         v, w = self.controller.last_command
+        d = self.controller.debug
         self.get_logger().info(
-            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f)"
-            % (v, w, self.pose[0], self.pose[1], self.pose[2])
+            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg obs=%s cent=%s blk=%s hd=%.2f clr=%.2f"
+            % (
+                v,
+                w,
+                self.pose[0],
+                self.pose[1],
+                self.pose[2],
+                d.get("obstacles", "-"),
+                d.get("central", "-"),
+                d.get("blocked", "-"),
+                d.get("best_heading", 0.0),
+                d.get("best_clear", 0.0),
+            )
         )
 
     def stop(self) -> None:

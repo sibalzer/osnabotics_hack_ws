@@ -47,6 +47,10 @@ class ControllerParams:
     slow_distance: float = 3.5
     lookahead_m: float = 6.0
     stale_timeout: float = 0.6
+    central_block_half_width: float = 0.38
+    central_block_range: float = 9.0
+    central_block_min_points: int = 6
+    block_resume_delay: float = 3.0
 
 
 def rotation_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
@@ -232,6 +236,9 @@ class ControllerCore:
         self.last_command = (0.0, 0.0)
         self.last_update_time: float | None = None
         self.good_ground_streak = 0
+        self._blocked = False
+        self._blocked_last = None
+        self.debug: dict = {}
 
     def reset(self) -> None:
         self.ground_coeff = None
@@ -239,6 +246,9 @@ class ControllerCore:
         self.last_command = (0.0, 0.0)
         self.last_update_time = None
         self.good_ground_streak = 0
+        self._blocked = False
+        self._blocked_last = None
+        self.debug = {}
 
     def process(self, sensor_points: np.ndarray, now: float) -> tuple[float, float]:
         """Process one lidar frame and return (linear_x, angular_z)."""
@@ -291,8 +301,49 @@ class ControllerCore:
         if obstacles.size == 0 or obstacles.shape[0] == 0:
             # Open space (e.g. start/finish clear zone): keep heading and drive.
             self.prev_heading *= 0.8
+            self._blocked = False
+            self._blocked_last = None
+            self.debug = {
+                "obstacles": 0,
+                "blocked": False,
+                "best_heading": 0.0,
+                "best_clear": p.max_range,
+            }
             self.last_command = (float(p.max_speed), 0.0)
             return self.last_command
+
+        # A wide obstacle sitting on the corridor centre (crossing sheep) is
+        # waited out, not bypassed: the differential robot can spin into the
+        # border while trying to squeeze past. Hay bales sit off-centre.
+        ox = obstacles[:, 0]
+        oy = obstacles[:, 1]
+        central_mask = (
+            (ox > 0.35)
+            & (ox <= p.central_block_range)
+            & (np.abs(oy) <= p.central_block_half_width)
+        )
+        central_count = int(np.count_nonzero(central_mask))
+        if central_count >= p.central_block_min_points:
+            self._blocked = True
+            self._blocked_last = now
+        if self._blocked:
+            if (
+                self._blocked_last is not None
+                and now - self._blocked_last < p.block_resume_delay
+            ):
+                self.prev_heading *= 0.82
+                self.last_command = (0.0, 0.0)
+                self.debug = {
+                    "obstacles": int(obstacles.shape[0]),
+                    "central": central_count,
+                    "blocked": True,
+                    "best_heading": 0.0,
+                    "best_clear": 0.0,
+                }
+                return self.last_command
+            self._blocked = False
+            self._blocked_last = None
+
         headings = corridor_headings(obstacles, p)
         clear = heading_clearances(obstacles, headings, p)
 
@@ -332,6 +383,15 @@ class ControllerCore:
 
         # Update memory with a damped heading to avoid sudden reversals.
         self.prev_heading = 0.7 * self.prev_heading + 0.3 * best_heading
+        self.debug = {
+            "obstacles": int(obstacles.shape[0]),
+            "central": central_count,
+            "blocked": False,
+            "best_heading": best_heading,
+            "best_clear": best_clear,
+            "left": left,
+            "right": right,
+        }
         # Fail-safe: a commanded forward speed with too little free distance
         # collapses to zero; keep small steering to turn away from a blocker.
         if v <= 0.05:

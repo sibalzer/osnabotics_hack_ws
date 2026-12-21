@@ -1,0 +1,52 @@
+{
+  "runs": [
+    {
+      "label": "narrow_hairpin_hilly",
+      "seed": 424242,
+      "track_length": 600.0,
+      "track_width": 0.8,
+      "track_curve_density": 8.0,
+      "track_curve_angle_min": 60.0,
+      "track_curve_angle_max": 180.0,
+      "track_curve_radius_min": 4.5,
+      "track_curve_radius_max": 20.0,
+      "terrain_amplitude": 5.0,
+      "border_rows": 2,
+      "num_sheep": 0,
+      "num_dynamic_spectators": 0,
+      "time_limit": 30.0
+    },
+    {
+      "label": "wide_moderate",
+      "seed": 171117,
+      "track_length": 700.0,
+      "track_width": 1.8,
+      "track_curve_density": 3.0,
+      "track_curve_angle_min": 30.0,
+      "track_curve_angle_max": 120.0,
+      "track_curve_radius_min": 6.0,
+      "track_curve_radius_max": 35.0,
+      "terrain_amplitude": 3.0,
+      "border_rows": 1,
+      "num_sheep": 1,
+      "num_dynamic_spectators": 1,
+      "time_limit": 30.0
+    },
+    {
+      "label": "midlen_curvy",
+      "seed": 97531,
+      "track_length": 600.0,
+      "track_width": 1.0,
+      "track_curve_density": 5.0,
+      "track_curve_angle_min": 10.0,
+      "track_curve_angle_max": 90.0,
+      "track_curve_radius_min": 4.5,
+      "track_curve_radius_max": 15.0,
+      "terrain_amplitude": 1.0,
+      "border_rows": 2,
+      "num_sheep": 0,
+      "num_dynamic_spectators": 1,
+      "time_limit": 30.0
+    }
+  ]
+}

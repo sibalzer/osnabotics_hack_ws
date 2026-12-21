@@ -51,7 +51,7 @@ with step 2 inside the box.
 ### 2. Build the workspace
 
 ```bash
-git clone git@github.com:unklar/osnabotics_hack_ws.git
+git clone https://github.com/unklar/osnabotics_hack_ws.git
 cd osnabotics_hack_ws
 vcs import --recursive src < dependencies.repos
 sudo apt update
@@ -109,8 +109,9 @@ written to `/tmp/acorn_race_evaluation.json` and everything shuts down.
 
 Simulation settings (track seed, curves, sheep, GUI/RViz on or off, time
 limit, …) are in `src/acorn_maize_racer_gazebo/config/sim.yaml`. To change
-them, copy the file and pass the copy with `sim_config:=/path/to/sim.yaml`. Try several seeds and
-track parameters: the scored runs use tracks you have not seen.
+them, copy the file and pass the copy with `sim_config:=/path/to/sim.yaml`.
+Try several seeds and track parameters: the scored runs use tracks you have
+not seen.
 
 ## Robot interface
 

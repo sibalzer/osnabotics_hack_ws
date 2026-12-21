@@ -31,7 +31,7 @@ class SwarmRacer(Node):
             y=float(self.declare_parameter("lidar_y", 0.0).value),
             z=float(self.declare_parameter("lidar_z", 0.49122).value),
             roll=float(self.declare_parameter("lidar_roll", 0.0).value),
-            pitch=float(self.declare_parameter("lidar_pitch", 0.3490658504).value),
+            pitch=float(self.declare_parameter("lidar_pitch", 0.0872664626).value),
             yaw=float(self.declare_parameter("lidar_yaw", 0.0).value),
         )
         self.params = core.ControllerParams(
@@ -39,8 +39,8 @@ class SwarmRacer(Node):
             max_turn_rate=float(self.declare_parameter("max_turn_rate", 3.5).value),
             max_range=float(self.declare_parameter("max_range", 12.0).value),
             path_half_width=float(self.declare_parameter("path_half_width", 0.32).value),
-            max_heading_deg=float(self.declare_parameter("max_heading_deg", 90.0).value),
-            steering_gain=float(self.declare_parameter("steering_gain", 2.2).value),
+            max_heading_deg=float(self.declare_parameter("max_heading_deg", 110.0).value),
+            steering_gain=float(self.declare_parameter("steering_gain", 3.5).value),
             stop_distance=float(self.declare_parameter("stop_distance", 0.90).value),
             slow_distance=float(self.declare_parameter("slow_distance", 3.5).value),
         )

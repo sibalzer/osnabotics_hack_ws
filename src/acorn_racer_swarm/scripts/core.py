@@ -20,7 +20,7 @@ class LidarMount:
     y: float = 0.0
     z: float = 0.49122
     roll: float = 0.0
-    pitch: float = 0.3490658504
+    pitch: float = 0.0872664626
     yaw: float = 0.0
 
 
@@ -35,14 +35,14 @@ class ControllerParams:
     min_height: float = 0.30
     max_height: float = 3.0
     path_half_width: float = 0.32
-    max_heading_deg: float = 90.0
-    heading_step_deg: float = 2.5
-    side_weight: float = 0.60
+    max_heading_deg: float = 110.0
+    heading_step_deg: float = 1.25
+    side_weight: float = 0.90
     continuity_weight: float = 0.35
-    side_angle_deg: float = 15.0
-    side_fov_deg: float = 100.0
-    side_bias_deg: float = 40.0
-    steering_gain: float = 2.2
+    side_angle_deg: float = 8.0
+    side_fov_deg: float = 120.0
+    side_bias_deg: float = 25.0
+    steering_gain: float = 3.5
     stop_distance: float = 0.90
     slow_distance: float = 3.5
     lookahead_m: float = 6.0
@@ -256,6 +256,8 @@ def detect_sheep_window(
     max_span: float = 1.75,
     min_density: float = 0.62,
     max_centre_lat: float = 1.30,
+    expected_centre_lat: float = 0.0,
+    centre_tolerance: float = 0.50,
     cell_size: float = 0.20,
 ) -> dict | None:
     """Detect the crossing sheep proxy: a short-in-x, wide-in-y low curtain."""
@@ -284,6 +286,8 @@ def detect_sheep_window(
             continue
         mid = 0.5 * (y_lo + y_hi)
         if abs(mid) > max_centre_lat:
+            continue
+        if abs(mid - expected_centre_lat) > centre_tolerance:
             continue
         pos_count = int(np.count_nonzero(ys > 0.05))
         neg_count = int(np.count_nonzero(ys < -0.05))
@@ -412,7 +416,9 @@ class ControllerCore:
     def _update_hazards(self, obstacles: np.ndarray, now: float, pose) -> None:
         """Detect the wide low crossing-sheep proxy, latch it, and track clear."""
         p = self.params
-        det = detect_sheep_window(obstacles)
+        left, right = side_distances(obstacles, p)
+        centre_est = 0.5 * (left - right)
+        det = detect_sheep_window(obstacles, expected_centre_lat=centre_est)
         if det is not None:
             self._hazard_active = True
             self._hazard_present = True
@@ -543,61 +549,15 @@ class ControllerCore:
         center_idx = int(np.argmin(np.abs(headings)))
         center_clear = float(clear[center_idx])
 
-        # If the forward corridor is blocked at short range (e.g. a crossing
-        # sheep), wait with zero steer instead of spinning through the border.
-        # Resume only after the corridor has stayed clear for a moment.
+        # All-round very-close blockage: stop this frame without spinning.
         best_clear_now = float(clear.max())
-        if self._waiting:
-            if best_clear_now >= p.wait_resume_distance:
-                if self._clear_since is None:
-                    self._clear_since = now
-                timed_out = (
-                    self._wait_started is not None
-                    and now - self._wait_started >= p.wait_timeout
-                )
-                if (now - self._clear_since >= p.wait_clear_time) or timed_out:
-                    self._waiting = False
-                    self._clear_since = None
-                else:
-                    self.prev_heading *= 0.82
-                    self.last_command = (0.0, 0.0)
-                    self.debug = {
-                        "obstacles": int(obstacles.shape[0]),
-                        "waiting": True,
-                        "center_clear": center_clear,
-                        "best_heading": 0.0,
-                        "best_clear": 0.0,
-                    }
-                    return self.last_command
-            elif (
-                self._wait_started is not None
-                and now - self._wait_started >= p.wait_timeout
-            ):
-                # Static blocker: give up waiting and fall back to bypass logic.
-                self._waiting = False
-                self._clear_since = None
-            else:
-                self._clear_since = None
-                self.prev_heading *= 0.82
-                self.last_command = (0.0, 0.0)
-                self.debug = {
-                    "obstacles": int(obstacles.shape[0]),
-                    "waiting": True,
-                    "center_clear": center_clear,
-                    "best_heading": 0.0,
-                    "best_clear": 0.0,
-                }
-                return self.last_command
-
         if best_clear_now <= p.stop_distance:
-            self._waiting = True
-            self._wait_started = now
-            self._clear_since = None
             self.prev_heading *= 0.82
             self.last_command = (0.0, 0.0)
             self.debug = {
                 "obstacles": int(obstacles.shape[0]),
-                "waiting": True,
+                "hazard": self._hazard_active,
+                "waiting": False,
                 "center_clear": center_clear,
                 "best_heading": 0.0,
                 "best_clear": 0.0,
@@ -628,6 +588,19 @@ class ControllerCore:
         else:
             frac = (best_clear - p.stop_distance) / (p.slow_distance - p.stop_distance)
             v_clear = p.max_speed * frac
+
+        # Curvature proxy: a large transient heading correction means a tight
+        # bend or hairpin; cap speed so steering authority and margin remain.
+        abs_h = abs(best_heading)
+        if abs_h >= math.radians(82.5):
+            v_curve = 1.2
+        elif abs_h >= math.radians(67.5):
+            v_curve = 1.5
+        elif abs_h >= math.radians(45.0):
+            v_curve = 2.0
+        else:
+            v_curve = p.max_speed
+        v_clear = min(v_clear, v_curve)
 
         # Steering: proportional to desired heading; pure pursuit style gain.
         omega = p.steering_gain * best_heading

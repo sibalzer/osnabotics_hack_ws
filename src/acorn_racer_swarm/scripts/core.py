@@ -253,6 +253,8 @@ def detect_sheep_window(
     max_x: float = 12.0,
     min_count: int = 18,
     min_span: float = 0.85,
+    max_span: float = 1.75,
+    min_density: float = 0.62,
     max_centre_lat: float = 1.30,
     cell_size: float = 0.20,
 ) -> dict | None:
@@ -278,7 +280,7 @@ def detect_sheep_window(
         y_lo = float(np.percentile(ys, 5.0))
         y_hi = float(np.percentile(ys, 95.0))
         span = y_hi - y_lo
-        if span < min_span:
+        if span < min_span or span > max_span:
             continue
         mid = 0.5 * (y_lo + y_hi)
         if abs(mid) > max_centre_lat:
@@ -287,7 +289,12 @@ def detect_sheep_window(
         neg_count = int(np.count_nonzero(ys < -0.05))
         if pos_count < 3 and neg_count < 3 and span < 1.0:
             continue
-        if np.unique(np.floor(ys / cell_size)).size < 4:
+        ny = np.unique(np.floor(ys / cell_size)).size
+        if ny < 4:
+            continue
+        # A solid sheep curtain fills most y-cells across its span; separated
+        # objects (e.g. spectators on both sides) leave gaps and fail here.
+        if ny * cell_size / span < min_density:
             continue
         return {
             "cx": float(np.median(sel[:, 0])),
@@ -378,6 +385,7 @@ class ControllerCore:
         self._hazard_present = False
         self._hazard_started_t: float | None = None
         self._hazard_clear_since: float | None = None
+        self._hazard_info: dict | None = None
         self._sheep_waiting = False
         self.debug: dict = {}
 
@@ -397,16 +405,18 @@ class ControllerCore:
         self._hazard_present = False
         self._hazard_started_t = None
         self._hazard_clear_since = None
+        self._hazard_info = None
         self._sheep_waiting = False
         self.debug = {}
 
     def _update_hazards(self, obstacles: np.ndarray, now: float, pose) -> None:
-        """Detect the wide low sheep proxy crossing the corridor and latch it."""
+        """Detect the wide low crossing-sheep proxy, latch it, and track clear."""
         p = self.params
         det = detect_sheep_window(obstacles)
         if det is not None:
             self._hazard_active = True
             self._hazard_present = True
+            self._hazard_info = det
             self._hazard_robot = (det["cx"], det["cy"])
             if self._hazard_started_t is None:
                 self._hazard_started_t = now
@@ -415,165 +425,20 @@ class ControllerCore:
         if not self._hazard_active:
             return
         self._hazard_present = False
-        if self._hazard_started_t is not None and (
-            now - self._hazard_started_t >= p.hazard_max_time
-        ):
-            cleared = True
-        else:
-            cleared = False
-        if self._hazard_robot is not None and abs(self._hazard_robot[1]) > p.hazard_clear_lateral:
-            cleared = True
-        if cleared:
-            if self._hazard_clear_since is None:
-                self._hazard_clear_since = now
-            if (
-                now - self._hazard_clear_since >= p.hazard_clear_time
-                or (self._hazard_started_t is not None
-                    and now - self._hazard_started_t >= p.hazard_max_time)
-            ):
-                self._hazard_active = False
-                self._hazard_present = False
-                self._hazard_robot = None
-                self._hazard_started_t = None
-                self._hazard_clear_since = None
-                self._sheep_waiting = False
-        else:
-            if self._hazard_clear_since is None:
-                self._hazard_clear_since = now
-            if self._hazard_started_t is not None and (
-                now - self._hazard_started_t >= p.hazard_max_time
-            ):
-                self._hazard_active = False
-                self._hazard_present = False
-                self._hazard_robot = None
-                self._hazard_started_t = None
-                self._hazard_clear_since = None
-                self._sheep_waiting = False
-        return
-        clusters = cluster_compact_obstacles(obstacles)
-        try:
-            px, py, yaw = float(pose[0]), float(pose[1]), float(pose[2])
-        except Exception:
-            px = py = yaw = 0.0
-        c_yaw, s_yaw = math.cos(yaw), math.sin(yaw)
-        world = []
-        for cl in clusters:
-            wx = px + c_yaw * cl["cx"] - s_yaw * cl["cy"]
-            wy = py + s_yaw * cl["cx"] + c_yaw * cl["cy"]
-            world.append((wx, wy))
-        # Match compact clusters to previous world tracks.
-        used = set()
-        current = []
-        for cl, (wx, wy) in zip(clusters, world):
-            best_i = -1
-            best_d = 0.75
-            for i, tr in enumerate(self._tracks):
-                if i in used:
-                    continue
-                lx, ly = tr["hist"][-1][1], tr["hist"][-1][2]
-                d = math.hypot(wx - lx, wy - ly)
-                if d < best_d:
-                    best_d = d
-                    best_i = i
-            if best_i >= 0:
-                used.add(best_i)
-                hist = list(self._tracks[best_i]["hist"])
-                hist.append((now, wx, wy))
-                while hist and now - hist[0][0] > 1.2:
-                    hist.pop(0)
-                if len(hist) < 2:
-                    speed = 0.0
-                    disp = 0.0
-                else:
-                    t0, x0, y0 = hist[0]
-                    dt = now - t0
-                    disp = math.hypot(wx - x0, wy - y0)
-                    speed = disp / dt if dt > 0.12 else 0.0
-                current.append((cl, {"hist": hist}, speed, disp))
-            else:
-                current.append((cl, {"hist": [(now, wx, wy)]}, 0.0, 0.0))
-
-        # Detect a compact moving cluster inside the forward corridor region.
-        dynamic = None
-        for cl, _tr, speed, disp in current:
-            if (
-                speed >= p.hazard_speed_threshold
-                and disp >= p.hazard_min_disp
-                and cl["cx"] > 0.4
-                and abs(cl["cy"]) <= p.hazard_max_lateral
-                and 3 <= cl["n"] <= 60
-            ):
-                dynamic = cl
-                self._hazard_world = (
-                    float(px + c_yaw * cl["cx"] - s_yaw * cl["cy"]),
-                    float(py + s_yaw * cl["cx"] + c_yaw * cl["cy"]),
-                )
-                self._hazard_robot = (float(cl["cx"]), float(cl["cy"]))
-                self._hazard_present = True
-                self._hazard_active = True
-                if self._hazard_started_t is None:
-                    self._hazard_started_t = now
-                self._hazard_clear_since = None
-                break
-
-        self._tracks = [tr for _cl, tr, _s, _d in current]
-        if self._tracks:
-            # Drop tracks not seen recently.
-            self._tracks = [
-                tr for tr in self._tracks if now - tr["hist"][-1][0] <= 1.2
-            ]
-
-        if not self._hazard_active:
-            return
-
-        if dynamic is None and self._hazard_world is not None:
-            # Follow the previously flagged hazard cluster by nearest world
-            # centroid to know whether it still sits in the corridor.
-            hx, hy = self._hazard_world
-            best = None
-            best_d = 0.95
-            for cl, (wx, wy) in zip(clusters, world):
-                d = math.hypot(wx - hx, wy - hy)
-                if d < best_d:
-                    best_d = d
-                    best = (cl, wx, wy)
-            if best is not None:
-                cl, wx, wy = best
-                self._hazard_world = (float(wx), float(wy))
-                self._hazard_robot = (float(cl["cx"]), float(cl["cy"]))
-                self._hazard_present = True
-            else:
-                self._hazard_present = False
-        elif dynamic is not None:
-            self._hazard_present = True
-
-        cleared = True
-        if self._hazard_present and self._hazard_robot is not None:
-            hcx, hcy = self._hazard_robot
-            cleared = (abs(hcy) > p.hazard_clear_lateral) or (hcx < -0.5)
-        if cleared:
-            if self._hazard_clear_since is None:
-                self._hazard_clear_since = now
-        else:
-            self._hazard_clear_since = None
-
+        self._hazard_info = None
+        if self._hazard_clear_since is None:
+            self._hazard_clear_since = now
         timed_out = (
             self._hazard_started_t is not None
             and now - self._hazard_started_t >= p.hazard_max_time
         )
-        clear_done = (
-            self._hazard_clear_since is not None
-            and now - self._hazard_clear_since >= p.hazard_clear_time
-        )
-        if (not self._hazard_present and self._hazard_clear_since is not None
-                and now - self._hazard_clear_since >= p.hazard_clear_time) \
-                or clear_done or timed_out:
+        if timed_out or (now - self._hazard_clear_since >= p.hazard_clear_time):
             self._hazard_active = False
             self._hazard_present = False
-            self._hazard_world = None
             self._hazard_robot = None
             self._hazard_started_t = None
             self._hazard_clear_since = None
+            self._hazard_info = None
             self._sheep_waiting = False
 
     def process(

@@ -135,8 +135,10 @@ class SwarmRacer(Node):
         d = self.controller.debug
         haz = d.get("haz")
         haz_txt = "-" if haz is None else "(%.2f,%.2f)" % haz
+        hi = self.controller._hazard_info
+        hi_txt = "-" if hi is None else "n%d,s%.2f" % (hi["count"], hi["span"])
         self.get_logger().info(
-            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg obs=%s haz=%s hz=%s wait=%s cclr=%.2f hd=%.2f bclr=%.2f L=%.1f R=%.1f"
+            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg obs=%s haz=%s hz=%s hi=%s wait=%s cclr=%.2f hd=%.2f bclr=%.2f L=%.1f R=%.1f"
             % (
                 v,
                 w,
@@ -146,6 +148,7 @@ class SwarmRacer(Node):
                 d.get("obstacles", "-"),
                 d.get("hazard", "-"),
                 haz_txt,
+                hi_txt,
                 d.get("waiting", "-"),
                 d.get("center_clear", 0.0),
                 d.get("best_heading", 0.0),

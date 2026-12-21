@@ -1,78 +1,166 @@
-# acorn_racer_template
+# acorn_racer_swarm
 
-Reference starter package for the Osnabotics navigation hackathon. It contains
-a very small, easy-to-read Python example that drives the ACORN robot through
-the race track using forward-looking freespace from the 3D lidar.
+Sensor-driven corridor, curve and hazard controller for the ACORN maize race
+track. It reacts only to the robot's lidar, odometry and IMU; it never reads
+ground-truth tracks, generated files or evaluator reports.
 
-See the workspace root `README.md` for the complete competition rules,
-allowed interfaces, parameter ranges, scoring, and submission checklist.
+See the workspace root `README.md` for the competition rules, allowed topics,
+scoring and submission checklist.
 
-## Use it as a team package
+## Layout
 
-Copy this folder and rename the package:
+- `scripts/core.py` - pure, ROS-independent controller core (numpy only).
+- `scripts/racer.py` - thin ROS 2 node `acorn_racer_swarm` that feeds lidar
+  frames into the core and publishes the resulting Twist.
+- `config/sensors.yaml` - team sensor pose configuration (auto-discovered).
+- `launch/racer.launch.py` - standard entrypoint; the evaluation launch
+  includes it with `racer_package:=acorn_racer_swarm`.
+- `test/test_core.py` - offline unit tests for the core.
+- `test/configs/*.json` - run configs for the batch evaluation tool.
+
+## Controller overview
+
+Per lidar frame (`ControllerCore.process`):
+
+1. **Frame transform** - sensor-frame points are rotated into the robot's
+   `base_footprint` frame using the configured lidar mount (default: 20 deg
+   downward tilt, matching `config/sensors.yaml`); non-finite points dropped.
+2. **Ground plane** - `z = a*x + b*y + c` is fitted to the lowest returns of
+   horizontal cells within 0.35-9 m, then trimmed twice to reject high
+   residuals. Sloped terrain is removed instead of becoming fake obstacles;
+   the last good plane is retained briefly through occlusions.
+3. **Obstacles** - returns 0.30-3.0 m above local ground within 25 cm-12 m are
+   treated as obstacle points.
+4. **Heading scoring** - candidate headings from -90 deg to +90 deg in 2.5 deg
+   steps are scored by the nearest corridor-blocking distance along each ray
+   (robot corridor half-width 0.32 m), with penalties for side imbalance and
+   deviation from the previous smoothed heading. This tracks straights,
+   curves and hairpins while staying centred in the drivable gap.
+5. **Speed & steering** - speed is linearly reduced from `max_speed` when the
+   chosen corridor clear distance falls below 3.5 m and is zero at 0.9 m.
+   Steering is proportional to the chosen heading and obeys the skid-steer
+   outer-wheel clamp `v + 0.18617*|omega| <= 3.0`.
+6. **Crossing wait** - if every candidate heading is blocked within the stop
+   distance (for example a sheep standing across the corridor), the robot
+   commands zero speed/steer and waits until the selected clearances stay open
+   for a moment. A timeout prevents a permanent stall on a static obstacle.
+7. **Fallbacks** - empty/stale input stops the robot; the node also stops
+   publishing motion if the lidar stream stalls for over ~0.8 s.
+
+The node withholds `/cmd_vel` until the first lidar cloud arrives, so the
+evaluator's 180 s clock does not start before sensor data is available. It
+tracks planar odometry in `self.pose` and subscribes to `/imu/data` for future
+tilt/staleness handling; the current perception estimates slope from the
+ground fit. It republishes the latest command at 20 Hz and stops on shutdown.
+
+## Topics
+
+| Topic | Type | Direction |
+|---|---|---|
+| `/ouster/points` | `sensor_msgs/PointCloud2` | subscribe (sensor QoS) |
+| `/odom` | `nav_msgs/Odometry` | subscribe (sensor QoS) |
+| `/imu/data` | `sensor_msgs/Imu` | subscribe (sensor QoS), reserved |
+| `/cmd_vel` | `geometry_msgs/Twist` | publish (`linear.x`, `angular.z`) |
+
+No Gazebo pose/state topics, Gazebo Transport, generated track files,
+evaluator reports, `/ouster/scan`, `/ouster/imu` or camera topics are used.
+Cameras remain disabled in `config/sensors.yaml`.
+
+## ROS parameters
+
+Defaults match `config/sensors.yaml` and `core.ControllerParams`; override via
+`--ros-args -p name:=value` or the launch file.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `lidar_x`, `lidar_y`, `lidar_z` | 0.03839, 0.0, 0.49122 | lidar mount offset (m) relative to `base_footprint` |
+| `lidar_roll`, `lidar_pitch`, `lidar_yaw` | 0.0, 0.3490658504, 0.0 | lidar mount rpy (rad) |
+| `max_speed` | 3.0 | speed limit (m/s) |
+| `max_turn_rate` | 3.5 | turn-rate limit (rad/s) |
+| `max_range` | 12.0 | obstacle perception range (m) |
+| `path_half_width` | 0.32 | corridor half-width used for scoring (m) |
+| `max_heading_deg` | 90.0 | candidate heading half-range (deg) |
+| `steering_gain` | 2.2 | rad/s commanded per rad of heading error |
+| `stop_distance`, `slow_distance` | 0.90, 3.5 | clearance thresholds (m) |
+
+Additional knobs in `core.ControllerParams`: `k_outer_wheel`, `ground_range`,
+`ground_cell_size`, `min_height`, `max_height`, `heading_step_deg`,
+`side_weight`, `continuity_weight`, `side_angle_deg`, `side_fov_deg`,
+`side_bias_deg`, `wait_resume_distance`, `wait_clear_time`, `wait_timeout`.
+
+## Sensor configuration
+
+`config/sensors.yaml` is auto-discovered from
+`share/acorn_racer_swarm/config/sensors.yaml`:
+
+- **lidar**: `vertical_lines` in {8, 16, 32, 64, 128} (32 here, chosen for
+  simulation throughput while keeping ground/wall coverage); `position` in
+  metres relative to `base_footprint`; `rpy` in radians. Keep the node's
+  `lidar_*` parameters in sync if the pose changes.
+- **cameras**: left/right RealSense D435, both disabled (`enabled: false`);
+  not used by this controller.
+
+Simulator-enforced bounds: `x in [-0.39, 0.39]`, `y in [-0.30, 0.30]`,
+`z in [0.05, 0.50]` m. Sensor type, FOV, range, noise, resolution and robot
+physics are fixed.
+
+## Build and run
+
+Everything runs on Linux with ROS 2 + Gazebo; on Windows use the provided
+Docker image/devcontainer (workspace mounted at `/workspaces/osnabotics_hack_ws`).
 
 ```bash
-cp -r src/acorn_racer_template src/acorn_racer_<team_name>
-```
+# inside the container, once:
+vcs import --recursive src < dependencies.repos
+rosdep install --from-paths src --ignore-src -y --skip-keys ament_python
 
-Update the package name in:
-
-- `package.xml`
-- `CMakeLists.txt` (or `setup.py`)
-- `launch/racer.launch.py` (`package="acorn_racer_<team_name>"`)
-
-Declare any dependencies you add in `package.xml`. Keep `launch/racer.launch.py`
-as the standard entrypoint — the evaluation launch includes it when run with
-`racer_package:=acorn_racer_<team_name>`. If you add Python modules or custom
-resources, make sure they are installed in your `CMakeLists.txt`/`setup.py`.
-
-### Sensor configuration
-
-`config/sensors.yaml` configures the lidar and cameras for your team package.
-The evaluation launch auto-discovers it from
-`share/<racer_package>/config/sensors.yaml`.
-
-- Lidar: choose `vertical_lines` from `8, 16, 32, 64, 128`; position is in
-  metres relative to `base_footprint` with `z <= 0.50`; `rpy` is in radians and
-  can be any orientation.
-- Cameras: up to two RealSense D435 units (`left`/`right`), each independently
-  enabled and **disabled by default** (`enabled: false`). Set `enabled: true`
-  to load a camera; disabled cameras are not spawned in Gazebo. Position/rpy
-  can be changed subject to the documented bounds.
-- Sensor FOV, range, noise, resolution, type, and other robot properties are
-  fixed and validated by the simulator.
-
-See the workspace root `README.md` for the complete position bounds and rules.
-
-Build and test locally:
-
-```bash
-colcon build --symlink-install --packages-select acorn_racer_<team_name>
+# build and score (180 s sim, report /tmp/acorn_race_evaluation.json):
+colcon build --packages-select acorn_racer_swarm
 source install/setup.bash
 ros2 launch acorn_maize_racer_gazebo acorn_race_eval.launch.py \
-  racer_package:=acorn_racer_<team_name>
+  racer_package:=acorn_racer_swarm
 ```
 
-## How the reference freespace example works
+Iterate without restarting Gazebo by running the track and controller in two
+terminals (`acorn_race_track.launch.py` and `acorn_racer_swarm racer.launch.py`).
+Simulation settings live in `src/acorn_maize_racer_gazebo/config/sim.yaml`; copy
+it and pass `sim_config:=...` rather than editing it.
 
-1. Subscribe to `/ouster/points`.
-2. Rotate the tilted lidar points into the level robot frame, estimate the
-   local ground plane from the lowest forward points so uphill/downhill
-   terrain is not mistaken for obstacles, and ignore points near that ground
-   plane.
-3. Split the forward view into **left**, **center**, and **right** sectors and
-   find the nearest obstacle in each sector. Also evaluate candidate headings
-   with a corridor about as wide as the robot, ignoring foliage that overhangs
-   beside a narrow track.
-4. Publish `/cmd_vel`: stay centered between the side obstacles, slow down for
-   an obstacle ahead, and make proportional heading corrections toward the
-   most open corridor instead of alternating between hard left/right turns.
+## Offline tests
 
-The whole controller is in `scripts/freespace_racer.py`.
+`python3 test/test_core.py` (numpy + unittest only) checks mount rotation,
+flat/sloped ground removal, obstacle detection on slopes, open-space driving,
+corridor centring/steering, blocked-corridor stop, curved corridor steering and
+command/outer-wheel bounds.
 
-The reference racer starts after `start_delay` (default 5 s) from
-`config/sim.yaml`, timing starts on the first `/cmd_vel`, the default
-simulated time limit is 180 seconds (`eval_time_limit`), and the JSON report
-is written to `/tmp/acorn_race_evaluation.json` (`eval_report`). When the
-report is written, the launch exits and shuts down the racer, ROS nodes, and
-Gazebo.
+## Batch evaluation
+
+`tools/evaluate_submission.py` builds and runs headless configs, writing reports
+under `/tmp/acorn_competition/<package>/`. Example:
+
+```bash
+python3 tools/evaluate_submission.py --package acorn_racer_swarm \
+  --config src/acorn_racer_swarm/test/configs/practice.json
+```
+
+`test/configs/smoke_30s.json` / `smoke_100s.json` shorten the sim time with
+`time_limit`; `hidden_matrix.json` covers hidden-range stress cases (lengths
+600-1000 m, widths 0.8-1.8 m, curve densities 0.5-8, up to 180 deg hairpins,
+terrain 0-5 m, 1-2 border rows, 1-3 sheep, 1-3 moving spectators).
+
+## Rules compliance
+
+- Uses only robot sensors/odometry/IMU; publishes only `/cmd_vel`.
+- No ground truth: never reads Gazebo pose/state topics, Gazebo Transport,
+  generated track files or evaluator reports at runtime.
+- No hardcoded track geometry, waypoints or seeds.
+- No Gazebo publishing, teleporting, resetting, pushing or network access.
+- Dependencies declared in `package.xml`; all nodes started from
+  `launch/racer.launch.py`.
+
+## Submission
+
+Hand in only the source folder `acorn_racer_swarm/` with no `build/`,
+`install/`, `log/` or `.git/` directories. The package's `.gitignore` excludes
+`__pycache__/` and `*.pyc`; remove `test/results/` development artifacts before
+packaging.

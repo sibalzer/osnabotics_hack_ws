@@ -47,14 +47,9 @@ class ControllerParams:
     slow_distance: float = 3.5
     lookahead_m: float = 6.0
     stale_timeout: float = 0.6
-    central_block_half_width: float = 0.38
-    central_block_range: float = 9.0
-    central_block_min_points: int = 6
-    central_block_min_bin: int = 8
-    central_block_span: float = 0.65
-    central_block_side_min: int = 3
-    central_block_max_height: float = 0.95
-    block_resume_delay: float = 3.0
+    wait_resume_distance: float = 4.0
+    wait_clear_time: float = 1.5
+    wait_timeout: float = 10.0
 
 
 def rotation_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
@@ -166,8 +161,8 @@ def extract_obstacles(
         & (height <= max_height)
     )
     if not np.any(mask):
-        return np.empty((0, 3))
-    return np.column_stack((x[mask], y[mask], height[mask]))
+        return np.empty((0, 2))
+    return np.column_stack((x[mask], y[mask]))
 
 
 def corridor_headings(
@@ -240,8 +235,9 @@ class ControllerCore:
         self.last_command = (0.0, 0.0)
         self.last_update_time: float | None = None
         self.good_ground_streak = 0
-        self._blocked = False
-        self._blocked_last = None
+        self._waiting = False
+        self._wait_started: float | None = None
+        self._clear_since: float | None = None
         self.debug: dict = {}
 
     def reset(self) -> None:
@@ -250,8 +246,9 @@ class ControllerCore:
         self.last_command = (0.0, 0.0)
         self.last_update_time = None
         self.good_ground_streak = 0
-        self._blocked = False
-        self._blocked_last = None
+        self._waiting = False
+        self._wait_started = None
+        self._clear_since = None
         self.debug = {}
 
     def process(self, sensor_points: np.ndarray, now: float) -> tuple[float, float]:
@@ -305,97 +302,81 @@ class ControllerCore:
         if obstacles.size == 0 or obstacles.shape[0] == 0:
             # Open space (e.g. start/finish clear zone): keep heading and drive.
             self.prev_heading *= 0.8
-            self._blocked = False
-            self._blocked_last = None
+            self._waiting = False
+            self._clear_since = None
             self.debug = {
                 "obstacles": 0,
-                "blocked": False,
+                "waiting": False,
                 "best_heading": 0.0,
                 "best_clear": p.max_range,
             }
             self.last_command = (float(p.max_speed), 0.0)
             return self.last_command
 
-        # A wide obstacle sitting on the corridor centre (crossing sheep) is
-        # waited out, not bypassed: the differential robot can spin into the
-        # border while trying to squeeze past. Hay bales sit off-centre.
-        ox = obstacles[:, 0]
-        oy = obstacles[:, 1]
-        central_mask = (
-            (ox > 0.35)
-            & (ox <= p.central_block_range)
-            & (np.abs(oy) <= p.central_block_half_width)
-        )
-        central_count = int(np.count_nonzero(central_mask))
-        central_y = oy[central_mask]
-        central_pos = int(np.count_nonzero(central_y > 0.06)) if central_count else 0
-        central_neg = int(np.count_nonzero(central_y < -0.06)) if central_count else 0
-        if central_count >= 2:
-            yspan = float(central_y.max() - central_y.min())
-            ymid = float(np.median(central_y))
-        else:
-            yspan = 0.0
-            ymid = 0.0
-        # Maximum number of central-band points in any 1 m longitudinal slab;
-        # compact hazards (sheep/bales) concentrate in one slab, foliage is
-        # spread along the border.
-        if central_count:
-            cx = ox[central_mask]
-            bins = np.floor((cx - 0.35) / 1.0).astype(np.int64)
-            binmax = int(np.max(np.bincount(bins - bins.min())))
-        else:
-            binmax = 0
-        if central_count:
-            cz = obstacles[central_mask, 2]
-            zmin = float(cz.min())
-            zmax = float(cz.max())
-            zmean = float(cz.mean())
-        else:
-            zmin = zmax = zmean = 0.0
-        # A crossing sheep spans both sides of the centre, is wide across the
-        # corridor, is compact along/track-forward (dense 1 m slab), and its
-        # proxy body is low (~0.34-0.80 m). Foliage overhang is thinner, spread
-        # along the border, and extends to higher leaves.
-        central_block = (
-            central_count >= p.central_block_min_points
-            and central_pos >= p.central_block_side_min
-            and central_neg >= p.central_block_side_min
-            and yspan >= p.central_block_span
-            and abs(ymid) <= 0.30
-            and binmax >= p.central_block_min_bin
-            and zmean <= p.central_block_max_height
-        )
-        if central_block:
-            self._blocked = True
-            self._blocked_last = now
-        if self._blocked:
-            if (
-                self._blocked_last is not None
-                and now - self._blocked_last < p.block_resume_delay
+        headings = corridor_headings(obstacles, p)
+        clear = heading_clearances(obstacles, headings, p)
+        center_idx = int(np.argmin(np.abs(headings)))
+        center_clear = float(clear[center_idx])
+
+        # If the forward corridor is blocked at short range (e.g. a crossing
+        # sheep), wait with zero steer instead of spinning through the border.
+        # Resume only after the corridor has stayed clear for a moment.
+        if self._waiting:
+            if center_clear >= p.wait_resume_distance:
+                if self._clear_since is None:
+                    self._clear_since = now
+                timed_out = (
+                    self._wait_started is not None
+                    and now - self._wait_started >= p.wait_timeout
+                )
+                if (now - self._clear_since >= p.wait_clear_time) or timed_out:
+                    self._waiting = False
+                    self._clear_since = None
+                else:
+                    self.prev_heading *= 0.82
+                    self.last_command = (0.0, 0.0)
+                    self.debug = {
+                        "obstacles": int(obstacles.shape[0]),
+                        "waiting": True,
+                        "center_clear": center_clear,
+                        "best_heading": 0.0,
+                        "best_clear": 0.0,
+                    }
+                    return self.last_command
+            elif (
+                self._wait_started is not None
+                and now - self._wait_started >= p.wait_timeout
             ):
+                # Static blocker: give up waiting and fall back to bypass logic.
+                self._waiting = False
+                self._clear_since = None
+            else:
+                self._clear_since = None
                 self.prev_heading *= 0.82
                 self.last_command = (0.0, 0.0)
                 self.debug = {
                     "obstacles": int(obstacles.shape[0]),
-                    "central": central_count,
-                    "central_pos": central_pos,
-                    "central_neg": central_neg,
-                    "yspan": round(yspan, 3),
-                    "ymid": round(ymid, 3),
-                    "binmax": binmax,
-                    "zmean": round(zmean, 3),
-                    "zmin": round(zmin, 3),
-                    "zmax": round(zmax, 3),
-                    "blocked": True,
+                    "waiting": True,
+                    "center_clear": center_clear,
                     "best_heading": 0.0,
                     "best_clear": 0.0,
                 }
                 return self.last_command
-            self._blocked = False
-            self._blocked_last = None
 
-        headings = corridor_headings(obstacles, p)
-        clear = heading_clearances(obstacles, headings, p)
+        if center_clear <= p.stop_distance:
+            self._waiting = True
+            self._wait_started = now
+            self._clear_since = None
+            self.prev_heading *= 0.82
+            self.last_command = (0.0, 0.0)
+            self.debug = {
+                "obstacles": int(obstacles.shape[0]),
+                "waiting": True,
+                "center_clear": center_clear,
+                "best_heading": 0.0,
+                "best_clear": 0.0,
+            }
+            return self.last_command
 
         left, right = side_distances(obstacles, p)
         denom = max(left, right, 1e-6)
@@ -435,16 +416,8 @@ class ControllerCore:
         self.prev_heading = 0.7 * self.prev_heading + 0.3 * best_heading
         self.debug = {
             "obstacles": int(obstacles.shape[0]),
-            "central": central_count,
-            "central_pos": central_pos,
-            "central_neg": central_neg,
-            "yspan": round(yspan, 3),
-            "ymid": round(ymid, 3),
-            "binmax": binmax,
-            "zmean": round(zmean, 3),
-            "zmin": round(zmin, 3),
-            "zmax": round(zmax, 3),
-            "blocked": False,
+            "waiting": False,
+            "center_clear": center_clear,
             "best_heading": best_heading,
             "best_clear": best_clear,
             "left": left,

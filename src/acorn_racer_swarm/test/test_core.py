@@ -108,21 +108,20 @@ class ControllerCoreTests(unittest.TestCase):
         self.assertGreater(v, 1.0)
         self.assertAlmostEqual(w, 0.0, delta=0.1)
 
-    def test_blocked_corridor_stops(self):
-        # A wall-to-wall barrier inside a straight corridor leaves no passage.
-        barrier = [[0.9, y, 0.6] for y in np.arange(-1.6, 1.61, 0.1)]
-        walls = []
-        for x in np.arange(0.15, 8.01, 0.1):
-            walls.append([x, 1.6, 1.0])
-            walls.append([x, -1.6, 1.0])
+    def test_closely_surrounded_stops(self):
+        # Obstacles surrounding the robot on all forward directions (including
+        # side/back of the ±90° candidate fan) make every clearance < stop.
+        ring = []
+        for ang in np.linspace(-math.pi, math.pi, 72, endpoint=False):
+            for radius in (0.5, 0.7, 0.85):
+                ring.append([radius * math.cos(ang), radius * math.sin(ang), 0.6])
         pts = np.vstack((
-            np.array(walls),
-            np.array(barrier),
-            make_ground_cloud(np.arange(0.5, 8.1, 0.5), np.arange(-2.0, 2.1, 0.5)),
+            np.array(ring),
+            make_ground_cloud(np.arange(0.9, 8.1, 0.5), np.arange(-2.0, 2.1, 0.5)),
         ))
         v, w = self.core.process(inverse_mount_points(pts, self.mount), 1.0)
         self.assertGreaterEqual(v, 0.0)
-        self.assertAlmostEqual(v, 0.0, delta=0.25)
+        self.assertAlmostEqual(v, 0.0, delta=0.05)
 
     def test_curved_corridor_steers_toward_inside_of_left_bend(self):
         # Left wall bends toward +y ahead, right wall edges away; robot should

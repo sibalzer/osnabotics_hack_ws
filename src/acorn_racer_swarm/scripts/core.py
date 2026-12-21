@@ -321,8 +321,9 @@ class ControllerCore:
         # If the forward corridor is blocked at short range (e.g. a crossing
         # sheep), wait with zero steer instead of spinning through the border.
         # Resume only after the corridor has stayed clear for a moment.
+        best_clear_now = float(clear.max())
         if self._waiting:
-            if center_clear >= p.wait_resume_distance:
+            if best_clear_now >= p.wait_resume_distance:
                 if self._clear_since is None:
                     self._clear_since = now
                 timed_out = (
@@ -363,7 +364,7 @@ class ControllerCore:
                 }
                 return self.last_command
 
-        if center_clear <= p.stop_distance:
+        if best_clear_now <= p.stop_distance:
             self._waiting = True
             self._wait_started = now
             self._clear_since = None

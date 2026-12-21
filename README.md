@@ -49,7 +49,7 @@ with step 2 inside the box.
 ### 2. Build the workspace
 
 ```bash
-git clone git@github.com:unklar/osnabotics_hack_ws.git
+git clone https://github.com/unklar/osnabotics_hack_ws.git
 cd osnabotics_hack_ws
 vcs import --recursive src < dependencies.repos
 sudo apt update

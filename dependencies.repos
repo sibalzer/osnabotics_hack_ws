@@ -2,12 +2,12 @@ repositories:
   acorn_maize_racer_gazebo:
     type: git
     url: git@github.com:unklar/acorn_maize_racer_gazebo.git
-    version: 2d392488603357050d5fbc2c4828253590290315
+    version: f20d8f86f4cc7dc304c924fe9a5dc29227f09408
 
   acorn_racer_template:
     type: git
     url: https://github.com/unklar/acorn_racer_template.git
-    version: 4512a81a2827f2a0fa17a0a8ba15347e5a6e1a21
+    version: b3337c420e93ee6ec7780414603fd9f76e25acad
 
   rmagine:
     type: git

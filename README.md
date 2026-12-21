@@ -14,6 +14,8 @@ track:
 - **Get as far along the track as possible in 180 s** of simulated time.
   Every metre counts, whether or not you reach the end.
 - **Avoid collisions:** touching maize plants or other objects costs points.
+- **Watch out for sheep:** a sheep can walk out of the maize onto the track
+  right in front of the robot. Stop or drive around it.
 
 The scored tracks are generated randomly and kept hidden. Your controller must
 therefore steer by what it senses, not follow a memorised route. You hand in
@@ -105,9 +107,9 @@ written to `/tmp/acorn_race_evaluation.json` and everything shuts down.
    ros2 launch acorn_racer_<team_name> racer.launch.py
    ```
 
-Simulation settings (track seed, GUI/RViz on or off, time limit, …) are in
-`src/acorn_maize_racer_gazebo/config/sim.yaml`. To change them, copy the file
-and pass the copy with `sim_config:=/path/to/sim.yaml`. Try several seeds and
+Simulation settings (track seed, curves, sheep, GUI/RViz on or off, time
+limit, …) are in `src/acorn_maize_racer_gazebo/config/sim.yaml`. To change
+them, copy the file and pass the copy with `sim_config:=/path/to/sim.yaml`. Try several seeds and
 track parameters: the scored runs use tracks you have not seen.
 
 ## Robot interface
@@ -157,11 +159,14 @@ run_score   = max(0, progress_m - penalty)
 penalty     = 1 × maize plants touched (stem)
             + 5 × maize plants knocked over
             + 5 × other objects touched (hay bales, trees, rocks, spectators, …)
+            + 25 × sheep touched
 final_score = average of the 3 run scores
 ```
 
-`progress_m` is the distance travelled along the track, in metres. There is
-no bonus for finishing, and equal scores share a rank.
+`progress_m` is the distance travelled along the track, in metres. It only
+grows while the robot is on the track between the maize rows: taking a
+shortcut across the field to a later part of the track does not count. There
+is no bonus for finishing, and equal scores share a rank.
 
 The hidden tracks are within these ranges:
 
@@ -169,14 +174,24 @@ The hidden tracks are within these ranges:
 |---|---:|---:|
 | Track length | 500 m | 600–1000 m |
 | Track width | 1.0 m | 0.8–1.8 m |
-| Curve amplitude | 90 m | 15–90 m |
+| Curves per 100 m | 4 | 0.5–8 |
+| Turn angle of one curve | 30–120° | 10–180° (180° = hairpin) |
+| Curve radius | 6–20 m | 4.5–60 m |
 | Terrain height variation | 5 m | 0–5 m |
 | Maize border rows | 2 | 1–2 |
+| Sheep crossing the track | 1 | 1–3 |
 | Obstacles (hay bales, trees, bushes, rocks, spectators) | | varying, including 1–3 moving spectators |
 
-The scored runs may also include obstacles that block the track for up to
-5 s. Your controller should cope with this, for example by waiting or driving
-around them.
+The runs range from an almost straight track with a few gentle bends to dense
+hairpins. Parts of the track never overlap or touch each other.
+
+**Sheep.** Sheep hide in the maize next to the track, never in the first
+100 m. When your robot comes close, a sheep walks out and reaches the middle
+of the track when the robot is about 6 m away. It stands there for 5 s and
+then walks on into the maize on the other side. You can wait for it or drive
+around it; touching it costs 25 points. In `sim.yaml` you can change the sheep
+settings for practice (`num_sheep`, `sheep_min_distance`,
+`sheep_trigger_distance`, `sheep_block_time`).
 
 ## Rules
 

@@ -11,22 +11,27 @@ it senses rather than follow a memorised route.
 You need ROS 2 **Jazzy**, **Lyrical** or **Humble** with Gazebo. No dedicated
 GPU is needed.
 
-### 1. Get a ROS 2 environment
+### 1. Install ROS 2
 
-The easiest way is [ros_sandboxes](https://github.com/amock/ros_sandboxes): a
-ready-made ROS 2 box that works like a native install. You need
-[distrobox](https://distrobox.it) and podman (or docker).
+| Ubuntu | ROS 2 |
+|---|---|
+| 24.04 | [Jazzy](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html) |
+| 26.04 | [Lyrical](https://docs.ros.org/en/lyrical/Installation/Ubuntu-Install-Debs.html) |
+| 22.04 | [Humble](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html) |
+
+Install the `desktop` variant and `ros-dev-tools` by following the linked
+guide, then load ROS in your shell (replace `jazzy` with your version):
 
 ```bash
-git clone https://github.com/amock/ros_sandboxes.git ~/ros_sandboxes
-cd ~/ros_sandboxes
-distrobox assemble create -n jazzy   # or: lyrical, humble
-distrobox enter jazzy                # the first start takes a while
-echo 'source /opt/ros/jazzy/setup.bash' >> ~/.bashrc && source ~/.bashrc
+source /opt/ros/jazzy/setup.bash
 ```
 
-Run every following step inside the box. If ROS 2 is already installed on your
-machine, skip this step.
+Step 2 installs Gazebo and the other dependencies with `rosdep`.
+
+**Other operating systems:** [ros_sandboxes](https://github.com/amock/ros_sandboxes)
+runs ROS 2 in a [distrobox](https://distrobox.it) container that works like a
+native install. Follow its README to create and enter a box, then continue
+with step 2 inside the box.
 
 ### 2. Build the workspace
 

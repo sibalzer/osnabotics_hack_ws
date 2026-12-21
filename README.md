@@ -16,7 +16,7 @@ GPU is needed.
 | Ubuntu | ROS 2 |
 |---|---|
 | 24.04 | [Jazzy](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html) |
-| 26.04 | [Lyrical](https://docs.ros.org/en/lyrical/Installation/Ubuntu-Install-Debs.html) |
+| 26.04 | [Lyrical](https://docs.ros.org/en/lyrical/Get-Started/Installation/Ubuntu-Install-Debs.html) |
 | 22.04 | [Humble](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html) |
 
 Install the `desktop` variant and `ros-dev-tools` by following the linked
@@ -40,6 +40,7 @@ git clone git@github.com:unklar/osnabotics_hack_ws.git
 cd osnabotics_hack_ws
 vcs import --recursive src < dependencies.repos
 sudo apt update
+sudo rosdep init || true   # only needed once per machine
 rosdep update
 rosdep install --from-paths src --ignore-src -y --skip-keys ament_python
 colcon build

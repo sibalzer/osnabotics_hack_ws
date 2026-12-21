@@ -169,10 +169,16 @@ The hidden tracks are within these ranges:
 |---|---:|---:|
 | Track length | 500 m | 600–1000 m |
 | Track width | 1.0 m | 0.8–1.8 m |
-| Curve amplitude | 90 m | 15–90 m |
+| Curve count (alternating bends) | 8 | 2–24 |
+| Curve angle (peak heading per bend) | 25° | 5–60° |
 | Terrain height variation | 5 m | 0–5 m |
 | Maize border rows | 2 | 1–2 |
 | Obstacles (hay bales, trees, bushes, rocks, spectators) | | varying, including 1–3 moving spectators |
+
+Hidden tracks can therefore range from very few gentle bends to many
+high-angle curves. The track generator guarantees that the track corridor
+does not overlap itself; if a requested combination is too tight, it reduces
+the effective curve angle until the required clearance is met.
 
 The scored runs may also include obstacles that block the track for up to
 5 s. Your controller should cope with this, for example by waiting or driving

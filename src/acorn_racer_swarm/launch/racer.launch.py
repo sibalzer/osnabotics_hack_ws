@@ -11,5 +11,6 @@ def generate_launch_description():
             executable="racer.py",
             name="acorn_racer_swarm",
             output="screen",
+            parameters=[{"use_sim_time": True}],
         ),
     ])

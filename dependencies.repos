@@ -7,7 +7,7 @@ repositories:
   acorn_racer_template:
     type: git
     url: https://github.com/unklar/acorn_racer_template.git
-    version: 4512a81a2827f2a0fa17a0a8ba15347e5a6e1a21
+    version: 5d73630e8521318422a119c6907329d23b093f40
 
   rmagine:
     type: git

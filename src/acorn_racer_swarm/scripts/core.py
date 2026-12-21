@@ -50,8 +50,10 @@ class ControllerParams:
     central_block_half_width: float = 0.38
     central_block_range: float = 9.0
     central_block_min_points: int = 6
+    central_block_min_bin: int = 8
     central_block_span: float = 0.65
     central_block_side_min: int = 3
+    central_block_max_height: float = 0.95
     block_resume_delay: float = 3.0
 
 
@@ -164,8 +166,8 @@ def extract_obstacles(
         & (height <= max_height)
     )
     if not np.any(mask):
-        return np.empty((0, 2))
-    return np.column_stack((x[mask], y[mask]))
+        return np.empty((0, 3))
+    return np.column_stack((x[mask], y[mask], height[mask]))
 
 
 def corridor_headings(
@@ -334,14 +336,34 @@ class ControllerCore:
         else:
             yspan = 0.0
             ymid = 0.0
-        # A crossing sheep spans both sides of the centre and is wide across the
-        # corridor. Foliage intruding from one border stays one-sided and thin.
+        # Maximum number of central-band points in any 1 m longitudinal slab;
+        # compact hazards (sheep/bales) concentrate in one slab, foliage is
+        # spread along the border.
+        if central_count:
+            cx = ox[central_mask]
+            bins = np.floor((cx - 0.35) / 1.0).astype(np.int64)
+            binmax = int(np.max(np.bincount(bins - bins.min())))
+        else:
+            binmax = 0
+        if central_count:
+            cz = obstacles[central_mask, 2]
+            zmin = float(cz.min())
+            zmax = float(cz.max())
+            zmean = float(cz.mean())
+        else:
+            zmin = zmax = zmean = 0.0
+        # A crossing sheep spans both sides of the centre, is wide across the
+        # corridor, is compact along/track-forward (dense 1 m slab), and its
+        # proxy body is low (~0.34-0.80 m). Foliage overhang is thinner, spread
+        # along the border, and extends to higher leaves.
         central_block = (
             central_count >= p.central_block_min_points
             and central_pos >= p.central_block_side_min
             and central_neg >= p.central_block_side_min
             and yspan >= p.central_block_span
             and abs(ymid) <= 0.30
+            and binmax >= p.central_block_min_bin
+            and zmean <= p.central_block_max_height
         )
         if central_block:
             self._blocked = True
@@ -360,6 +382,10 @@ class ControllerCore:
                     "central_neg": central_neg,
                     "yspan": round(yspan, 3),
                     "ymid": round(ymid, 3),
+                    "binmax": binmax,
+                    "zmean": round(zmean, 3),
+                    "zmin": round(zmin, 3),
+                    "zmax": round(zmax, 3),
                     "blocked": True,
                     "best_heading": 0.0,
                     "best_clear": 0.0,
@@ -414,6 +440,10 @@ class ControllerCore:
             "central_neg": central_neg,
             "yspan": round(yspan, 3),
             "ymid": round(ymid, 3),
+            "binmax": binmax,
+            "zmean": round(zmean, 3),
+            "zmin": round(zmin, 3),
+            "zmax": round(zmax, 3),
             "blocked": False,
             "best_heading": best_heading,
             "best_clear": best_clear,

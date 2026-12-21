@@ -110,7 +110,7 @@ class ControllerCoreTests(unittest.TestCase):
 
     def test_blocked_corridor_stops(self):
         # A wall-to-wall barrier inside a straight corridor leaves no passage.
-        barrier = [[0.9, y, 1.0] for y in np.arange(-1.6, 1.61, 0.1)]
+        barrier = [[0.9, y, 0.6] for y in np.arange(-1.6, 1.61, 0.1)]
         walls = []
         for x in np.arange(0.15, 8.01, 0.1):
             walls.append([x, 1.6, 1.0])

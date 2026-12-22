@@ -3,8 +3,10 @@
 
 Covers: report validity rules, skip/resume semantics (incl. legacy flat
 ``run_<N>.json`` series and mixed flat/nested final counts), retries and
-attempt logging (timeout / no_report / exit_code reasons), per-run report dirs
-and materialized single-run configs, dry-run docker command shape (fresh
+attempt logging (timeout / no_report / exit_code / physics_crash reasons,
+retained full logs and parsed crash metadata), live crash fast-abort with
+own-container cleanup, per-run report dirs and materialized single-run
+configs, dry-run docker command shape (fresh
 ``docker compose run --rm sim`` per attempt, unique ``--name``,
 ``--skip-build`` evaluator invocation), timeout override, and the final
 count check.
@@ -49,11 +51,14 @@ class FakeAttemptFn:
         self.report_dir = Path(report_dir)
         self.calls = []
 
-    def __call__(self, cmd, timeout, container):
-        index = find_index(cmd)
+    def __call__(self, cmd, timeout, container, index=None, attempt=None,
+                 report_dir=None, report_ok=None):
+        if index is None:
+            index = find_index(cmd)
         attempt_no = sum(1 for c in self.calls if c["index"] == index) + 1
         self.calls.append({"cmd": cmd, "timeout": timeout,
-                           "container": container, "index": index})
+                           "container": container, "index": index,
+                           "attempt": attempt, "report_ok": report_ok is not None})
         behavior = self.behavior.get(
             index, self.behavior.get("default", lambda a: (None, "ok", 0)))
         report, status, exit_code = behavior(attempt_no)
@@ -212,6 +217,202 @@ class RunEvalResumableTests(unittest.TestCase):
             self.report_dir / "run_01" / "run_1.json"))
         self.assertEqual(json.loads(flat.read_text(encoding="utf-8")),
                          {"progress_m": 1.0})
+
+    # -- live crash monitoring (real run_docker_attempt, local fake process) ----
+
+    def local_cmd(self, body, exit_code=0):
+        """Local stand-in for the container: a python process printing lines."""
+        script = "import sys, time\n" + body + f"\nsys.exit({exit_code})\n"
+        return [sys.executable, "-c", script]
+
+    def test_crash_line_detection(self):
+        self.assertTrue(rer.is_physics_crash_line(
+            "[ERROR] [gz-1]: process has died"))
+        self.assertTrue(rer.is_physics_crash_line(
+            "blah ODE INTERNAL ERROR: bad state blah"))
+        self.assertFalse(rer.is_physics_crash_line(
+            "[ERROR] [depth_image_converter.py-6]: process has died"))
+        self.assertFalse(rer.is_physics_crash_line(
+            "[ERROR] [gz-sim2]: process has died"))
+
+    def test_crash_marker_fast_aborts_with_own_cleanup(self):
+        body = (
+            "print('line before', flush=True)\n"
+            "print('[ERROR] [gz-1]: process has died', flush=True)\n"
+            "time.sleep(30)\n"
+            "print('AFTER-CRASH (must not appear)', flush=True)\n"
+        )
+        calls = []
+        result = rer.run_docker_attempt(
+            self.local_cmd(body), 300, "own-container", index=1, attempt=1,
+            report_dir=self.report_dir, report_ok=lambda: False,
+            cleanup_fn=calls.append)
+        self.assertEqual(result.status, "physics_crash")
+        # crash-path force-remove + idempotent final safety net, own container only
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(name == "own-container" for name in calls))
+        self.assertLess(result.elapsed_s, 5.0)  # fast abort, not the 30 s sleep
+        log = Path(result.log_path)
+        self.assertTrue(log.is_file())
+        self.assertEqual(log.parent, self.report_dir / "logs")
+        self.assertRegex(log.name, r"^run_01_attempt_1_\d{8}T\d{9}Z\.log$")
+        text = log.read_text(encoding="utf-8")
+        self.assertIn("line before", text)
+        self.assertIn("[ERROR] [gz-1]: process has died", text)
+        self.assertNotIn("AFTER-CRASH", text)  # process was stopped
+        self.assertIn(result.log_tail, text)  # tail comes from the full log
+
+    def test_depth_image_converter_death_not_crash(self):
+        body = (
+            "print('[ERROR] [depth_image_converter.py-6]: process has died', flush=True)\n"
+            "time.sleep(0.2)\n"
+            "print('still running', flush=True)\n"
+            "print('done', flush=True)\n"
+        )
+        calls = []
+        result = rer.run_docker_attempt(
+            self.local_cmd(body), 60, "conv-container", index=2, attempt=1,
+            report_dir=self.report_dir, report_ok=lambda: False,
+            cleanup_fn=calls.append)
+        self.assertEqual(result.status, "ok")  # ran to completion, no abort
+        text = Path(result.log_path).read_text(encoding="utf-8")
+        self.assertIn("done", text)
+        self.assertEqual(calls, ["conv-container"])  # final safety net only
+
+    def test_valid_report_suppresses_crash_abort(self):
+        body = (
+            "print('before', flush=True)\n"
+            "print('[ERROR] [gz-1]: process has died', flush=True)\n"
+            "time.sleep(0.3)\n"
+            "print('after-crash (proves no abort)', flush=True)\n"
+        )
+        calls = []
+        result = rer.run_docker_attempt(
+            self.local_cmd(body), 60, "suppressed", index=1, attempt=2,
+            report_dir=self.report_dir, report_ok=lambda: True,
+            cleanup_fn=calls.append)
+        self.assertEqual(result.status, "ok")
+        text = Path(result.log_path).read_text(encoding="utf-8")
+        self.assertIn("after-crash (proves no abort)", text)
+        self.assertEqual(calls, ["suppressed"])  # no crash-path cleanup
+
+    def test_ode_crash_full_log_and_metadata(self):
+        body = (
+            "print('[12:00:00.000] [INFO] [gz-sim1]: RaceEvaluator: ready', flush=True)\n"
+            "print('[12:00:02.500] [INFO] [gz-sim1]: RaceEvaluator: first "
+            "/cmd_vel received, timing started', flush=True)\n"
+            "print('[12:00:05.000] [INFO] [gz-sim1]: RaceEvaluator: touched "
+            "maize maize_12', flush=True)\n"
+            "print('[12:00:10.250] [ERROR] [gz-1]: ODE INTERNAL ERROR: bad "
+            "joint state', flush=True)\n"
+            "time.sleep(30)\n"
+        )
+        result = rer.run_docker_attempt(
+            self.local_cmd(body), 300, "ode-container", index=3, attempt=1,
+            report_dir=self.report_dir, report_ok=lambda: False,
+            cleanup_fn=lambda name: None)
+        self.assertEqual(result.status, "physics_crash")
+        text = Path(result.log_path).read_text(encoding="utf-8")
+        meta = rer.parse_crash_metadata(text)
+        self.assertTrue(meta["physics_crash"])
+        self.assertEqual(meta["crash_elapsed_s"], 7.75)  # 10.250 - 2.500
+        self.assertEqual(meta["crash_wall_time"], "12:00:10.250")
+        self.assertIsNone(meta["crash_progress_m"])  # no dist= in log
+        self.assertIsNone(meta["crash_score"])      # no finished line
+        self.assertTrue(meta["crash_after_maize_touch"])
+        self.assertEqual(meta["crash_maize_touched"], "maize_12")
+
+    def test_crash_metadata_epoch_timestamps_progress_and_score(self):
+        text = (
+            "[INFO] [1735283402.500] [RaceEvaluator]: first /cmd_vel received, "
+            "timing started\n"
+            "[INFO] [1735283405.000] [acorn_racer_swarm]: cmd=(1.00, 0.00) "
+            "dist=12.3\n"
+            "[INFO] [1735283407.750] [acorn_racer_swarm]: cmd=(0.50, 0.10) "
+            "dist=18.9\n"
+            "[1735283409.100] [ERROR] [gz-1]: process has died\n"
+        )
+        meta = rer.parse_crash_metadata(text)
+        self.assertTrue(meta["physics_crash"])
+        self.assertEqual(meta["crash_elapsed_s"], 6.6)  # 409.100 - 402.500
+        self.assertEqual(meta["crash_progress_m"], 18.9)  # last dist= pre-crash
+        self.assertFalse(meta["crash_after_maize_touch"])
+        self.assertIsNone(meta["crash_score"])
+        self.assertIsNotNone(meta["crash_wall_time"])
+        # Real Gazebo server format (date-time in parentheses) must parse too.
+        gz_log = (
+            "[gz-1] (2026-12-22 20:03:37.761) [info] "
+            "[acorn_race_evaluator.cc:172] RaceEvaluator: first /cmd_vel "
+            "received, timing started\n"
+            "[gz-1] (2026-12-22 20:04:15.240) [info] "
+            "[acorn_race_evaluator.cc:422] RaceEvaluator: touched maize "
+            "border_plant_00000\n"
+            "[gz-1] ODE INTERNAL ERROR 1: assertion failed\n")
+        gmeta = rer.parse_crash_metadata(gz_log, status="physics_crash")
+        self.assertAlmostEqual(gmeta["crash_elapsed_s"], 37.479, places=3)
+        self.assertEqual(gmeta["crash_wall_time"], "20:04:15.240")
+        self.assertTrue(gmeta["crash_after_maize_touch"])
+        self.assertEqual(gmeta["crash_maize_touched"], "border_plant_00000")
+        self.assertIsNone(gmeta["crash_score"])
+        # score is only taken when the evaluator "finished" line precedes crash
+        with_score = text.replace(
+            "[1735283409.100] [ERROR] [gz-1]: process has died",
+            "[INFO] [1735283408.000] [gz-sim1]: RaceEvaluator finished "
+            "(time_limit): elapsed=6.00 s, progress=18.90 / 500.00 m, "
+            "score=123.45, penalty=0.00\n"
+            "[1735283409.100] [ERROR] [gz-1]: process has died")
+        self.assertEqual(
+            rer.parse_crash_metadata(with_score)["crash_score"], 123.45)
+
+    def test_physics_crash_reason_in_attempts_log(self):
+        runs = self.make_runs(1)
+        body = (
+            "print('ODE INTERNAL ERROR: boom', flush=True)\n"
+            "time.sleep(30)\n"
+        )
+        calls = []
+        # real attempt runner / real run_batch, but the docker command is
+        # swapped for a local fake process (no real docker in tests)
+        def local_attempt(cmd, timeout, container, **kwargs):
+            return rer.run_docker_attempt(
+                self.local_cmd(body), timeout, container,
+                cleanup_fn=calls.append, **kwargs)
+
+        valid, missing, _, _ = self.run_batch_quiet(
+            runs, attempt_fn=local_attempt, retry_delay=0.0)
+        self.assertEqual(valid, [])
+        self.assertEqual(missing, [1])
+        self.assertEqual(len(calls), 6)  # 3 attempts x 2 (crash + safety net)
+        self.assertTrue(all(name.startswith("acorn-eval-") for name in calls))
+        recs = self.read_attempts()
+        self.assertEqual(len(recs), 3)  # 3 attempts, each fast-aborts
+        for rec in recs:
+            with self.subTest(attempt=rec["attempt"]):
+                self.assertEqual(rec["reason"], "physics_crash")
+                self.assertEqual(rec["status"], "physics_crash")
+                self.assertIsNotNone(rec["log_path"])
+                self.assertTrue(Path(rec["log_path"]).is_file())
+                self.assertTrue(rec["crash"]["physics_crash"])
+                self.assertIsNone(rec["crash"]["crash_elapsed_s"])
+                self.assertFalse(rec["crash"]["crash_after_maize_touch"])
+        log_names = {Path(r["log_path"]).name for r in recs}
+        self.assertEqual(len(log_names), 3)  # unique even within invocation
+
+    def test_success_attempt_full_log_saved(self):
+        body = (
+            "print('alpha', flush=True)\n"
+            "print('beta', flush=True)\n"
+        )
+        result = rer.run_docker_attempt(
+            self.local_cmd(body), 60, "ok-container", index=1, attempt=1,
+            report_dir=self.report_dir, report_ok=lambda: False,
+            cleanup_fn=lambda name: None)
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.exit_code, 0)
+        text = Path(result.log_path).read_text(encoding="utf-8")
+        self.assertIn("alpha", text)
+        self.assertIn("beta", text)
+        self.assertFalse(rer.parse_crash_metadata(text)["physics_crash"])
 
     # -- retries / attempts log ------------------------------------------------
     def test_missing_report_retried_until_success(self):

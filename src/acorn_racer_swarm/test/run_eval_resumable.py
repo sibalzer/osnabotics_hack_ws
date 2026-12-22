@@ -13,6 +13,11 @@ Report layout (own per-run report dirs under the requested report dir):
     <report-dir>/run_<NN>/run_1_sim.yaml      evaluator-generated sim config
     <report-dir>/single_configs/run_<NN>.json materialized 1-run configs
     <report-dir>/eval_attempts.jsonl          one JSON line per FAILED attempt
+    <report-dir>/logs/run_<NN>_attempt_<A>_<timestamp>.log
+                                              full log of EVERY attempt
+                                              (success and failure), kept
+                                              on disk (unique across
+                                              invocations)
 
 Legacy series are also recognized (read-only): a valid flat
 ``<report-dir>/run_<N>.json`` (default layout of an earlier
@@ -20,6 +25,24 @@ Legacy series are also recognized (read-only): a valid flat
 ``template_dev/run_1.json``) counts as the existing valid report for run
 ``<N>`` and is skipped, and the final count accepts either the new nested or
 the legacy flat path.  New results are always written to the nested layout.
+
+Crash monitoring: each attempt's container output is read live, line by
+line.  If a line is an ODE crash (``ODE INTERNAL ERROR``) or a Gazebo
+server death (``[ERROR] [gz-1]: process has died``) and no valid report
+exists yet for that run (re-checked at abort time), the attempt is fast-
+aborted: only this attempt's own container is force-removed, the local
+docker client is stopped, and the attempt is recorded with status/reason
+``physics_crash``.  Other "process has died" lines (e.g. from
+``depth_image_converter.py``) do NOT count as crashes.  Failure entries in
+``eval_attempts.jsonl`` additionally record ``log_path``, ``status`` and
+parsed crash metadata (``crash``): ``physics_crash``, ``crash_elapsed_s``
+(evaluator "first /cmd_vel received, timing started" -> last timestamped
+event before the crash, when parseable), ``crash_wall_time``,
+``crash_progress_m`` (last swarm ``dist=NN.N`` debug value before the
+crash, else None), ``crash_score`` (only from the evaluator "finished"
+line, usually None) and ``crash_after_maize_touch`` /
+``crash_maize_touched``.  Nothing is invented when the log does not
+provide it.
 
 Guarantees:
   * An existing valid run report is skipped - the new nested
@@ -29,8 +52,9 @@ Guarantees:
   * Missing/invalid reports are retried in place, at most 2 retries
     (3 attempts per run per invocation, ``--max-attempts``).
   * Every failed attempt is logged to ``eval_attempts.jsonl`` with its
-    reason (``timeout`` / ``no_report`` / ``exit_code``), exit code, elapsed
-    seconds and a tail of the container log.
+    reason (``timeout`` / ``no_report`` / ``exit_code`` / ``physics_crash``),
+    exit code, elapsed seconds, a tail of the container log, the path of the
+    retained full log and the parsed crash metadata.
   * Final check compares the expected report count (valid nested or legacy
     flat report per run) with the config and lists missing indices; the
     process exit code is 0 only when every run has a valid report (1 when any
@@ -58,6 +82,7 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -75,12 +100,13 @@ class AttemptResult:
     """Outcome of one docker-containerized evaluator attempt."""
 
     def __init__(self, status, exit_code=None, elapsed_s=0.0,
-                 container="", log_tail=""):
-        self.status = status         # "ok" | "error" | "timeout"
+                 container="", log_tail="", log_path=""):
+        self.status = status         # ok | error | timeout | physics_crash
         self.exit_code = exit_code   # int or None (timeout / unknown)
         self.elapsed_s = elapsed_s
         self.container = container
         self.log_tail = log_tail
+        self.log_path = log_path     # retained full-log file, "" when absent
 
 
 def load_runs(path):
@@ -203,42 +229,230 @@ def cleanup_container(container):
         pass
 
 
-def run_docker_attempt(cmd, timeout, container):
-    """Run one attempt; on timeout kill the client and force-remove the container."""
+# -- crash detection / log diagnostics -----------------------------------------
+
+_PROCESS_DIED_RE = re.compile(
+    r"\[ERROR\]\s*\[([^\]]+)\]:\s*process has died")
+_GZ_SERVER_COMPONENTS = ("gz-1",)
+
+
+def is_physics_crash_line(line):
+    """True for ODE crash or Gazebo *server* death lines.
+
+    Other components dying (e.g. ``depth_image_converter.py``) are NOT
+    physics crashes.
+    """
+    if "ODE INTERNAL ERROR" in line:
+        return True
+    match = _PROCESS_DIED_RE.search(line)
+    return bool(match) and match.group(1).strip() in _GZ_SERVER_COMPONENTS
+
+
+def _line_timestamp(line):
+    """Timestamp of a log line as ``(kind, seconds)`` or None.
+
+    kind is ``"epoch"`` (unix seconds, ROS 2 ``[LEVEL] [epoch] [node]:`` or
+    gz ``[epoch.mmm] ...``) or ``"wall"`` (seconds within the day, gz
+    ``[HH:MM:SS.mmm] ...``).  Only used to compute *differences* of lines
+    with the same kind, so day/year ambiguity does not matter.
+    """
+    # Gazebo server logs prefix lines with ``[gz-1] (2026-12-22 20:04:15.240)``.
+    match = re.search(
+        r"\((\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?\)", line)
+    if match:
+        h, m, s = (int(match.group(i)) for i in (2, 3, 4))
+        frac = (match.group(5) or "0").ljust(6, "0")[:6]
+        return "wall", h * 3600 + m * 60 + s + int(frac) / 1e6
+    match = re.match(r"^\[(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?\]", line)
+    if match:
+        h, m, s = (int(match.group(i)) for i in (1, 2, 3))
+        frac = (match.group(4) or "0").ljust(6, "0")[:6]
+        return "wall", h * 3600 + m * 60 + s + int(frac) / 1e6
+    match = re.search(r"\[(\d{9,11}(?:\.\d+)?)\]", line)
+    if match:
+        return "epoch", float(match.group(1))
+    return None
+
+
+def _format_timestamp(kind, seconds):
+    if kind == "wall":
+        hours, rest = divmod(seconds, 3600)
+        minutes, secs = divmod(rest, 60)
+        whole, frac = divmod(secs, 1)
+        millis = int(round(frac * 1000))
+        if millis == 1000:
+            millis = 0
+            whole += 1
+        return (f"{int(hours):02d}:{int(minutes):02d}:{int(whole):02d}."
+                f"{millis:03d}")
+    return datetime.fromtimestamp(seconds, tz=timezone.utc).isoformat(
+        timespec="milliseconds")
+
+
+def _utc_log_stamp():
+    now = datetime.now(timezone.utc)
+    return now.strftime("%Y%m%dT%H%M%S") + f"{now.microsecond // 1000:03d}Z"
+
+
+def parse_crash_metadata(log_text, status=None):
+    """Parse crash diagnostics from a full attempt log (soweit das Log es
+    hergibt).  Fields stay None/False when the log does not provide them."""
+    lines = log_text.splitlines()
+    meta = {
+        "physics_crash": bool(status == "physics_crash")
+        or any(is_physics_crash_line(line) for line in lines),
+        "crash_elapsed_s": None,
+        "crash_wall_time": None,
+        "crash_progress_m": None,
+        "crash_score": None,
+        "crash_after_maize_touch": False,
+        "crash_maize_touched": None,
+    }
+    if not meta["physics_crash"]:
+        return meta
+    crash_idx = next(i for i, line in enumerate(lines)
+                     if is_physics_crash_line(line))
+    head = lines[:crash_idx + 1]
+
+    start = None
+    for line in head:
+        if "first /cmd_vel received, timing started" in line:
+            start = _line_timestamp(line)
+            if start:
+                break
+    last_ts = None
+    for line in head:
+        ts = _line_timestamp(line)
+        if ts:
+            last_ts = ts
+    if start and last_ts and start[0] == last_ts[0]:
+        meta["crash_elapsed_s"] = round(
+            max(0.0, last_ts[1] - start[1]), 3)
+    if last_ts:
+        meta["crash_wall_time"] = _format_timestamp(*last_ts)
+
+    progress = None
+    for line in head:
+        match = re.search(r"dist=(\d+(?:\.\d+)?)", line)
+        if match:
+            progress = float(match.group(1))
+    meta["crash_progress_m"] = progress
+
+    score = None
+    for line in head:
+        match = re.search(r"RaceEvaluator finished \(.*?\).*?score=([0-9.]+)",
+                          line)
+        if match:
+            score = float(match.group(1))
+    meta["crash_score"] = score
+
+    for line in head:
+        match = re.search(r"RaceEvaluator: touched maize\s+(\S+)", line)
+        if match:
+            meta["crash_after_maize_touch"] = True
+            meta["crash_maize_touched"] = match.group(1)
+            break
+    return meta
+
+
+def run_docker_attempt(cmd, timeout, container, *, index, attempt,
+                       report_dir, report_ok, cleanup_fn=None):
+    """Run one attempt with live streaming, crash fast-abort and full log.
+
+    The container output is read line-by-line as it arrives; the FULL log is
+    retained at ``<report-dir>/logs/run_<NN>_attempt_<A>_<timestamp>.log``.
+    On a physics-crash line (and only if ``report_ok()`` still reports no
+    valid report), this attempt's own container is force-removed, the local
+    docker client is stopped, and the attempt is returned as
+    ``physics_crash``.  On timeout the client is killed and the attempt is
+    ``timeout``.  Only the own container is ever cleaned up.
+    """
+    if cleanup_fn is None:
+        cleanup_fn = cleanup_container
+    log_dir = Path(report_dir) / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / f"run_{index:02d}_attempt_{attempt}_{_utc_log_stamp()}.log"
     started = time.monotonic()
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True)
-    status, exit_code, output = "ok", 0, ""
+                            stderr=subprocess.STDOUT, text=True)
+    state = {"crashed": False, "timed_out": False, "crash_seen": False}
+    lines = []
+
+    def _reader(log_fh):
+        try:
+            for line in proc.stdout:
+                lines.append(line)
+                if not state["crashed"] and is_physics_crash_line(line):
+                    state["crash_seen"] = True
+                log_fh.write(line)
+        except (OSError, ValueError):
+            pass  # pipe closed after kill
+
+    log_fh = open(log_path, "w", encoding="utf-8")
+    reader = threading.Thread(target=_reader, args=(log_fh,), daemon=True)
+    reader.start()
+    deadline = started + timeout
+    while True:
+        time.sleep(0.1)
+        if state["crash_seen"]:
+            state["crash_seen"] = False
+            if not report_ok():  # race-safe re-check before aborting
+                state["crashed"] = True
+                cleanup_fn(container)   # force-remove ONLY this attempt's container
+                proc.kill()            # stop the local docker client
+                break
+            # valid report exists -> ignore the crash line and keep waiting
+        if time.monotonic() >= deadline:
+            state["timed_out"] = True
+            proc.kill()
+            break
+        if proc.poll() is not None:
+            reader.join(timeout=10)  # let the reader drain buffered output
+            break
     try:
-        output, _ = proc.communicate(timeout=timeout)
+        rest, _ = proc.communicate(timeout=10)
+    except Exception:
+        rest = ""
+    if rest:
+        lines.append(rest)
+        log_fh.write(rest)
+    log_fh.flush()
+    try:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+    except Exception:
+        pass
+    log_fh.close()
+    cleanup_fn(container)  # idempotent safety net (own container only)
+    output = "".join(lines)
+    if state["crashed"]:
+        status, exit_code = "physics_crash", proc.returncode
+    elif state["timed_out"]:
+        status, exit_code = "timeout", None
+    else:
         exit_code = proc.returncode
         status = "ok" if exit_code == 0 else "error"
-    except subprocess.TimeoutExpired as exc:
-        proc.kill()
-        try:
-            extra, _ = proc.communicate(timeout=10)
-            output = (exc.output or "") + (extra or "")
-        except Exception:
-            pass
-        status, exit_code = "timeout", None
-    finally:
-        cleanup_container(container)
     elapsed = time.monotonic() - started
     return AttemptResult(status, exit_code, round(elapsed, 2), container,
-                          (output or "")[-LOG_TAIL_CHARS:])
+                          output[-LOG_TAIL_CHARS:], log_path=str(log_path))
 
 
-def record_failed_attempt(attempts_log, run, label, attempt, result, reason):
+def record_failed_attempt(attempts_log, run, label, attempt, result, reason,
+                          crash=None):
     entry = {
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "run": run,
         "label": label,
         "attempt": attempt,
         "reason": reason,
+        "status": result.status,
         "exit_code": result.exit_code,
         "elapsed_s": result.elapsed_s,
         "container": result.container,
+        "log_path": result.log_path or None,
         "log_tail": result.log_tail,
+        "crash": crash,
     }
     with open(attempts_log, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry) + "\n")
@@ -297,7 +511,10 @@ def run_batch(runs, report_dir, *, package, workspace, compose_file,
                 cmd = build_docker_command(
                     compose_file, project_name, name, package,
                     cfg_container, run_dir_container)
-                result = attempt_fn(cmd, attempt_timeout, name)
+                result = attempt_fn(
+                    cmd, attempt_timeout, name, index=index,
+                    attempt=attempt_no, report_dir=report_dir,
+                    report_ok=lambda: report_is_valid(report))
                 success = report_is_valid(report)
                 if success:
                     print(f"[run {index:02d}] OK on attempt {attempt_no}/"
@@ -306,12 +523,22 @@ def run_batch(runs, report_dir, *, package, workspace, compose_file,
                     break
                 if result.status == "timeout":
                     reason = "timeout"
+                elif result.status == "physics_crash":
+                    reason = "physics_crash"
                 elif result.status == "ok":
                     reason = "no_report"
                 else:
                     reason = "exit_code"
+                crash = None
+                if result.log_path:
+                    try:
+                        crash = parse_crash_metadata(
+                            Path(result.log_path).read_text(
+                                encoding="utf-8", errors="replace"))
+                    except OSError:
+                        crash = None
                 record_failed_attempt(attempts_log, index, label, attempt_no,
-                                      result, reason)
+                                      result, reason, crash)
                 print(f"[run {index:02d}] attempt {attempt_no}/{max_attempts} "
                       f"failed: {reason} (exit_code={result.exit_code}, "
                       f"elapsed={result.elapsed_s}s, container={name})",

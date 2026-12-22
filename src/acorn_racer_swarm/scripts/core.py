@@ -48,6 +48,16 @@ class ControllerParams:
     slow_distance: float = 3.5
     lookahead_m: float = 6.0
     stale_timeout: float = 0.6
+    # --- curvature dynamic-window corridor planner (lidar + odometry only) ---
+    plan_k_max: float = 0.35
+    plan_k_step: float = 0.025
+    plan_range_m: float = 10.0
+    plan_step_m: float = 0.25
+    plan_first_m: float = 0.5
+    plan_cell_m: float = 0.15
+    plan_margin_m: float = 0.12
+    plan_curvature_penalty: float = 0.15
+    plan_center_weight: float = 0.5
     # --- lidar sheep-crossing wait (uses only robot lidar + odometry) ---
     sheep_wait_enable: bool = True
     sheep_min_path: float = 85.0
@@ -249,6 +259,78 @@ def side_distances(
     return left, right
 
 
+def plan_corridor_arcs(
+    obstacles: np.ndarray,
+    params: ControllerParams,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Score constant-curvature forward arcs by collision-free travel.
+
+    Returns ``(curvatures, free_lengths, scores)``. Obstacle points are
+    rasterised and inflated by the robot clearance radius; each candidate arc
+    is followed from the robot origin until it first enters an inflated cell.
+    The arc that stays free longest (with a small preference for straighter
+    curvatures and for bending away from the nearer side) is the corridor
+    direction to follow.
+    """
+    p = params
+    cell = p.plan_cell_m
+    x_min = -1.0
+    y_lim = 8.0
+    x_max = p.plan_range_m + 1.0
+    nx = int(math.ceil((x_max - x_min) / cell)) + 1
+    ny = int(math.ceil((2.0 * y_lim) / cell)) + 1
+    occ = np.zeros((nx, ny), dtype=bool)
+    ox = obstacles[:, 0]
+    oy = obstacles[:, 1]
+    ix = np.floor((ox - x_min) / cell).astype(np.int64)
+    iy = np.floor((oy + y_lim) / cell).astype(np.int64)
+    ok = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
+    occ[ix[ok], iy[ok]] = True
+
+    radius = p.path_half_width + p.plan_margin_m
+    rc = int(math.ceil(radius / cell))
+    limit = (radius / cell) ** 2 + 1e-9
+    inflated = np.zeros_like(occ)
+    for dx in range(-rc, rc + 1):
+        for dy in range(-rc, rc + 1):
+            if dx * dx + dy * dy > limit:
+                continue
+            xs0 = max(0, -dx)
+            xs1 = min(nx, nx - dx)
+            ys0 = max(0, -dy)
+            ys1 = min(ny, ny - dy)
+            if xs0 < xs1 and ys0 < ys1:
+                inflated[xs0 + dx:xs1 + dx, ys0 + dy:ys1 + dy] |= \
+                    occ[xs0:xs1, ys0:ys1]
+
+    curvatures = np.arange(
+        -p.plan_k_max, p.plan_k_max + 1e-9, p.plan_k_step)
+    steps = np.arange(p.plan_first_m, p.plan_range_m + 1e-9, p.plan_step_m)
+    kk = curvatures[:, None]
+    angle = kk * steps[None, :]
+    flat = np.abs(kk) < 1e-6
+    safe_k = np.where(flat, 1.0, kk)
+    xs = np.where(flat, steps[None, :], np.sin(angle) / safe_k)
+    ys = np.where(flat, 0.0, (1.0 - np.cos(angle)) / safe_k)
+    gx = np.floor((xs - x_min) / cell).astype(np.int64)
+    gy = np.floor((ys + y_lim) / cell).astype(np.int64)
+    inside = (gx >= 0) & (gx < nx) & (gy >= 0) & (gy < ny)
+    gx = np.clip(gx, 0, nx - 1)
+    gy = np.clip(gy, 0, ny - 1)
+    hit = inflated[gx, gy] & inside
+    free = np.where(
+        hit.any(axis=1), steps[np.argmax(hit, axis=1)], steps[-1])
+    left, right = side_distances(obstacles, p)
+    side_error = float(np.clip(
+        (left - right) / max(left, right, 1e-6), -1.0, 1.0))
+    scores = (
+        free
+        - p.plan_curvature_penalty * np.abs(curvatures)
+        + p.plan_center_weight * side_error * curvatures
+    )
+    return curvatures, free, scores
+
+
 class ControllerCore:
     """Stateful pure controller: feed sensor snapshots, get commands."""
 
@@ -261,6 +343,7 @@ class ControllerCore:
         self.params = params or ControllerParams()
         self.ground_coeff: np.ndarray | None = None
         self.prev_heading = 0.0
+        self.prev_kappa = 0.0
         self.filtered_omega = 0.0
         self._omega_initialized = False
         self.last_command = (0.0, 0.0)
@@ -284,6 +367,7 @@ class ControllerCore:
     def reset(self) -> None:
         self.ground_coeff = None
         self.prev_heading = 0.0
+        self.prev_kappa = 0.0
         self.filtered_omega = 0.0
         self._omega_initialized = False
         self.last_command = (0.0, 0.0)
@@ -374,6 +458,7 @@ class ControllerCore:
                 self._zero_since = None
                 self._pos_hist.clear()
                 self.prev_heading = 0.0
+                self.prev_kappa = 0.0
                 self.filtered_omega = 0.0
                 self._omega_initialized = False
             # A blocked corridor may clear by itself (crossing sheep, moving
@@ -627,77 +712,64 @@ class ControllerCore:
         p = self.params
         if obstacles.size == 0 or obstacles.shape[0] == 0:
             # Open space (e.g. start/finish clear zone): keep heading and drive.
-            self.prev_heading *= 0.8
+            self.prev_kappa *= 0.6
             self.filtered_omega = 0.0
-            self._omega_initialized = False
             self.last_command = (float(p.max_speed), 0.0)
             self.last_debug = {
                 "n": 0, "g": float(self.ground_coeff[2]) if self.ground_coeff is not None else None,
-                "gs": self.good_ground_streak, "prev": round(self.prev_heading, 3),
+                "gs": self.good_ground_streak, "k": 0.0, "free": round(p.plan_range_m, 2),
+                "v": round(float(p.max_speed), 2), "w": 0.0,
             }
             return self.last_command
-        headings = corridor_headings(obstacles, p)
-        clear = heading_clearances(obstacles, headings, p)
+
+        curvatures, free, scores = plan_corridor_arcs(obstacles, p)
+        best_idx = int(np.argmax(scores))
+        best_kappa = float(curvatures[best_idx])
+        best_free = float(free[best_idx])
+
+        blend = p.steering_filter if p.steering_filter > 0.0 else 1.0
+        blend = min(max(float(blend), 0.0), 1.0)
+        kappa = blend * best_kappa + (1.0 - blend) * self.prev_kappa
+        kappa = float(np.clip(kappa, -p.plan_k_max, p.plan_k_max))
+
+        # Longitudinal speed from free travel along the chosen corridor arc.
+        if best_free <= p.stop_distance:
+            v_clear = 0.0
+        elif best_free >= p.slow_distance:
+            v_clear = p.max_speed
+        else:
+            frac = (best_free - p.stop_distance) / (p.slow_distance - p.stop_distance)
+            v_clear = p.max_speed * frac
 
         left, right = side_distances(obstacles, p)
-        denom = max(left, right, 1e-6)
-        side_error = (left - right) / denom
-        side_error = float(np.clip(side_error, -1.0, 1.0))
-        desired_heading = side_error * math.radians(p.side_bias_deg)
-        continuity_heading = self.prev_heading
-
-        score = (
-            clear
-            - p.side_weight * np.abs(headings - desired_heading)
-            - p.continuity_weight * np.abs(headings - continuity_heading)
-        )
-        best_idx = int(np.argmax(score))
-        best_heading = float(headings[best_idx])
-        best_clear = float(clear[best_idx])
         self.last_debug = {
             "n": int(obstacles.shape[0]),
             "g": round(float(self.ground_coeff[2]), 3) if self.ground_coeff is not None else None,
             "gs": self.good_ground_streak,
             "L": round(left, 2), "R": round(right, 2),
-            "se": round(side_error, 3), "dh": round(math.degrees(desired_heading), 1),
-            "ch": round(math.degrees(continuity_heading), 1),
-            "bh": round(math.degrees(best_heading), 1), "bc": round(best_clear, 2),
-            "c0": round(float(clear[len(clear) // 2]), 2),
+            "k": round(best_kappa, 3), "kc": round(kappa, 3),
+            "bk": round(math.degrees(best_kappa * p.lookahead_m), 1),
+            "free": round(best_free, 2),
         }
 
-        # Longitudinal speed from free distance along the chosen corridor.
-        if best_clear <= p.stop_distance:
-            v_clear = 0.0
-        elif best_clear >= p.slow_distance:
-            v_clear = p.max_speed
-        else:
-            frac = (best_clear - p.stop_distance) / (p.slow_distance - p.stop_distance)
-            v_clear = p.max_speed * frac
-
-        # Steering: proportional to desired heading; pure pursuit style gain.
-        omega_target = p.steering_gain * best_heading
-        omega_target = float(np.clip(omega_target, -p.max_turn_rate, p.max_turn_rate))
-        alpha = min(max(float(p.steering_filter), 0.0), 1.0)
-        if not self._omega_initialized:
-            omega = omega_target
-            self._omega_initialized = True
-        else:
-            omega = alpha * omega_target + (1.0 - alpha) * self.filtered_omega
-        omega = float(np.clip(omega, -p.max_turn_rate, p.max_turn_rate))
-        self.filtered_omega = omega
-        self.last_debug["wf"] = round(omega, 2)
-
-        # Respect the outer-wheel clamp: v + k*|omega| <= 3.0 m/s.
-        max_speed_cmd = p.max_speed
-        v_cap = max_speed_cmd - p.k_outer_wheel * abs(omega)
-        v = min(v_clear, max(0.0, v_cap))
-
-        # Update memory with a damped heading to avoid sudden reversals.
-        self.prev_heading = 0.7 * self.prev_heading + 0.3 * best_heading
-        # Fail-safe: a commanded forward speed with too little free distance
-        # collapses to zero; keep small steering to turn away from a blocker.
-        if v <= 0.05:
-            self.last_command = (0.0, float(omega))
+        if v_clear <= 0.05:
+            self.prev_kappa = kappa
+            self.filtered_omega = 0.0
+            self.last_command = (0.0, 0.0)
+            self.last_debug["v"] = 0.0
+            self.last_debug["w"] = 0.0
             return self.last_command
-        self.last_command = (float(v), float(omega))
+
+        # Curvature-matched steering (pure-pursuit equivalent): w = k * v.
+        omega_target = float(np.clip(
+            kappa * v_clear, -p.max_turn_rate, p.max_turn_rate))
+        # Respect the outer-wheel clamp: v + k*|omega| <= max_speed.
+        v_cap = p.max_speed - p.k_outer_wheel * abs(omega_target)
+        v = float(min(v_clear, max(0.0, v_cap)))
+        omega = float(np.clip(kappa * v, -p.max_turn_rate, p.max_turn_rate))
+        self.prev_kappa = kappa
+        self.filtered_omega = omega
+        self.last_debug["v"] = round(v, 2)
+        self.last_debug["w"] = round(omega, 2)
+        self.last_command = (v, omega)
         return self.last_command

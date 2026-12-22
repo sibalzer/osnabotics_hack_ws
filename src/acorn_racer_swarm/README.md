@@ -152,7 +152,7 @@ rotation, flat/sloped ground removal, obstacle detection on slopes, corridor
 centring/steering, blocked-corridor stop, curved corridor steering, command and
 outer-wheel bounds, left/right 4.5 m-radius hairpins, maize-row gap handling,
 crossing-sheep clustering/dynamic release/timeout/false-alarm rejection, sheep
-in a curve, rear-lidar reverse blocking, early-path hold shortening, and both
+in a curve, rear-lidar reverse clearance capping/abort, early-path hold shortening, and both
 in-place (3 s chord) and 2 m full-speed (6 s yaw sweep) orbit recovery, plus
 the 3.0 m/s straight cap with curvature/free-sight reduction and outer-wheel bound.
 
@@ -171,12 +171,34 @@ python3 tools/evaluate_submission.py --package acorn_racer_swarm \
 600-1000 m, widths 0.8-1.8 m, curve densities 0.5-8, up to 180 deg hairpins,
 terrain 0-5 m, 1-2 border rows, 1-3 sheep, 1-3 moving spectators).
 
+## Validation matrix
+
+`test/configs/final_validation.json` defines a 12-run matrix (9 base configs
+plus repeats of narrow-30, hairpin-30 and full-hidden-180) shared before/after
+comparisons; runs are sequential headless evaluations, never parallel. On
+On the 481d556 baseline controller the 12 runs averaged 131.46 (base-9
+115.30), worst 40.09, 6/12 penalized (50 total penalties), with 2 maize
+touches, 8 other-object touches and 0 sheep touches. The stage-1
+planner/wait/recovery candidate averaged 123.18 (base-9 104.09), worst 44.53,
+0 penalties/contacts, but long rear-blocked holds; not adopted alone. The
+final 3.0 m/s curvature-planner candidate averaged **151.50** (base-9 148.75),
+worst **61.00**, 3/12 penalized (15 total), contacts 0 maize / 3 other / 0
+sheep, adopting 3.0 m/s because it beat the baseline on mean, worst score,
+penalties and contacts (stage-1 wall/speed-guard changes retained). Results
+vary strongly run-to-run (full-hidden repeats 354/350 m vs baseline 124/416 m),
+so conclusions use the full matrix, not single runs. Evidence reports are in
+`test/results/final_validation_{before,after2,speed2}/`.
+
 ## Development dashboard
 
 `test/dashboard/live_server.py` serves a self-refreshing local dashboard
-(`http://127.0.0.1:8777/`) assembled from saved test reports, Racer logs, raw
-lidar captures and headless Edge screenshots. It is a host-side development
-tool only and is never launched by the controller. See `test/dashboard/`.
+(`http://127.0.0.1:8777/`) from saved test reports, curated Racer logs, raw
+lidar captures and headless Edge screenshots; it includes curated validation
+cards, a run table with filters/search, telemetry/trajectory replay, lidar
+perception plots, an interactive run animation player, and a dev-only 30 fps
+Gazebo MJPEG live view on port 8778 (`test/dashboard/mjpeg_hub.py` +
+`live_gazebo.sh`, external `osnabotics_hack_ws:gzlive2` image). It is a
+host-side development tool only and is never launched by the controller.
 
 ## Rules compliance
 

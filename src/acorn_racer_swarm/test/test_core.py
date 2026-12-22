@@ -526,5 +526,40 @@ class ControllerCoreTests(unittest.TestCase):
         self.assertLessEqual(vb + p.k_outer_wheel * abs(wb), 3.0 + 1e-6)
 
 
+    def test_front_and_rear_blocked_static_scene_attempts_escape(self):
+        # Static corridor blocked ahead and close behind: current hold ->
+        # abort -> hold loop has no exit (rb=1 every cycle, rec=0). The
+        # controller must attempt a bounded escape motion instead.
+        ring = []
+        for ang in np.linspace(-math.pi / 2, math.pi / 2, 36, endpoint=False):
+            for radius in (0.5, 0.7, 0.85):
+                ring.append([radius * math.cos(ang), radius * math.sin(ang), 0.6])
+        rear = [[-0.30, 0.0, 0.6], [-0.32, 0.12, 0.6]]
+        ground = make_ground_cloud(
+            np.arange(0.9, 8.1, 0.5), np.arange(-2.0, 2.1, 0.5))
+        cloud = inverse_mount_points(
+            np.vstack((np.array(ring), np.array(rear), ground)), self.mount)
+        params = core.ControllerParams(
+            recovery_enable=True, sheep_wait_enable=False,
+            recovery_hold_time=0.8, recovery_hold_time_early=0.8,
+            recovery_stuck_time=0.8, recovery_reverse_time=1.4,
+            recovery_cooldown=0.2, recovery_rear_check=True)
+        ctrl = core.ControllerCore(self.mount, params)
+        first_motion = None
+        motion = None
+        for i in range(60):
+            t = 0.2 * i
+            v, w = ctrl.process(
+                cloud, t, pose=np.array([0.0, 0.0, 0.0]), path_distance=120.0)
+            if abs(v) > 0.06 or abs(w) > 0.06:
+                first_motion = t
+                motion = (v, w)
+                break
+        self.assertIsNotNone(first_motion, "static front+rear block deadlocked")
+        self.assertLessEqual(first_motion, 6.0)
+        self.assertIsNotNone(motion)
+        self.assertEqual(ctrl.last_debug.get("esc"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

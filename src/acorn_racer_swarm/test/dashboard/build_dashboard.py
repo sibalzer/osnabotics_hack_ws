@@ -1074,17 +1074,23 @@ def build() -> dict:
     }
     contacts["total"] = contacts["maize_touched"] + contacts["other_objects"] + contacts["sheep"]
     latest_log = telemetry_log or (logs[0] if logs else None)
-    live_frame = LIVE_DIR / "gazebo_live.png"
-    gazebo_live = {
-        "path": "live/gazebo_live.png", "exists": False,
-        "age_s": None, "active": False, "mtime": None,
+    stream_info = LIVE_DIR / "gazebo_stream.info"
+    gazebo_stream = {
+        "exists": False, "active": False, "age_s": None,
+        "url": "http://127.0.0.1:8778/stream.mjpg",
+        "snapshot": "http://127.0.0.1:8778/snapshot.jpg",
+        "port": 8778, "fps": 10,
     }
-    if live_frame.exists():
+    if stream_info.exists():
         try:
-            st = live_frame.stat()
+            st = stream_info.stat()
             age = max(0.0, time.time() - st.st_mtime)
-            gazebo_live.update(exists=True, age_s=round(age, 1),
-                               active=age < 25.0, mtime=st.st_mtime)
+            text = stream_info.read_text(encoding="utf-8", errors="replace")[:200]
+            gazebo_stream.update(
+                exists=True, age_s=round(age, 1),
+                active=(age < 15.0 and "active=1" in text),
+                mtime=st.st_mtime,
+            )
         except OSError:
             pass
     status = {
@@ -1122,7 +1128,7 @@ def build() -> dict:
         "lidar": {**(lidar_meta or {}),
                   "graph": (f"assets/{lidar_path.name}?t={int(generated)}"
                             if lidar_path else None)},
-        "gazebo_live": gazebo_live,
+        "gazebo_stream": gazebo_stream,
         "screenshots": {
             "dashboard": "screenshots/dashboard_latest.png" + "?t=" + str(int(generated)),
         },

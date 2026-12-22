@@ -66,14 +66,14 @@
 
     <section class="panel" id="gazebo-live-panel">
       <div class="panel-head">
-        <h2>Gazebo live view</h2>
-        <span class="tag" id="gazebo-live-meta">no signal</span>
+        <h2>Gazebo live stream</h2>
+        <span class="tag" id="gazebo-stream-meta">no signal</span>
       </div>
       <div class="live-gazebo-wrap">
-        <img id="img-gazebo_live" class="live-gazebo" alt="Gazebo live simulation view">
-        <div id="gazebo-live-empty" class="live-empty">No Gazebo live view yet — start a live GUI simulation to stream frames here.</div>
+        <img id="img-gazebo_stream" class="live-gazebo" alt="Gazebo live MJPEG stream">
+        <div id="gazebo-stream-empty" class="live-empty">No live Gazebo MJPEG stream yet. Run <code>test/dashboard/live_gazebo.sh</code> inside <code>osnabotics_hack_ws:gzlive2</code>.</div>
       </div>
-      <div class="chart-cap">Live frames captured from the Gazebo GUI attached to the running track with CameraTracking following the <code>acorn</code> robot; updated ~1 s while the dev live session is active. Dev-only overlay, never used by the controller.</div>
+      <div class="chart-cap">Continuous 10 fps MJPEG feed from the Gazebo GUI attached to the running evaluation with CameraTracking following the <code>acorn</code> robot; served on port 8778. Dev-only overlay, never used by the controller.</div>
     </section>
 
     <section class="panel">

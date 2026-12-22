@@ -4,7 +4,8 @@
   let allRuns = [];
   let filterState = { kind: "all", query: "" };
   let lastTablesKey = "";
-  let gazeboLive = {};
+  let gazeboStream = {};
+  let gazeboStreamSrc = "";
 
   const setText = (id, text) => { const el = $(id); if (el) el.textContent = text; };
   const fmt = (n, digits = 1) => (n === null || n === undefined || Number.isNaN(Number(n))) ? "–" : Number(n).toFixed(digits);
@@ -190,8 +191,8 @@
     // animations
     setupAnimations(status);
 
-    gazeboLive = status.gazebo_live || {};
-    updateGazeboLive(false);
+    gazeboStream = status.gazebo_stream || {};
+    updateGazeboStream();
 
     const errs = status.errors || {};
     const eb = $("error-banner");
@@ -214,27 +215,28 @@
     }
   }
 
-  function updateGazeboLive(forceReload) {
-    const img = $("img-gazebo_live");
+  function updateGazeboStream() {
+    const img = $("img-gazebo_stream");
     if (!img) return;
-    const empty = $("gazebo-live-empty");
-    const meta = $("gazebo-live-meta");
-    const g = gazeboLive || {};
-    const path = g.path || "live/gazebo_live.png";
-    if (g.exists) {
+    const empty = $("gazebo-stream-empty");
+    const meta = $("gazebo-stream-meta");
+    const g = gazeboStream || {};
+    const url = g.url || "http://127.0.0.1:8778/stream.mjpg";
+    if (g.exists && g.active) {
       if (empty) empty.classList.add("hidden");
-      if (forceReload || !img.getAttribute("src")) {
-        img.setAttribute("src", `${path}?t=${Date.now()}`);
+      const target = `${url}?t=${g.mtime || Date.now()}`;
+      if (gazeboStreamSrc !== target) {
+        gazeboStreamSrc = target;
+        img.setAttribute("src", target);
       }
-      if (meta) {
-        meta.textContent = g.active
-          ? `LIVE · frame ${fmt(g.age_s)} s old`
-          : `last frame · ${fmt(g.age_s)} s old`;
-      }
+      if (meta) meta.textContent = `● LIVE MJPEG · ${g.fps || 10} fps · status ${fmt(g.age_s)} s old`;
     } else {
-      img.removeAttribute("src");
       if (empty) empty.classList.remove("hidden");
-      if (meta) meta.textContent = "no signal";
+      if (gazeboStreamSrc) {
+        gazeboStreamSrc = "";
+        img.removeAttribute("src");
+      }
+      if (meta) meta.textContent = g.exists ? `stream inactive · last status ${fmt(g.age_s)} s old` : "no signal";
     }
   }
 
@@ -660,14 +662,8 @@
 
   refresh();
   setInterval(refresh, 5000);
-  setInterval(() => {
-    if (gazeboLive && gazeboLive.exists && gazeboLive.active) updateGazeboLive(true);
-  }, 1000);
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) {
-      refresh();
-      updateGazeboLive(true);
-    }
+    if (!document.hidden) refresh();
   });
   window.__acornDashboard = { refresh, getLastGen: () => lastGen };
 })();

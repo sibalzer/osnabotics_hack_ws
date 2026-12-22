@@ -91,7 +91,7 @@ def updater() -> None:
         try:
             st = build_dashboard.build()
             c = st["counts"]
-            gz = int(bool(st.get("gazebo_live", {}).get("active")))
+            gz = int(bool(st.get("gazebo_stream", {}).get("active")))
             log(f"built: runs={c['runs']} clean={c['clean_runs']} logs={c['logs']} "
                 f"live={len(st.get('live', {}).get('logs', []))} gz={gz} "
                 f"best={c['best_score']} latest={c['latest_score']} "

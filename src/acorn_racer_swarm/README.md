@@ -179,6 +179,27 @@ python3 tools/evaluate_submission.py --package acorn_racer_swarm \
 600-1000 m, widths 0.8-1.8 m, curve densities 0.5-8, up to 180 deg hairpins,
 terrain 0-5 m, 1-2 border rows, 1-3 sheep, 1-3 moving spectators).
 
+`test/run_eval_resumable.py` wraps the batch tool for resumable dev loops: it
+evaluates the config's runs one single-run config at a time via
+`tools/evaluate_submission.py --skip-build`, each attempt in a fresh
+`docker compose run --rm sim` container (unique `--name`, wall timeout,
+`docker rm -f` cleanup on timeout) into its own `<report-dir>/run_<NN>/` dir.
+Existing valid reports are skipped - new nested `run_<NN>/run_1.json` or
+legacy flat `run_<N>.json` from earlier `evaluate_submission.py` series (re-run
+to resume after interruption); missing/invalid reports get up to 3 attempts,
+and every failed
+attempt is appended to `<report-dir>/eval_attempts.jsonl` (reason
+timeout/no_report/exit_code, exit code, elapsed, log tail). Exit 0 only when
+all runs have valid reports. Workspace must be populated and built
+(`--skip-build` is forced). Offline tests: `test/test_run_eval_resumable.py`.
+
+```bash
+python3 src/acorn_racer_swarm/test/run_eval_resumable.py \
+  --package acorn_racer_swarm \
+  --config src/acorn_racer_swarm/test/configs/dev_set.json \
+  --report-dir src/acorn_racer_swarm/test/results/dev_set
+```
+
 ## Validation matrix
 
 `test/configs/final_validation.json` defines a 12-run matrix (9 base configs

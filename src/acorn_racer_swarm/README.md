@@ -58,8 +58,12 @@ Per lidar frame (`ControllerCore.process`):
    the first 100 m (`recovery_hold_time_early=1.5 s`, where no sheep spawn)
    and up to 9.0 s afterwards, and cancels as soon as a forward gap opens.
    Before starting or continuing a reverse it checks lidar returns in the rear
-   corridor band and aborts if an obstacle lies within the reverse distance.
-   Odometry orbit detection combines the 3 s chord test (radius 1.3 m) with a
+   corridor band and caps/aborts reverse to the seen rear clearance. After
+   repeated hold→reverse-abort cycles with the front still blocked and rear
+   budget zero, the controller performs a bounded in-place spin escape
+   (0.8 s, 1.6 rad/s toward larger L/R clearance, alternating on ties,
+   cancelling immediately if the planner sees a forward gap) instead of an
+   endless hold loop. Odometry orbit detection combines the 3 s chord test (radius 1.3 m) with a
    6 s yaw-sweep detector for full-speed orbits of 1.2-4.0 m radius; reversing
    goes straight for 1.4 s, resets heading memory and repeats reverse cycles
    promptly (0.5 s cooldown).
@@ -82,7 +86,9 @@ Recovery uses `recovery_hold_time=9.0`, `recovery_hold_time_early=1.5`,
 `recovery_rear_extent_m=0.29`, `recovery_rear_margin_m=0.15`,
 `recovery_rear_half_width_m=0.25`, `recovery_rear_min_move_m=0.15`
 (reverse distance is capped to the seen rear clearance; less than 0.15 m
-available aborts it), and the yaw orbit
+available aborts it), escape constants `escape_enable=True`,
+`escape_after_rb=2`, `escape_spin_time=0.8`, `escape_spin_rate=1.6`, and
+the yaw orbit
 band 1.2-4.0 m over 6 s. Legacy heading-grid parameters (`side_weight`,
 `continuity_weight`, `side_bias_deg`, `heading_step_deg`, `max_heading_deg`,
 `steering_gain`) remain declared for compatibility and offline helpers; the
@@ -147,12 +153,14 @@ racer.launch.py`). Simulation settings live in
 
 ## Offline tests
 
-`python3 test/test_core.py` (numpy + unittest only; 24 tests) checks mount
+`python3 test/test_core.py` (numpy + unittest only; 26 tests) checks mount
 rotation, flat/sloped ground removal, obstacle detection on slopes, corridor
 centring/steering, blocked-corridor stop, curved corridor steering, command and
 outer-wheel bounds, left/right 4.5 m-radius hairpins, maize-row gap handling,
 crossing-sheep clustering/dynamic release/timeout/false-alarm rejection, sheep
-in a curve, rear-lidar reverse clearance capping/abort, early-path hold shortening, and both
+in a curve, rear-lidar reverse clearance capping/abort, front+rear static
+deadlock spin escape with planner-gap cancellation and freer-side direction,
+early-path hold shortening, and both
 in-place (3 s chord) and 2 m full-speed (6 s yaw sweep) orbit recovery, plus
 the 3.0 m/s straight cap with curvature/free-sight reduction and outer-wheel bound.
 

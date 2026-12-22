@@ -70,7 +70,7 @@ Per lidar frame (`ControllerCore.process`):
 Production racer parameters (`declare_parameter` defaults; run-time
 overrides via `--ros-args -p name:=value`):
 
-`max_speed=2.5`, `max_turn_rate=2.5`, `steering_filter=0.55`,
+`max_speed=3.0`, `max_turn_rate=2.5`, `steering_filter=0.55`,
 `path_half_width=0.32`, `max_range=12.0`, `stop_distance=0.90`,
 `slow_distance=3.5`. Curvature-planner constants use `ControllerParams`
 defaults: `plan_k_max=0.35`, `plan_k_step=0.025`, `plan_range_m=10.0`,
@@ -147,13 +147,14 @@ racer.launch.py`). Simulation settings live in
 
 ## Offline tests
 
-`python3 test/test_core.py` (numpy + unittest only; 23 tests) checks mount
+`python3 test/test_core.py` (numpy + unittest only; 24 tests) checks mount
 rotation, flat/sloped ground removal, obstacle detection on slopes, corridor
 centring/steering, blocked-corridor stop, curved corridor steering, command and
 outer-wheel bounds, left/right 4.5 m-radius hairpins, maize-row gap handling,
 crossing-sheep clustering/dynamic release/timeout/false-alarm rejection, sheep
 in a curve, rear-lidar reverse blocking, early-path hold shortening, and both
-in-place (3 s chord) and 2 m full-speed (6 s yaw sweep) orbit recovery.
+in-place (3 s chord) and 2 m full-speed (6 s yaw sweep) orbit recovery, plus
+the 3.0 m/s straight cap with curvature/free-sight reduction and outer-wheel bound.
 
 ## Batch evaluation
 

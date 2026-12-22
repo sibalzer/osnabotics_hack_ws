@@ -35,7 +35,7 @@ class SwarmRacer(Node):
             yaw=float(self.declare_parameter("lidar_yaw", 0.0).value),
         )
         self.params = core.ControllerParams(
-            max_speed=float(self.declare_parameter("max_speed", 2.5).value),
+            max_speed=float(self.declare_parameter("max_speed", 3.0).value),
             max_turn_rate=float(self.declare_parameter("max_turn_rate", 2.5).value),
             max_range=float(self.declare_parameter("max_range", 12.0).value),
             path_half_width=float(self.declare_parameter("path_half_width", 0.32).value),

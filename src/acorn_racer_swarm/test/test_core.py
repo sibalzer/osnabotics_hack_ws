@@ -481,5 +481,50 @@ class ControllerCoreTests(unittest.TestCase):
         self.assertTrue(rel_triggered)
 
 
+    def test_three_m_per_s_straight_reduced_in_curves_and_free_sight(self):
+        p = core.ControllerParams(max_speed=3.0, max_turn_rate=2.5)
+        pts = np.vstack((
+            [[x, 1.5, 1.0] for x in np.arange(1.0, 8.0, 0.5)],
+            [[x, -1.5, 1.0] for x in np.arange(1.0, 8.0, 0.5)],
+            make_ground_cloud(np.arange(0.5, 8.1, 0.5),
+                              np.arange(-2.0, 2.1, 0.5)),
+        ))
+        ctrl = core.ControllerCore(self.mount, p)
+        v, w = ctrl.process(inverse_mount_points(pts, self.mount), 1.0)
+        self.assertGreater(v, 2.9)
+        self.assertLessEqual(v + p.k_outer_wheel * abs(w), 3.0 + 1e-6)
+        # Tight left curve R=4.5 m: curvature reduces speed below 3.0 m/s.
+        walls = []
+        phi = np.arange(0.02, 2.41, 0.12)
+        for rad in (4.0, 5.0):
+            x = rad * np.sin(phi)
+            y = 4.5 - rad * np.cos(phi)
+            walls.append(np.column_stack([x, y, np.full_like(x, 1.0)]))
+        ground = make_ground_cloud(np.arange(0.5, 8.1, 0.5),
+                                   np.arange(-6.0, 6.1, 0.5))
+        curve_cloud = np.vstack((np.vstack(walls), ground))
+        ctrl_c = core.ControllerCore(self.mount, p)
+        vc, wc = ctrl_c.process(
+            inverse_mount_points(curve_cloud, self.mount), 1.0)
+        self.assertGreater(vc, 2.6)
+        self.assertLess(vc, 2.97)
+        self.assertGreater(wc, 0.0)
+        self.assertLessEqual(vc + p.k_outer_wheel * abs(wc), 3.0 + 1e-6)
+        # Free sight window (obstacle ~1.5 m ahead) reduces speed further.
+        block = [[1.5, yy, 0.8] for yy in np.arange(-0.55, 0.56, 0.1)]
+        pts_b = np.vstack((
+            np.array(block),
+            [[x, 1.5, 1.0] for x in np.arange(2.0, 8.0, 0.5)],
+            [[x, -1.5, 1.0] for x in np.arange(2.0, 8.0, 0.5)],
+            make_ground_cloud(np.arange(0.5, 8.1, 0.5),
+                              np.arange(-2.0, 2.1, 0.5)),
+        ))
+        ctrl_b = core.ControllerCore(self.mount, p)
+        vb, wb = ctrl_b.process(inverse_mount_points(pts_b, self.mount), 1.0)
+        self.assertGreater(vb, 0.1)
+        self.assertLess(vb, 1.3)
+        self.assertLessEqual(vb + p.k_outer_wheel * abs(wb), 3.0 + 1e-6)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -33,41 +33,56 @@ Per lidar frame (`ControllerCore.process`):
    the last good plane is retained briefly through occlusions.
 3. **Obstacles** - returns 0.30-3.0 m above local ground within 0.25-12 m are
    treated as obstacle points.
-4. **Heading scoring** - candidate headings from -90 deg to +90 deg in 2.5 deg
-   steps are scored by the nearest corridor-blocking distance along each ray
-   (robot corridor half-width 0.32 m), with penalties for side imbalance and
-   deviation from the previous heading. Side bias steers toward the more open
-   side and continuity damping suppresses oscillation. This tracks straights,
-   curves and hairpins while staying centred in the drivable gap.
+4. **Curvature corridor planner** - obstacle returns are rasterised on a
+   0.10 m grid and inflated by `path_half_width + plan_margin_m` (0.32 + 0.02
+   m). Constant-curvature arcs from k=-0.35..+0.35 rad/m are followed from 0.5
+   to 10.0 m (0.25 m steps); each arc is scored by collision-free travel minus
+   a small curvature penalty plus lateral-centring reward when both side probes
+   hit walls. A missing row gap leaves that centring term neutral so the robot
+   does not swerve through breaks in a maize row.
 5. **Speed & steering** - speed is linearly reduced from `max_speed` when the
-   chosen corridor clear distance falls below 3.5 m and is zero at 0.9 m.
-   Steering is proportional to the chosen heading, low-pass filtered (alpha
-   0.55), and obeys the skid-steer outer-wheel clamp.
+   chosen corridor free length falls below 3.5 m and is zero at 0.9 m. Steering
+   is curvature-matched (omega = kappa * v) with alpha=0.55 blending between
+   frames and obeys the skid-steer outer-wheel clamp
+   `v + k_outer_wheel*|omega| <= max_speed`.
 6. **Crossing-sheep hold** - lidar-only clustering of low, dense, side-on
-   objects confirms a crossing sheep; the robot stops for a latched minimum
-   hold (9.5 s) so the body can finish walking through the lane, then resumes
-   once the lane has stayed clear for 0.6 s. Candidate width is bounded above
-   (1.35 m) to reject wall/foliage strips; a 15 s timeout with cooldown handles
-   static look-alikes (hay/foliage) without permanent stalls.
-7. **Blocked hold & reverse recovery** - if zero speed persists for 1.2 s in a
-   blocked corridor, the robot first holds still for up to 9 s; a crossing
-   sheep or moving obstacle clears and the hold cancels as soon as a forward
-   gap opens. If still blocked, or if odometry shows the robot circling in
-   place for 3.0 s while commanding motion, it backs straight for 1.4 s,
-   resets heading memory and repeats reverse cycles promptly (0.5 s cooldown)
-   until a gap opens in dead-end pockets and sharp apexes.
+   objects confirms a crossing sheep; the robot stops while a blocking body is
+   in the lane and resumes as soon as the lane is clear for 0.6 s (no fixed
+   minimum hold: `sheep_min_hold=0.0`). Only clusters near the lane centre
+   (|cy| <= sheep_trigger_y=0.65 m) trigger, rejecting the y=1.31-1.34 m side
+   wall/hay clusters logged as false alarms; candidate width is bounded above
+   (1.35 m) to reject wall/foliage strips. A 15 s timeout with 8 s cooldown
+   handles static look-alikes without permanent stalls.
+7. **Blocked hold & reverse recovery** - if zero speed persists for 1.0-1.2 s
+   in a blocked corridor, the robot first holds still; the hold is shorter on
+   the first 100 m (`recovery_hold_time_early=1.5 s`, where no sheep spawn)
+   and up to 9.0 s afterwards, and cancels as soon as a forward gap opens.
+   Before starting or continuing a reverse it checks lidar returns in the rear
+   corridor band and aborts if an obstacle lies within the reverse distance.
+   Odometry orbit detection combines the 3 s chord test (radius 1.3 m) with a
+   6 s yaw-sweep detector for full-speed orbits of 1.2-4.0 m radius; reversing
+   goes straight for 1.4 s, resets heading memory and repeats reverse cycles
+   promptly (0.5 s cooldown).
 8. **Fallbacks** - empty/stale input stops the robot; the node withholds
    `/cmd_vel` until the first lidar clouds arrive and stops publishing motion
    if the lidar stream stalls for over ~0.8 s.
 
-Production racer parameters (via `declare_parameter` defaults; all can be
-overridden with `--ros-args -p name:=value`):
+Production racer parameters (`declare_parameter` defaults; run-time
+overrides via `--ros-args -p name:=value`):
 
-`max_speed=2.5`, `max_turn_rate=2.5`, `steering_gain=1.6`,
-`steering_filter=0.55`, `side_weight=0.80`, `continuity_weight=0.50`,
-`side_bias_deg=30.0`, `path_half_width=0.32`, `max_range=12.0`,
-`max_heading_deg=90.0`, `heading_step_deg=2.5`, `stop_distance=0.90`,
-`slow_distance=3.5`.
+`max_speed=2.5`, `max_turn_rate=2.5`, `steering_filter=0.55`,
+`path_half_width=0.32`, `max_range=12.0`, `stop_distance=0.90`,
+`slow_distance=3.5`. Curvature-planner constants use `ControllerParams`
+defaults: `plan_k_max=0.35`, `plan_k_step=0.025`, `plan_range_m=10.0`,
+`plan_step_m=0.25`, `plan_first_m=0.5`, `plan_cell_m=0.10`,
+`plan_margin_m=0.02`, `plan_curvature_penalty=0.15`, `plan_balance_weight=0.5`.
+Recovery uses `recovery_hold_time=9.0`, `recovery_hold_time_early=1.5`,
+`recovery_early_path=100.0`, `recovery_reverse_speed=1.2`,
+`recovery_reverse_time=1.4`, `recovery_rear_check=True`, and the yaw orbit
+band 1.2-4.0 m over 6 s. Legacy heading-grid parameters (`side_weight`,
+`continuity_weight`, `side_bias_deg`, `heading_step_deg`, `max_heading_deg`,
+`steering_gain`) remain declared for compatibility and offline helpers; the
+active curvature planner does not use them.
 
 The node tracks planar odometry in `pose` and accumulated odometry path
 distance for the crossing hold and recovery; it subscribes to `/imu/data` as a
@@ -128,11 +143,13 @@ racer.launch.py`). Simulation settings live in
 
 ## Offline tests
 
-`python3 test/test_core.py` (numpy + unittest only; 15 tests) checks mount
+`python3 test/test_core.py` (numpy + unittest only; 22 tests) checks mount
 rotation, flat/sloped ground removal, obstacle detection on slopes, corridor
 centring/steering, blocked-corridor stop, curved corridor steering, command and
-outer-wheel bounds, crossing-sheep clustering/latch/timeout, and in-place
-orbit recovery.
+outer-wheel bounds, left/right 4.5 m-radius hairpins, maize-row gap handling,
+crossing-sheep clustering/dynamic release/timeout/false-alarm rejection, sheep
+in a curve, rear-lidar reverse blocking, early-path hold shortening, and both
+in-place (3 s chord) and 2 m full-speed (6 s yaw sweep) orbit recovery.
 
 ## Batch evaluation
 

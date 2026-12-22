@@ -52,7 +52,7 @@ class SwarmRacer(Node):
             sheep_min_path=float(self.declare_parameter("sheep_min_path", 85.0).value),
             sheep_confirm_frames=int(self.declare_parameter("sheep_confirm_frames", 2).value),
             sheep_clear_time=float(self.declare_parameter("sheep_clear_time", 0.6).value),
-            sheep_min_hold=float(self.declare_parameter("sheep_min_hold", 9.5).value),
+            sheep_min_hold=float(self.declare_parameter("sheep_min_hold", 0.0).value),
             sheep_min_x=float(self.declare_parameter("sheep_min_x", 1.2).value),
             sheep_min_height=float(self.declare_parameter("sheep_min_height", 0.55).value),
             sheep_trigger_cooldown=float(self.declare_parameter("sheep_trigger_cooldown", 8.0).value),
@@ -165,15 +165,15 @@ class SwarmRacer(Node):
         v, w = self.controller.last_command
         d = self.controller.last_debug
         self.get_logger().info(
-            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg n=%s L=%s R=%s k=%s kc=%s free=%s v=%s w=%s gs=%s shw=%s shsw=%s shc=%s shb=%s rec=%s rn=%s rhold=%s shd=%s dist=%.1f"
+            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg n=%s L=%s R=%s k=%s kc=%s free=%s v=%s w=%s gs=%s shw=%s shsw=%s shc=%s shb=%s rec=%s rn=%s rhold=%s rb=%s roy=%s shd=%s dist=%.1f"
             % (v, w, self.pose[0], self.pose[1], self.pose[2],
                d.get("n", "-"), d.get("L", "-"), d.get("R", "-"),
                d.get("k", "-"), d.get("kc", "-"), d.get("free", "-"),
                d.get("v", "-"), d.get("w", "-"),
                d.get("gs", "-"), d.get("shw", "-"), d.get("shsw", "-"),
                d.get("shc", "-"), d.get("shb", "-"), d.get("rec", "-"),
-               d.get("rn", "-"), d.get("rhold", "-"), d.get("shd", "-"),
-               self.path_distance)
+               d.get("rn", "-"), d.get("rhold", "-"), d.get("rb", "-"),
+               d.get("roy", "-"), d.get("shd", "-"), self.path_distance)
         )
 
     def stop(self) -> None:

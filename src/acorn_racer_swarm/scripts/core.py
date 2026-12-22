@@ -54,8 +54,8 @@ class ControllerParams:
     plan_range_m: float = 10.0
     plan_step_m: float = 0.25
     plan_first_m: float = 0.5
-    plan_cell_m: float = 0.15
-    plan_margin_m: float = 0.12
+    plan_cell_m: float = 0.10
+    plan_margin_m: float = 0.02
     plan_curvature_penalty: float = 0.15
     plan_balance_weight: float = 0.5
     # --- lidar sheep-crossing wait (uses only robot lidar + odometry) ---
@@ -76,7 +76,7 @@ class ControllerParams:
     sheep_confirm_frames: int = 2
     sheep_min_x: float = 1.2
     sheep_clear_time: float = 0.6
-    sheep_min_hold: float = 9.5
+    sheep_min_hold: float = 0.0
     sheep_wait_timeout: float = 15.0
     sheep_trigger_cooldown: float = 8.0
     # --- blocked-ahead reverse recovery (no ground truth; odom/lidar only) ---
@@ -87,8 +87,22 @@ class ControllerParams:
     recovery_reverse_time: float = 1.4
     recovery_cooldown: float = 0.5
     recovery_hold_time: float = 9.0
+    recovery_hold_time_early: float = 1.5
+    recovery_early_path: float = 100.0
     recovery_orbit_window: float = 3.0
     recovery_orbit_radius: float = 1.3
+    # Check lidar returns behind the robot before starting or continuing a reverse.
+    recovery_rear_check: bool = True
+    recovery_rear_margin_m: float = 0.15
+    recovery_rear_width_margin_m: float = 0.04
+    # Multi-scale full-speed orbit detector (odom yaw sweep over ~6 s).
+    recovery_orbit_yaw_enable: bool = True
+    recovery_orbit_yaw_window: float = 6.0
+    recovery_orbit_yaw_min: float = 2.4
+    recovery_orbit_yaw_min_radius: float = 1.2
+    recovery_orbit_yaw_max_radius: float = 4.0
+    recovery_orbit_yaw_min_speed: float = 0.5
+    recovery_orbit_yaw_chord_tol: float = 0.15
 
 
 def rotation_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
@@ -360,7 +374,13 @@ def plan_corridor_arcs(
                       dl_cells * cell)
         dr = np.where(dr_cells > search_cells, search_cells * cell,
                       dr_cells * cell)
-        balance += np.minimum(dl, dr) - 0.5 * np.abs(dl - dr)
+        # Only reward centering when BOTH side probes hit obstacles. If one
+        # side is open (e.g. a gap in the maize row), leave the balance term
+        # neutral; otherwise turning away from the single wall would lure the
+        # robot through the row gap and off the track.
+        both_bounded = (dl_cells <= search_cells) & (dr_cells <= search_cells)
+        side_term = np.minimum(dl, dr) - 0.5 * np.abs(dl - dr)
+        balance += np.where(both_bounded, side_term, 0.0)
     balance /= len(check_fracs)
 
     scores = (
@@ -403,6 +423,7 @@ class ControllerCore:
         self._recovery_cooldown_until = 0.0
         self._recovery_count = 0
         self._pos_hist: list[tuple[float, float, float]] = []
+        self._yaw_hist: list[tuple[float, float, float, float]] = []
 
     def reset(self) -> None:
         self.ground_coeff = None
@@ -427,6 +448,63 @@ class ControllerCore:
         self._recovery_cooldown_until = 0.0
         self._recovery_count = 0
         self._pos_hist = []
+        self._yaw_hist = []
+
+    def _rear_blocked(self, obstacles: np.ndarray, p: ControllerParams) -> bool:
+        """True when lidar obstacle returns lie in the straight reverse band."""
+        if not p.recovery_rear_check or obstacles.size == 0:
+            return False
+        if obstacles.ndim != 2 or obstacles.shape[1] < 2:
+            return False
+        x = obstacles[:, 0]
+        y = obstacles[:, 1]
+        dist = p.recovery_reverse_speed * p.recovery_reverse_time + p.recovery_rear_margin_m
+        band = p.path_half_width + p.recovery_rear_width_margin_m
+        mask = (x >= -dist) & (x <= -0.08) & (np.abs(y) <= band)
+        return bool(np.any(mask))
+
+    def _multi_scale_orbit(self, now: float) -> bool:
+        """Full-speed orbit test on an odometry yaw window (~6 s).
+
+        Catches circles with radius ~1.2-4.0 m that the 3 s chord test misses:
+        the yaw must sweep >= ~2.4 rad without flipping direction, the implied
+        radius must lie in the band, and endpoint chord must match a circular
+        arc of the same sweep. Odom only; no ground truth is used.
+        """
+        p = self.params
+        h = self._yaw_hist
+        while h and now - h[0][0] > p.recovery_orbit_yaw_window:
+            h.pop(0)
+        if len(h) < 3:
+            return False
+        t0, _yaw0, x0, y0 = h[0]
+        span = now - t0
+        if span < p.recovery_orbit_yaw_window - 0.15:
+            return False
+        incs: list[float] = []
+        arc = 0.0
+        for i in range(1, len(h)):
+            d = h[i][1] - h[i - 1][1]
+            incs.append(d - 2.0 * math.pi * math.floor(d / (2.0 * math.pi) + 0.5))
+            arc += math.hypot(h[i][2] - h[i - 1][2], h[i][3] - h[i - 1][3])
+        dyaw = math.fsum(incs)
+        if abs(dyaw) < p.recovery_orbit_yaw_min:
+            return False
+        for d in incs:
+            if d * dyaw < -0.02:
+                return False
+        if arc < p.recovery_orbit_yaw_min_speed * span:
+            return False
+        phi = abs(dyaw) / (len(h) - 1)
+        radius = arc / abs(dyaw)
+        if phi > 1e-6:
+            radius /= 2.0 * math.sin(phi / 2.0) / phi
+        if not (p.recovery_orbit_yaw_min_radius - 1e-9
+                <= radius <= p.recovery_orbit_yaw_max_radius + 1e-9):
+            return False
+        expected_chord = arc * 2.0 * abs(math.sin(dyaw / 2.0)) / abs(dyaw)
+        chord = math.hypot(h[-1][2] - x0, h[-1][3] - y0)
+        return abs(chord - expected_chord) <= p.recovery_orbit_yaw_chord_tol * arc
 
     def process(
         self,
@@ -444,8 +522,11 @@ class ControllerCore:
         p = self.params
         self.last_update_time = now
         pose_xy: tuple[float, float] | None = None
+        pose_yaw: float | None = None
         if pose is not None and len(pose) >= 2:
             pose_xy = (float(pose[0]), float(pose[1]))
+            if len(pose) >= 3:
+                pose_yaw = float(pose[2])
         if sensor_points is None or sensor_points.size == 0:
             return self._fallback(now)
 
@@ -489,6 +570,17 @@ class ControllerCore:
         if p.recovery_enable:
             if self._recovery_until is not None:
                 if now < self._recovery_until:
+                    if self._rear_blocked(obstacles, p):
+                        # Rear lidar sees an obstacle in the reverse band: abort.
+                        self._recovery_until = None
+                        self._recovery_cooldown_until = now + p.recovery_cooldown
+                        self._zero_since = None
+                        self._pos_hist.clear()
+                        self._yaw_hist.clear()
+                        self.last_command = (0.0, 0.0)
+                        self.last_debug["rec"] = 0
+                        self.last_debug["rb"] = 1
+                        return self.last_command
                     self.last_command = (-p.recovery_reverse_speed, 0.0)
                     self.last_debug["rec"] = 1
                     self.last_debug["rn"] = self._recovery_count
@@ -497,6 +589,7 @@ class ControllerCore:
                 self._recovery_cooldown_until = now + p.recovery_cooldown
                 self._zero_since = None
                 self._pos_hist.clear()
+                self._yaw_hist.clear()
                 self.prev_heading = 0.0
                 self.prev_kappa = 0.0
                 self.filtered_omega = 0.0
@@ -516,11 +609,21 @@ class ControllerCore:
                 else:
                     self._recovery_hold_until = None
                     self._recovery_hold_done = True
+                    if self._rear_blocked(obstacles, p):
+                        self._recovery_hold_done = False
+                        self._recovery_cooldown_until = now + p.recovery_cooldown
+                        self._zero_since = None
+                        self.last_command = (0.0, 0.0)
+                        self.last_debug["rec"] = 0
+                        self.last_debug["rhold"] = 0
+                        self.last_debug["rb"] = 1
+                        return self.last_command
                     self._recovery_until = now + p.recovery_reverse_time
                     self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
                     self._recovery_count += 1
                     self._zero_since = None
                     self._pos_hist.clear()
+                    self._yaw_hist.clear()
                     self.last_command = (-p.recovery_reverse_speed, 0.0)
                     self.last_debug["rec"] = 1
                     self.last_debug["rn"] = self._recovery_count
@@ -531,6 +634,9 @@ class ControllerCore:
             orbit_stuck = False
             if pose_xy is not None:
                 self._pos_hist.append((now, pose_xy[0], pose_xy[1]))
+                if pose_yaw is not None:
+                    self._yaw_hist.append(
+                        (now, pose_yaw, pose_xy[0], pose_xy[1]))
                 while (self._pos_hist
                        and now - self._pos_hist[0][0] > p.recovery_orbit_window):
                     self._pos_hist.pop(0)
@@ -541,6 +647,13 @@ class ControllerCore:
                             <= p.recovery_orbit_radius
                             and command[0] > 0.3):
                         orbit_stuck = True
+            if (p.recovery_orbit_yaw_enable
+                    and pose_xy is not None
+                    and command[0] > 0.3
+                    and not orbit_stuck
+                    and self._multi_scale_orbit(now)):
+                orbit_stuck = True
+                self.last_debug["roy"] = 1
             stuck = False
             if command[0] <= p.recovery_zero_speed:
                 if self._zero_since is None:
@@ -555,27 +668,45 @@ class ControllerCore:
                 self._zero_since = None
                 self._recovery_hold_done = False
             if orbit_stuck and now >= self._recovery_cooldown_until:
+                if self._rear_blocked(obstacles, p):
+                    self._recovery_cooldown_until = now + p.recovery_cooldown
+                    self.last_command = (0.0, 0.0)
+                    self.last_debug["rec"] = 0
+                    self.last_debug["rb"] = 1
+                    return self.last_command
                 self._recovery_until = now + p.recovery_reverse_time
                 self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
                 self._recovery_count += 1
                 self._zero_since = None
                 self._pos_hist.clear()
+                self._yaw_hist.clear()
                 self.last_command = (-p.recovery_reverse_speed, 0.0)
                 self.last_debug["rec"] = 1
                 self.last_debug["rn"] = self._recovery_count
                 return self.last_command
             if stuck and now >= self._recovery_cooldown_until and not self._recovery_hold_done:
-                self._recovery_hold_until = now + p.recovery_hold_time
+                hold_s = (p.recovery_hold_time_early
+                          if path_distance < p.recovery_early_path
+                          else p.recovery_hold_time)
+                self._recovery_hold_until = now + hold_s
                 self.last_command = (0.0, 0.0)
                 self.last_debug["rec"] = 0
                 self.last_debug["rhold"] = 1
                 return self.last_command
             if stuck and now >= self._recovery_cooldown_until and self._recovery_hold_done:
+                if self._rear_blocked(obstacles, p):
+                    self._recovery_cooldown_until = now + p.recovery_cooldown
+                    self._recovery_hold_done = False
+                    self.last_command = (0.0, 0.0)
+                    self.last_debug["rec"] = 0
+                    self.last_debug["rb"] = 1
+                    return self.last_command
                 self._recovery_until = now + p.recovery_reverse_time
                 self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
                 self._recovery_count += 1
                 self._zero_since = None
                 self._pos_hist.clear()
+                self._yaw_hist.clear()
                 self.last_command = (-p.recovery_reverse_speed, 0.0)
                 self.last_debug["rec"] = 1
                 self.last_debug["rn"] = self._recovery_count
@@ -679,7 +810,7 @@ class ControllerCore:
         # very close range are static obstacles, not crossing sheep).
         trigger = [
             c for c in clusters
-            if abs(c["cy"]) <= p.sheep_close_y and c["cx"] >= p.sheep_min_x
+            if abs(c["cy"]) <= p.sheep_trigger_y and c["cx"] >= p.sheep_min_x
         ]
         # While already waiting, stay stopped until the body has moved well
         # beyond the corridor edge (not merely out of the centre band).

@@ -128,7 +128,7 @@ racer.launch.py`). Simulation settings live in
 
 ## Offline tests
 
-`python3 test/test_core.py` (numpy + unittest only; 14 tests) checks mount
+`python3 test/test_core.py` (numpy + unittest only; 15 tests) checks mount
 rotation, flat/sloped ground removal, obstacle detection on slopes, corridor
 centring/steering, blocked-corridor stop, curved corridor steering, command and
 outer-wheel bounds, crossing-sheep clustering/latch/timeout, and in-place

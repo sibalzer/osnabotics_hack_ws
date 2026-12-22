@@ -57,7 +57,7 @@ class ControllerParams:
     plan_cell_m: float = 0.15
     plan_margin_m: float = 0.12
     plan_curvature_penalty: float = 0.15
-    plan_center_weight: float = 0.5
+    plan_balance_weight: float = 0.5
     # --- lidar sheep-crossing wait (uses only robot lidar + odometry) ---
     sheep_wait_enable: bool = True
     sheep_min_path: float = 85.0
@@ -320,13 +320,53 @@ def plan_corridor_arcs(
     hit = inflated[gx, gy] & inside
     free = np.where(
         hit.any(axis=1), steps[np.argmax(hit, axis=1)], steps[-1])
-    left, right = side_distances(obstacles, p)
-    side_error = float(np.clip(
-        (left - right) / max(left, right, 1e-6), -1.0, 1.0))
+
+    # Lateral centering reward at lookahead checkpoints: an arc that follows
+    # the corridor centre keeps similar clearance to left and right obstacles,
+    # while a drifting arc approaches one side and loses its weaker margin.
+    balance = np.zeros(curvatures.shape, dtype=np.float64)
+    check_fracs = (0.3, 0.5, 0.7)
+    search_cells = int(round(3.5 / cell))
+    for frac in check_fracs:
+        j = int(round(
+            (frac * p.plan_range_m - p.plan_first_m) / p.plan_step_m))
+        j = min(max(j, 0), len(steps) - 1)
+        cx = xs[:, j]
+        cy = ys[:, j]
+        theta = kk[:, 0] * steps[j]
+        sin_t = np.sin(theta)
+        cos_t = np.cos(theta)
+        dl_cells = np.full(curvatures.shape, search_cells + 1, dtype=np.int64)
+        dr_cells = np.full(curvatures.shape, search_cells + 1, dtype=np.int64)
+        for t in range(1, search_cells + 1):
+            off = t * cell
+            lx = cx - off * sin_t
+            ly = cy + off * cos_t
+            gx_l = np.floor((lx - x_min) / cell).astype(np.int64)
+            gy_l = np.floor((ly + y_lim) / cell).astype(np.int64)
+            in_l = (gx_l >= 0) & (gx_l < nx) & (gy_l >= 0) & (gy_l < ny)
+            hl = inflated[np.clip(gx_l, 0, nx - 1), np.clip(gy_l, 0, ny - 1)] \
+                & in_l
+            dl_cells = np.where(hl & (dl_cells > search_cells), t, dl_cells)
+            rx = cx + off * sin_t
+            ry = cy - off * cos_t
+            gx_r = np.floor((rx - x_min) / cell).astype(np.int64)
+            gy_r = np.floor((ry + y_lim) / cell).astype(np.int64)
+            in_r = (gx_r >= 0) & (gx_r < nx) & (gy_r >= 0) & (gy_r < ny)
+            hr = inflated[np.clip(gx_r, 0, nx - 1), np.clip(gy_r, 0, ny - 1)] \
+                & in_r
+            dr_cells = np.where(hr & (dr_cells > search_cells), t, dr_cells)
+        dl = np.where(dl_cells > search_cells, search_cells * cell,
+                      dl_cells * cell)
+        dr = np.where(dr_cells > search_cells, search_cells * cell,
+                      dr_cells * cell)
+        balance += np.minimum(dl, dr) - 0.5 * np.abs(dl - dr)
+    balance /= len(check_fracs)
+
     scores = (
         free
         - p.plan_curvature_penalty * np.abs(curvatures)
-        + p.plan_center_weight * side_error * curvatures
+        + p.plan_balance_weight * balance
     )
     return curvatures, free, scores
 

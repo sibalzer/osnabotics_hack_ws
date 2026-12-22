@@ -265,6 +265,37 @@ def parse_log(path: Path) -> LogInfo | None:
     return info
 
 
+def sync_log_archive() -> None:
+    """Preserve full evaluation logs before the shell log directory prunes them."""
+    archive_dir = RESULTS / "logs" / "auto"
+    try:
+        archive_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
+    for d in SHELL_LOG_DIRS:
+        if not d.exists():
+            continue
+        for p in d.glob("*.out"):
+            try:
+                st = p.stat()
+                if st.st_size < 800:
+                    continue
+                txt_head = p.read_text(encoding="utf-8", errors="replace")[:50000]
+            except OSError:
+                continue
+            if "acorn_racer_swarm" not in txt_head and "RaceEvaluator" not in txt_head:
+                continue
+            dst = archive_dir / (p.stem + ".log")
+            try:
+                if not dst.exists() or st.st_size > dst.stat().st_size:
+                    # only preserve recognizable run logs
+                    info = parse_log(p)
+                    if info is not None and (info.n_cmd >= 3 or info.finished):
+                        dst.write_bytes(p.read_bytes())
+            except OSError:
+                continue
+
+
 def scan_logs(limit: int = 60) -> list[LogInfo]:
     files: list[tuple[float, Path]] = []
     seen = set()
@@ -620,6 +651,10 @@ def build() -> dict:
     _style()
     ASSETS.mkdir(parents=True, exist_ok=True)
     SCREENSHOTS.mkdir(parents=True, exist_ok=True)
+    try:
+        sync_log_archive()
+    except Exception:
+        pass
     runs = scan_runs()
     logs = scan_logs(limit=40)
     generated = time.time()

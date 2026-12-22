@@ -11,47 +11,64 @@ scoring and submission checklist.
 
 - `scripts/core.py` - pure, ROS-independent controller core (numpy only).
 - `scripts/racer.py` - thin ROS 2 node `acorn_racer_swarm` that feeds lidar
-  frames into the core and publishes the resulting Twist.
+  frames and planar odometry into the core and publishes the resulting Twist.
 - `config/sensors.yaml` - team sensor pose configuration (auto-discovered).
 - `launch/racer.launch.py` - standard entrypoint; the evaluation launch
   includes it with `racer_package:=acorn_racer_swarm`.
 - `test/test_core.py` - offline unit tests for the core.
 - `test/configs/*.json` - run configs for the batch evaluation tool.
+- `test/dashboard/` - development-only live dashboard and screenshot tooling;
+  not installed and not used during a race.
 
 ## Controller overview
 
 Per lidar frame (`ControllerCore.process`):
 
 1. **Frame transform** - sensor-frame points are rotated into the robot's
-   `base_footprint` frame using the configured lidar mount (default: 20 deg
-   downward tilt, matching `config/sensors.yaml`); non-finite points dropped.
+   `base_footprint` frame using the configured lidar mount (20 deg downward
+   tilt, matching `config/sensors.yaml`); non-finite points dropped.
 2. **Ground plane** - `z = a*x + b*y + c` is fitted to the lowest returns of
    horizontal cells within 0.35-9 m, then trimmed twice to reject high
    residuals. Sloped terrain is removed instead of becoming fake obstacles;
    the last good plane is retained briefly through occlusions.
-3. **Obstacles** - returns 0.30-3.0 m above local ground within 25 cm-12 m are
+3. **Obstacles** - returns 0.30-3.0 m above local ground within 0.25-12 m are
    treated as obstacle points.
 4. **Heading scoring** - candidate headings from -90 deg to +90 deg in 2.5 deg
    steps are scored by the nearest corridor-blocking distance along each ray
    (robot corridor half-width 0.32 m), with penalties for side imbalance and
-   deviation from the previous smoothed heading. This tracks straights,
+   deviation from the previous heading. Side bias steers toward the more open
+   side and continuity damping suppresses oscillation. This tracks straights,
    curves and hairpins while staying centred in the drivable gap.
 5. **Speed & steering** - speed is linearly reduced from `max_speed` when the
    chosen corridor clear distance falls below 3.5 m and is zero at 0.9 m.
-   Steering is proportional to the chosen heading and obeys the skid-steer
-   outer-wheel clamp `v + 0.18617*|omega| <= 3.0`.
-6. **Crossing wait** - if every candidate heading is blocked within the stop
-   distance (for example a sheep standing across the corridor), the robot
-   commands zero speed/steer and waits until the selected clearances stay open
-   for a moment. A timeout prevents a permanent stall on a static obstacle.
-7. **Fallbacks** - empty/stale input stops the robot; the node also stops
-   publishing motion if the lidar stream stalls for over ~0.8 s.
+   Steering is proportional to the chosen heading, low-pass filtered (alpha
+   0.55), and obeys the skid-steer outer-wheel clamp.
+6. **Crossing-sheep hold** - lidar-only clustering of low, dense, side-on
+   objects confirms a crossing sheep; the robot stops for a latched minimum
+   hold (8.8 s) so the body can finish walking through the lane, then resumes
+   once the lane has stayed clear for 0.6 s. A 15 s timeout with cooldown
+   handles static look-alikes (hay/foliage) without permanent stalls.
+7. **Reverse recovery** - if motion is blocked (zero speed for 1.2 s) or
+   odometry shows the robot circling in place for 3.0 s while commanding
+   motion, the robot backs straight for 1.4 s, resets heading memory and
+   retries; a 2 s cooldown prevents rapid oscillation.
+8. **Fallbacks** - empty/stale input stops the robot; the node withholds
+   `/cmd_vel` until the first lidar clouds arrive and stops publishing motion
+   if the lidar stream stalls for over ~0.8 s.
 
-The node withholds `/cmd_vel` until the first lidar cloud arrives, so the
-evaluator's 180 s clock does not start before sensor data is available. It
-tracks planar odometry in `self.pose` and subscribes to `/imu/data` for future
-tilt/staleness handling; the current perception estimates slope from the
-ground fit. It republishes the latest command at 20 Hz and stops on shutdown.
+Production racer parameters (via `declare_parameter` defaults; all can be
+overridden with `--ros-args -p name:=value`):
+
+`max_speed=2.5`, `max_turn_rate=2.5`, `steering_gain=1.6`,
+`steering_filter=0.55`, `side_weight=0.80`, `continuity_weight=0.50`,
+`side_bias_deg=30.0`, `path_half_width=0.32`, `max_range=12.0`,
+`max_heading_deg=90.0`, `heading_step_deg=2.5`, `stop_distance=0.90`,
+`slow_distance=3.5`.
+
+The node tracks planar odometry in `pose` and accumulated odometry path
+distance for the crossing hold and recovery; it subscribes to `/imu/data` as a
+reserved safety input. It republishes the latest command at 20 Hz and stops on
+shutdown.
 
 ## Topics
 
@@ -65,28 +82,6 @@ ground fit. It republishes the latest command at 20 Hz and stops on shutdown.
 No Gazebo pose/state topics, Gazebo Transport, generated track files,
 evaluator reports, `/ouster/scan`, `/ouster/imu` or camera topics are used.
 Cameras remain disabled in `config/sensors.yaml`.
-
-## ROS parameters
-
-Defaults match `config/sensors.yaml` and `core.ControllerParams`; override via
-`--ros-args -p name:=value` or the launch file.
-
-| Parameter | Default | Meaning |
-|---|---|---|
-| `lidar_x`, `lidar_y`, `lidar_z` | 0.03839, 0.0, 0.49122 | lidar mount offset (m) relative to `base_footprint` |
-| `lidar_roll`, `lidar_pitch`, `lidar_yaw` | 0.0, 0.3490658504, 0.0 | lidar mount rpy (rad) |
-| `max_speed` | 3.0 | speed limit (m/s) |
-| `max_turn_rate` | 3.5 | turn-rate limit (rad/s) |
-| `max_range` | 12.0 | obstacle perception range (m) |
-| `path_half_width` | 0.32 | corridor half-width used for scoring (m) |
-| `max_heading_deg` | 90.0 | candidate heading half-range (deg) |
-| `steering_gain` | 2.2 | rad/s commanded per rad of heading error |
-| `stop_distance`, `slow_distance` | 0.90, 3.5 | clearance thresholds (m) |
-
-Additional knobs in `core.ControllerParams`: `k_outer_wheel`, `ground_range`,
-`ground_cell_size`, `min_height`, `max_height`, `heading_step_deg`,
-`side_weight`, `continuity_weight`, `side_angle_deg`, `side_fov_deg`,
-`side_bias_deg`, `wait_resume_distance`, `wait_clear_time`, `wait_timeout`.
 
 ## Sensor configuration
 
@@ -122,16 +117,18 @@ ros2 launch acorn_maize_racer_gazebo acorn_race_eval.launch.py \
 ```
 
 Iterate without restarting Gazebo by running the track and controller in two
-terminals (`acorn_race_track.launch.py` and `acorn_racer_swarm racer.launch.py`).
-Simulation settings live in `src/acorn_maize_racer_gazebo/config/sim.yaml`; copy
-it and pass `sim_config:=...` rather than editing it.
+terminals (`acorn_race_track.launch.py` and `ros2 launch acorn_racer_swarm
+racer.launch.py`). Simulation settings live in
+`src/acorn_maize_racer_gazebo/config/sim.yaml`; copy it and pass
+`sim_config:=...` rather than editing it.
 
 ## Offline tests
 
-`python3 test/test_core.py` (numpy + unittest only) checks mount rotation,
-flat/sloped ground removal, obstacle detection on slopes, open-space driving,
-corridor centring/steering, blocked-corridor stop, curved corridor steering and
-command/outer-wheel bounds.
+`python3 test/test_core.py` (numpy + unittest only; 14 tests) checks mount
+rotation, flat/sloped ground removal, obstacle detection on slopes, corridor
+centring/steering, blocked-corridor stop, curved corridor steering, command and
+outer-wheel bounds, crossing-sheep clustering/latch/timeout, and in-place
+orbit recovery.
 
 ## Batch evaluation
 
@@ -147,6 +144,13 @@ python3 tools/evaluate_submission.py --package acorn_racer_swarm \
 `time_limit`; `hidden_matrix.json` covers hidden-range stress cases (lengths
 600-1000 m, widths 0.8-1.8 m, curve densities 0.5-8, up to 180 deg hairpins,
 terrain 0-5 m, 1-2 border rows, 1-3 sheep, 1-3 moving spectators).
+
+## Development dashboard
+
+`test/dashboard/live_server.py` serves a self-refreshing local dashboard
+(`http://127.0.0.1:8777/`) assembled from saved test reports, Racer logs, raw
+lidar captures and headless Edge screenshots. It is a host-side development
+tool only and is never launched by the controller. See `test/dashboard/`.
 
 ## Rules compliance
 

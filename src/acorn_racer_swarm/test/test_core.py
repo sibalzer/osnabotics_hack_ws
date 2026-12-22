@@ -138,6 +138,76 @@ class ControllerCoreTests(unittest.TestCase):
         self.assertGreater(v, 0.0)
         self.assertGreater(w, 0.0)
 
+    def test_sheep_cluster_latch_hold_and_clear(self):
+        # A crossing sheep proxy seen side-on in robot frame: ~0.52 m thick
+        # along x, ~1.0 m across y, dense beyond 0.30-0.90 m.
+        xs = np.arange(-0.25, 0.26, 0.1)
+        ys = np.arange(-0.5, 0.51, 0.1)
+        grid = np.array([[x + 5.5, y, 0.45] for x in xs for y in ys])
+        params = core.ControllerParams(sheep_min_path=0.0)
+        ctrl = core.ControllerCore(self.mount, params)
+        plane = np.array([0.0, 0.0, 0.0])
+        clusters = ctrl._find_sheep_clusters(grid, plane)
+        self.assertTrue(clusters)
+        best = max(clusters, key=lambda c: c["n"])
+        self.assertLess(best["xspan"], 0.72)
+        self.assertGreater(best["yspan"], 0.55)
+        self.assertAlmostEqual(best["cy"], 0.0, delta=0.12)
+
+        # Two confirm frames latch the hold.
+        self.assertFalse(ctrl._update_sheep_wait(grid, plane, 0.0, 100.0))
+        self.assertTrue(ctrl._update_sheep_wait(grid, plane, 0.1, 100.0))
+        # Detection drops, but the latched hold must persist through the
+        # minimum hold window.
+        self.assertTrue(ctrl._update_sheep_wait(np.empty((0, 3)), plane, 3.0, 100.0))
+        self.assertTrue(ctrl._update_sheep_wait(np.empty((0, 3)), plane, 8.0, 100.0))
+        # After the hold, a clear-lane confirmation releases the wait.
+        self.assertTrue(ctrl._update_sheep_wait(np.empty((0, 3)), plane, 9.0, 100.0))
+        self.assertFalse(ctrl._update_sheep_wait(np.empty((0, 3)), plane, 9.7, 100.0))
+
+    def test_sheep_wait_times_out_and_does_not_relatch_static_lookalike(self):
+        xs = np.arange(-0.25, 0.26, 0.1)
+        ys = np.arange(-0.5, 0.51, 0.1)
+        grid = np.array([[x + 5.5, y, 0.45] for x in xs for y in ys])
+        params = core.ControllerParams(
+            sheep_min_path=0.0, sheep_min_hold=8.8, sheep_wait_timeout=15.0,
+            sheep_trigger_cooldown=8.0,
+        )
+        ctrl = core.ControllerCore(self.mount, params)
+        plane = np.array([0.0, 0.0, 0.0])
+        ctrl._update_sheep_wait(grid, plane, 0.0, 100.0)
+        self.assertTrue(ctrl._update_sheep_wait(grid, plane, 0.1, 100.0))
+        # Persistently blocking static candidate eventually times out...
+        self.assertTrue(ctrl._update_sheep_wait(grid, plane, 6.0, 100.0))
+        self.assertFalse(ctrl._update_sheep_wait(grid, plane, 16.0, 100.0))
+        # ...and cannot immediately re-latch during the cooldown.
+        self.assertFalse(ctrl._update_sheep_wait(grid, plane, 16.2, 100.0))
+        self.assertFalse(ctrl._update_sheep_wait(grid, plane, 17.0, 100.0))
+
+    def test_orbit_stuck_triggers_reverse_recovery(self):
+        # Symmetric corridor keeps commanding forward speed while odometry
+        # stays inside a tiny circle: after ~3.5 s recovery must reverse.
+        pts = np.vstack((
+            [[x, 1.5, 1.0] for x in np.arange(1.0, 8.0, 0.5)],
+            [[x, -1.5, 1.0] for x in np.arange(1.0, 8.0, 0.5)],
+            make_ground_cloud(np.arange(0.5, 8.1, 0.5), np.arange(-2.0, 2.1, 0.5)),
+        ))
+        cloud = inverse_mount_points(pts, self.mount)
+        params = core.ControllerParams(
+            recovery_enable=True, sheep_wait_enable=False,
+            recovery_orbit_window=3.5, recovery_orbit_radius=0.8,
+        )
+        ctrl = core.ControllerCore(self.mount, params)
+        triggered = False
+        for i in range(12):
+            t = 0.5 * i
+            v, w = ctrl.process(cloud, t, pose=np.array([0.0, 0.0, 0.0]), path_distance=0.0)
+            if ctrl.last_debug.get("rec") == 1 and v < 0.0:
+                triggered = True
+                self.assertAlmostEqual(v, -params.recovery_reverse_speed, delta=1e-6)
+                break
+        self.assertTrue(triggered)
+
     def test_commands_bounded_for_extreme_heading(self):
         pts = np.vstack((
             [[x, 1.0, 1.0] for x in np.arange(1.0, 8.0, 0.5)],

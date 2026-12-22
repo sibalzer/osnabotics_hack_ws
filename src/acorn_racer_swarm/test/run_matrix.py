@@ -196,8 +196,9 @@ def run_single(index: int, sim_yaml: Path, report_file: Path,
     error = None
     returncode = 0
     try:
-        proc = subprocess.Popen(bash_login(distro, inner), cwd=ws,
-                                start_new_session=True)
+        proc = subprocess.Popen(
+            bash_login(distro, inner), cwd=ws,
+            start_new_session=(os.name == "posix"))
         last_beat = 0.0
         while proc.poll() is None:
             elapsed = time.monotonic() - started
@@ -523,6 +524,10 @@ def main() -> int:
                 "docker mode needs --results-dir inside the workspace "
                 f"(got {results_dir}); the containers see the mounted "
                 "workspace at " + WS_IN_CONTAINER)
+        if REPO_ROOT not in config_path.parents:
+            raise ValueError(
+                f"docker mode needs --config inside the workspace "
+                f"(got {config_path})")
 
         def worker(index: int) -> dict:
             run = runs[index - 1]

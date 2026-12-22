@@ -1,4 +1,4 @@
-﻿{
+{
   "description": "Recommended hidden-range stress matrix for acorn_racer_swarm. Ranges per workspace README 'hidden runs' table / sim.yaml comments: length 600-1000 m, width 0.8-1.8 m, curves 0.5-8 per 100 m, turn angle 10-180 deg (180 = hairpin), radius 4.5-60 m, terrain 0-5 m, maize rows 1-2, sheep 1-3, dynamic spectators 1-3. 180 s per scored run (eval_time_limit default).",
   "runs": [
     {

@@ -20,7 +20,7 @@ class LidarMount:
     y: float = 0.0
     z: float = 0.49122
     roll: float = 0.0
-    pitch: float = 0.1745329252
+    pitch: float = 0.3490658504
     yaw: float = 0.0
 
 
@@ -43,23 +43,40 @@ class ControllerParams:
     side_fov_deg: float = 100.0
     side_bias_deg: float = 40.0
     steering_gain: float = 2.2
+    steering_filter: float = 0.0
     stop_distance: float = 0.90
     slow_distance: float = 3.5
     lookahead_m: float = 6.0
     stale_timeout: float = 0.6
-    # --- wall-centreline follower ---
-    wall_min_height: float = 0.45
-    wall_max_height: float = 2.2
-    wall_x_min: float = 0.65
-    wall_x_max: float = 7.5
-    wall_slice: float = 0.30
-    wall_min_width: float = 2.65
-    wall_max_width: float = 5.30
-    wall_min_support: int = 4
-    pursuit_lookahead: float = 3.0
-    a_lat_max: float = 2.5
-    curvature_blend: float = 0.20
-    steering_filter: float = 0.65
+    # --- lidar sheep-crossing wait (uses only robot lidar + odometry) ---
+    sheep_wait_enable: bool = True
+    sheep_min_path: float = 85.0
+    sheep_min_height: float = 0.30
+    sheep_max_height: float = 0.90
+    sheep_cell: float = 0.30
+    sheep_min_cell_points: int = 3
+    sheep_min_points: int = 28
+    sheep_min_cells: int = 5
+    sheep_max_x_span: float = 0.72
+    sheep_min_y_span: float = 0.55
+    sheep_min_aspect: float = 1.55
+    sheep_trigger_y: float = 0.65
+    sheep_close_y: float = 1.35
+    sheep_confirm_frames: int = 2
+    sheep_min_x: float = 2.0
+    sheep_clear_time: float = 0.6
+    sheep_min_hold: float = 8.8
+    sheep_wait_timeout: float = 15.0
+    sheep_trigger_cooldown: float = 8.0
+    # --- blocked-ahead reverse recovery (no ground truth; odom/lidar only) ---
+    recovery_enable: bool = True
+    recovery_zero_speed: float = 0.08
+    recovery_stuck_time: float = 1.2
+    recovery_reverse_speed: float = 1.2
+    recovery_reverse_time: float = 1.4
+    recovery_cooldown: float = 2.0
+    recovery_orbit_window: float = 3.0
+    recovery_orbit_radius: float = 1.3
 
 
 def rotation_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
@@ -230,154 +247,6 @@ def side_distances(
     return left, right
 
 
-@dataclass
-class WallCenterline:
-    """Robust local corridor centreline fitted from the lidar walls."""
-
-    valid: bool = False
-    center: float = 0.0        # corridor centre lateral offset at robot x=0
-    look_y: float = 0.0        # centre lateral position at pursuit lookahead
-    heading: float = 0.0       # centreline heading at lookahead (rad)
-    curvature: float = 0.0     # curvature (+ = left bend)
-    width: float = 0.0         # median wall-to-wall separation (m)
-    support: int = 0           # slices used
-
-
-def _slice_peak(vals: np.ndarray, bin_w: float = 0.15, win_bins: int = 3,
-                min_count: int = 3) -> tuple[float, int] | None:
-    """Return (median, support) of the densest lateral cluster in a slice."""
-    if vals.size < min_count:
-        return None
-    lo = math.floor(float(vals.min()) / bin_w) * bin_w
-    hi = math.ceil(float(vals.max()) / bin_w) * bin_w + bin_w
-    nb = max(3, int(round((hi - lo) / bin_w)))
-    edges = lo + np.arange(nb + 1) * bin_w
-    hist, _ = np.histogram(vals, bins=edges)
-    smooth = np.convolve(hist.astype(float), np.ones(win_bins), mode="same")
-    best = int(np.argmax(smooth))
-    if smooth[best] < min_count:
-        return None
-    c = (edges[best] + edges[best + 1]) * 0.5
-    half = 0.5 * win_bins * bin_w
-    inside = vals[(vals >= c - half) & (vals <= c + half)]
-    if inside.size == 0:
-        return None
-    return float(np.median(inside)), int(round(smooth[best]))
-
-
-def estimate_wall_centerline(
-    robot_points: np.ndarray,
-    plane: np.ndarray | None,
-    params: ControllerParams | None = None,
-) -> WallCenterline:
-    """Fit the corridor centreline as the midpoint between both maize walls.
-
-    Only returns at lower-wall height are used (>=0.45 m), which excludes hay
-    bales (<=0.50 m high on all but their top edge and thinner), terrain
-    residual bumps and most overhanging foliage.  Each forward slice picks
-    the densest lateral cluster on either side as the wall; the pair must
-    have a plausible wall-to-wall separation, which rejects one-sided bales
-    or stray leaves.  A robust quadratic fit gives the local centreline.
-    """
-    p = params or ControllerParams()
-    out = WallCenterline()
-    if robot_points is None or robot_points.size == 0:
-        return out
-    pts = np.asarray(robot_points, dtype=np.float64)
-    x, y, z = pts[:, 0], pts[:, 1], pts[:, 2]
-    if plane is not None:
-        ground_z = plane[0] * x + plane[1] * y + plane[2]
-    else:
-        ground_z = np.zeros_like(z)
-    height = z - ground_z
-    dist = np.hypot(x, y)
-    mask = (
-        (x >= p.wall_x_min - 0.1)
-        & (x <= p.wall_x_max + 0.1)
-        & (height >= p.wall_min_height)
-        & (height <= p.wall_max_height)
-        & (dist <= 12.2)
-    )
-    if np.count_nonzero(mask) < 12:
-        return out
-    xm, ym = x[mask], y[mask]
-    centers = np.arange(p.wall_x_min, p.wall_x_max + 1e-9, p.wall_slice)
-    half = p.wall_slice * 0.5
-    xs, mids, weights, widths = [], [], [], []
-    for c in centers:
-        sel = (xm >= c - half) & (xm <= c + half)
-        if np.count_nonzero(sel) < 4:
-            continue
-        yv = ym[sel]
-        left = _slice_peak(yv[yv > 0.10], min_count=3)
-        right = _slice_peak(yv[yv < -0.10], min_count=3)
-        if left is None or right is None:
-            continue
-        yl, cl = left
-        yr, cr = right
-        width = yl - yr
-        if not (p.wall_min_width <= width <= p.wall_max_width):
-            continue
-        xs.append(float(c))
-        mids.append(0.5 * (yl + yr))
-        widths.append(width)
-        weights.append(max(1.0, min(cl, cr)) ** 0.5)
-    out.support = len(xs)
-    if len(xs) < p.wall_min_support:
-        return out
-    xa = np.asarray(xs, dtype=np.float64)
-    ma = np.asarray(mids, dtype=np.float64)
-    wa = np.asarray(weights, dtype=np.float64)
-    # Nearby slices matter more for the lateral offset; far ones stabilise
-    # curvature without letting distant foliage dominate.
-    wa = wa * np.clip(1.0 - 0.06 * xa, 0.55, 1.0)
-    deg = 2 if len(xs) >= 5 else 1
-    coeff = None
-    keep = np.ones(len(xs), dtype=bool)
-    for _ in range(2):
-        xf, yf, wf = xa[keep], ma[keep], wa[keep]
-        if xf.size <= deg:
-            break
-        if deg == 2:
-            design = np.column_stack((xf * xf, xf, np.ones_like(xf)))
-        else:
-            design = np.column_stack((xf, np.ones_like(xf)))
-        sw = np.sqrt(wf)
-        try:
-            coeff, *_ = np.linalg.lstsq(
-                design * sw[:, None], yf * sw, rcond=None
-            )
-        except np.linalg.LinAlgError:
-            coeff = None
-            break
-        pred = np.polyval(coeff, xa)
-        resid = np.abs(pred - ma)
-        keep = resid <= 0.35
-        if np.count_nonzero(keep) < max(3, deg + 1):
-            order = np.argsort(resid)
-            keep = np.zeros(len(xs), dtype=bool)
-            keep[order[:max(3, deg + 1)]] = True
-    if coeff is None or not np.isfinite(coeff).all():
-        return out
-    pred = np.polyval(coeff, xa)
-    inliers = int(np.count_nonzero(np.abs(pred - ma) <= 0.45))
-    if inliers < max(4, int(math.ceil(0.5 * len(xs)))):
-        return out
-    out.width = float(np.median(widths))
-    out.center = float(np.polyval(coeff, 0.0))
-    out.look_y = float(np.polyval(coeff, p.pursuit_lookahead))
-    if not (math.isfinite(out.center) and math.isfinite(out.look_y)):
-        return out
-    if abs(out.center) > 1.85 or abs(out.look_y) > 3.0:
-        return out
-    out.curvature = float(
-        2.0 * coeff[0] / (1.0 + coeff[1] ** 2) ** 1.5
-    )
-    out.heading = float(math.atan2(out.look_y, p.pursuit_lookahead))
-    out.valid = True
-    return out
-
-
 class ControllerCore:
     """Stateful pure controller: feed sensor snapshots, get commands."""
 
@@ -390,45 +259,63 @@ class ControllerCore:
         self.params = params or ControllerParams()
         self.ground_coeff: np.ndarray | None = None
         self.prev_heading = 0.0
-        self.prev_omega = 0.0
+        self.filtered_omega = 0.0
+        self._omega_initialized = False
         self.last_command = (0.0, 0.0)
         self.last_update_time: float | None = None
         self.good_ground_streak = 0
         self.last_debug: dict = {}
-        self._target_world: np.ndarray | None = None
-        self._last_fit_time: float | None = None
-        self._kappa_est = 0.0
-        self._y_offset_est = 0.0
+        self._sheep_streak = 0
+        self._sheep_waiting = False
+        self._sheep_wait_start: float | None = None
+        self._sheep_clear_start: float | None = None
+        self._sheep_noticed = 0
+        self._sheep_cooldown_until = 0.0
+        self._zero_since: float | None = None
+        self._recovery_until: float | None = None
+        self._recovery_cooldown_until = 0.0
+        self._recovery_count = 0
+        self._pos_hist: list[tuple[float, float, float]] = []
 
     def reset(self) -> None:
         self.ground_coeff = None
         self.prev_heading = 0.0
-        self.prev_omega = 0.0
+        self.filtered_omega = 0.0
+        self._omega_initialized = False
         self.last_command = (0.0, 0.0)
         self.last_update_time = None
         self.good_ground_streak = 0
         self.last_debug = {}
-        self._target_world = None
-        self._last_fit_time = None
-        self._kappa_est = 0.0
-        self._y_offset_est = 0.0
+        self._sheep_streak = 0
+        self._sheep_waiting = False
+        self._sheep_wait_start = None
+        self._sheep_clear_start = None
+        self._sheep_noticed = 0
+        self._sheep_cooldown_until = 0.0
+        self._zero_since = None
+        self._recovery_until = None
+        self._recovery_cooldown_until = 0.0
+        self._recovery_count = 0
+        self._pos_hist = []
 
     def process(
         self,
         sensor_points: np.ndarray,
         now: float,
         pose: np.ndarray | None = None,
+        path_distance: float = 0.0,
     ) -> tuple[float, float]:
         """Process one lidar frame and return (linear_x, angular_z).
 
-        ``pose`` is the planar odometry ``[x, y, yaw]`` in the world frame when
-        available; it is used only to hold the last local centreline target
-        through brief occlusions.  Without odometry the controller works in
-        the robot frame and may be tested as a pure function.
+        ``pose`` is planar odometry ``[x, y, yaw]`` and ``path_distance`` is
+        the accumulated odometry distance (both optional, used only for the
+        sheep hold/wait safety rule and anti-trap; no ground truth is used).
         """
         p = self.params
-        prev_time = self.last_update_time
         self.last_update_time = now
+        pose_xy: tuple[float, float] | None = None
+        if pose is not None and len(pose) >= 2:
+            pose_xy = (float(pose[0]), float(pose[1]))
         if sensor_points is None or sensor_points.size == 0:
             return self._fallback(now)
 
@@ -457,9 +344,220 @@ class ControllerCore:
             min_height=p.min_height,
             max_height=p.max_height,
         )
-        est = estimate_wall_centerline(robot_pts, self.ground_coeff, p)
-        dt = 0.1 if prev_time is None else min(max(now - prev_time, 0.02), 0.3)
-        return self._command_from_centerline(est, obstacles, now, pose, dt)
+        command = self._command_from_obstacles(obstacles, now)
+        if p.sheep_wait_enable and self._update_sheep_wait(
+            robot_pts, self.ground_coeff, now, float(path_distance)
+        ):
+            # A crossing sheep blocks the corridor: wait until the body clears
+            # the lane (or timeout); keep heading memory so we can resume.
+            self.last_command = (0.0, 0.0)
+            self.last_debug["shw"] = 1
+            self._zero_since = None
+            self.last_debug["rec"] = 0
+            return self.last_command
+        self.last_debug.setdefault("shw", 0)
+        if p.recovery_enable:
+            if self._recovery_until is not None:
+                if now < self._recovery_until:
+                    self.last_command = (-p.recovery_reverse_speed, 0.0)
+                    self.last_debug["rec"] = 1
+                    self.last_debug["rn"] = self._recovery_count
+                    return self.last_command
+                self._recovery_until = None
+                self._recovery_cooldown_until = now + p.recovery_cooldown
+                self._zero_since = None
+                self._pos_hist.clear()
+                self.prev_heading = 0.0
+                self.filtered_omega = 0.0
+                self._omega_initialized = False
+            # Orbit / trapped-in-place detection using odometry only: moving
+            # at speed but not getting anywhere for a few seconds means we
+            # are circling a hazard or stuck on a wall.
+            orbit_stuck = False
+            if pose_xy is not None:
+                self._pos_hist.append((now, pose_xy[0], pose_xy[1]))
+                while (self._pos_hist
+                       and now - self._pos_hist[0][0] > p.recovery_orbit_window):
+                    self._pos_hist.pop(0)
+                if self._pos_hist:
+                    t0, x0, y0 = self._pos_hist[0]
+                    if (now - t0 >= p.recovery_orbit_window - 0.15
+                            and math.hypot(pose_xy[0] - x0, pose_xy[1] - y0)
+                            <= p.recovery_orbit_radius
+                            and command[0] > 0.3):
+                        orbit_stuck = True
+            stuck = False
+            if command[0] <= p.recovery_zero_speed:
+                if self._zero_since is None:
+                    self._zero_since = now
+                elif now - self._zero_since >= p.recovery_stuck_time:
+                    stuck = True
+            else:
+                self._zero_since = None
+            if (stuck or orbit_stuck) and now >= self._recovery_cooldown_until:
+                self._recovery_until = now + p.recovery_reverse_time
+                self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
+                self._recovery_count += 1
+                self._zero_since = None
+                self._pos_hist.clear()
+                self.last_command = (-p.recovery_reverse_speed, 0.0)
+                self.last_debug["rec"] = 1
+                self.last_debug["rn"] = self._recovery_count
+                return self.last_command
+        self.last_debug["rec"] = 0
+        return command
+
+    def _find_sheep_clusters(
+        self, robot_pts: np.ndarray, plane: np.ndarray | None
+    ) -> list[dict]:
+        """Cluster low/dense obstacle returns shaped like a crossing sheep."""
+        p = self.params
+        if robot_pts.size == 0:
+            return []
+        x = robot_pts[:, 0]
+        y = robot_pts[:, 1]
+        z = robot_pts[:, 2]
+        if plane is not None:
+            gz = plane[0] * x + plane[1] * y + plane[2]
+        else:
+            gz = np.zeros_like(z)
+        height = z - gz
+        mask = (
+            (x >= 1.2) & (x <= 10.5) & (np.abs(y) <= 3.2)
+            & (height >= p.sheep_min_height) & (height <= p.sheep_max_height)
+        )
+        if np.count_nonzero(mask) < p.sheep_min_points:
+            return []
+        px, py = x[mask], y[mask]
+        cell = p.sheep_cell
+        ix = np.floor(px / cell).astype(np.int64)
+        iy = np.floor(py / cell).astype(np.int64)
+        keys = ix * 100000 + (iy + 50000)
+        uniq, first_idx, inv, counts = np.unique(
+            keys, return_index=True, return_inverse=True, return_counts=True
+        )
+        dense_mask = counts >= p.sheep_min_cell_points
+        dense_idx = np.flatnonzero(dense_mask)
+        if dense_idx.size == 0:
+            return []
+        cell_coords = {
+            int(uniq[i]): (int(ix[first_idx[i]]), int(iy[first_idx[i]]))
+            for i in dense_idx
+        }
+        # connected components over dense cells (8-neighbour)
+        seen: set[int] = set()
+        clusters: list[dict] = []
+        for start in cell_coords:
+            if start in seen:
+                continue
+            stack = [start]
+            seen.add(start)
+            comp = []
+            while stack:
+                key = stack.pop()
+                comp.append(key)
+                cx, cy = cell_coords[key]
+                for dx in (-1, 0, 1):
+                    for dy in (-1, 0, 1):
+                        if dx == 0 and dy == 0:
+                            continue
+                        nk = (cx + dx) * 100000 + (cy + dy + 50000)
+                        if nk in cell_coords and nk not in seen:
+                            seen.add(nk)
+                            stack.append(nk)
+            if len(comp) < p.sheep_min_cells:
+                continue
+            idxs = np.flatnonzero(np.isin(keys, comp))
+            if idxs.size < p.sheep_min_points:
+                continue
+            xs = px[idxs]
+            ys = py[idxs]
+            xspan = float(xs.max() - xs.min())
+            yspan = float(ys.max() - ys.min())
+            cx = 0.5 * float(xs.max() + xs.min())
+            cy = 0.5 * float(ys.max() + ys.min())
+            if xspan > p.sheep_max_x_span or yspan < p.sheep_min_y_span:
+                continue
+            if yspan < p.sheep_min_aspect * max(xspan, 0.12):
+                continue
+            if abs(cy) > p.sheep_close_y:
+                continue
+            clusters.append({
+                "n": int(idxs.size), "cells": len(comp),
+                "cx": cx, "cy": cy, "xspan": xspan, "yspan": yspan,
+            })
+        return clusters
+
+    def _update_sheep_wait(
+        self,
+        robot_pts: np.ndarray,
+        plane: np.ndarray | None,
+        now: float,
+        path_distance: float,
+    ) -> bool:
+        p = self.params
+        clusters = self._find_sheep_clusters(robot_pts, plane)
+        # Trigger only when the crossing body is near the lane centre and
+        # ahead but not already touching the robot (hay/wall clusters at
+        # very close range are static obstacles, not crossing sheep).
+        trigger = [
+            c for c in clusters
+            if abs(c["cy"]) <= p.sheep_trigger_y and c["cx"] >= p.sheep_min_x
+        ]
+        # While already waiting, stay stopped until the body has moved well
+        # beyond the corridor edge (not merely out of the centre band).
+        blocking = [c for c in clusters if abs(c["cy"]) <= p.sheep_close_y]
+        if path_distance >= p.sheep_min_path:
+            if trigger and now >= self._sheep_cooldown_until:
+                self._sheep_streak += 1
+            else:
+                self._sheep_streak = 0
+            if (not self._sheep_waiting
+                    and self._sheep_streak >= p.sheep_confirm_frames
+                    and now >= self._sheep_cooldown_until):
+                self._sheep_waiting = True
+                self._sheep_wait_start = now
+                self._sheep_clear_start = None
+                self._sheep_noticed += 1
+            if self._sheep_waiting:
+                waited = (now - self._sheep_wait_start
+                          if self._sheep_wait_start is not None else float("inf"))
+                timed_out = waited >= p.sheep_wait_timeout
+                hold_done = waited >= p.sheep_min_hold
+                if blocking and not timed_out:
+                    self._sheep_clear_start = None
+                elif not hold_done and not timed_out:
+                    # Latch the hold: lidar visibility of the crossing body can
+                    # drop for frames while it stands / walks out of the lane.
+                    self._sheep_clear_start = None
+                else:
+                    if self._sheep_clear_start is None:
+                        self._sheep_clear_start = now
+                    if (timed_out
+                            or now - self._sheep_clear_start >= p.sheep_clear_time):
+                        self._sheep_waiting = False
+                        self._sheep_wait_start = None
+                        self._sheep_clear_start = None
+                        self._sheep_streak = 0
+                        if timed_out:
+                            # Static look-alike (hay/foliage) kept us blocked;
+                            # do not re-latch immediately on every frame.
+                            self._sheep_cooldown_until = now + p.sheep_trigger_cooldown
+        else:
+            self._sheep_streak = 0
+        self.last_debug["shw"] = int(self._sheep_waiting)
+        self.last_debug["shsw"] = self._sheep_noticed
+        self.last_debug["shc"] = len(trigger)
+        self.last_debug["shb"] = len(blocking)
+        if clusters:
+            # Compact candidate summary for debugging false triggers.
+            self.last_debug["shd"] = " | ".join(
+                "n%d c%d(%d xy %.2f %.2f %.2f %.2f)" % (
+                    c["n"], c["cells"], c["n"],
+                    c["cx"], c["cy"], c["xspan"], c["yspan"])
+                for c in sorted(clusters, key=lambda c: c["n"], reverse=True)[:2]
+            )
+        return self._sheep_waiting
 
     def _fallback(self, now: float) -> tuple[float, float]:
         if (
@@ -471,115 +569,83 @@ class ControllerCore:
             self.last_command = (0.0, 0.0)
         return self.last_command
 
-    def _command_from_centerline(
-        self,
-        est: WallCenterline,
-        obstacles: np.ndarray,
-        now: float,
-        pose: np.ndarray | None,
-        dt: float,
+    def _command_from_obstacles(
+        self, obstacles: np.ndarray, now: float
     ) -> tuple[float, float]:
         p = self.params
-        look = p.pursuit_lookahead
-        cy = sy = 1.0
-        if pose is not None:
-            cy = math.cos(float(pose[2]))
-            sy = math.sin(float(pose[2]))
+        if obstacles.size == 0 or obstacles.shape[0] == 0:
+            # Open space (e.g. start/finish clear zone): keep heading and drive.
+            self.prev_heading *= 0.8
+            self.filtered_omega = 0.0
+            self._omega_initialized = False
+            self.last_command = (float(p.max_speed), 0.0)
+            self.last_debug = {
+                "n": 0, "g": float(self.ground_coeff[2]) if self.ground_coeff is not None else None,
+                "gs": self.good_ground_streak, "prev": round(self.prev_heading, 3),
+            }
+            return self.last_command
+        headings = corridor_headings(obstacles, p)
+        clear = heading_clearances(obstacles, headings, p)
 
-        if est.valid:
-            # Place the fitted centreline point at lookahead into the world.
-            target = np.array(
-                [
-                    float(pose[0]) + cy * look - sy * est.look_y,
-                    float(pose[1]) + sy * look + cy * est.look_y,
-                ],
-                dtype=np.float64,
-            ) if pose is not None else np.array([look, est.look_y], dtype=np.float64)
-            if (pose is not None and self._target_world is not None
-                    and self._last_fit_time is not None
-                    and 0.0 <= now - self._last_fit_time < 0.5):
-                target = 0.70 * target + 0.30 * self._target_world
-            self._target_world = target
-            self._last_fit_time = now
-            kval = float(np.clip(est.curvature, -1.2, 1.2))
-            self._kappa_est = 0.5 * self._kappa_est + 0.5 * kval
-            self._y_offset_est = float(np.clip(est.center, -1.8, 1.8))
-        else:
-            # Brief occlusion: hold the last world target; prolonged loss falls
-            # back to straight-ahead driving along the current heading.
-            stale = (self._last_fit_time is None
-                     or now - self._last_fit_time > 1.2)
-            if self._target_world is None or stale:
-                if pose is not None:
-                    self._target_world = np.array(
-                        [float(pose[0]) + cy * look, float(pose[1]) + sy * look],
-                        dtype=np.float64,
-                    )
-                else:
-                    self._target_world = np.array([look, 0.0], dtype=np.float64)
-            self._kappa_est *= 0.90
-            self._y_offset_est *= 0.90
+        left, right = side_distances(obstacles, p)
+        denom = max(left, right, 1e-6)
+        side_error = (left - right) / denom
+        side_error = float(np.clip(side_error, -1.0, 1.0))
+        desired_heading = side_error * math.radians(p.side_bias_deg)
+        continuity_heading = self.prev_heading
 
-        if pose is not None:
-            dx = float(self._target_world[0]) - float(pose[0])
-            dy = float(self._target_world[1]) - float(pose[1])
-            tx = cy * dx + sy * dy
-            ty = -sy * dx + cy * dy
-        else:
-            tx = float(self._target_world[0])
-            ty = float(self._target_world[1])
-
-        target_dist = math.hypot(tx, ty)
-        if tx < 0.25 or target_dist < 1.0:
-            # The held target is beside/behind us; re-anchor ahead.
-            if pose is not None:
-                tx = look
-                ty = 0.0
-                self._target_world = np.array(
-                    [float(pose[0]) + cy * look, float(pose[1]) + sy * look],
-                    dtype=np.float64,
-                )
-            else:
-                tx, ty = look, 0.0
-            target_dist = math.hypot(tx, ty)
-
-        # Pure-pursuit curvature toward the centreline lookahead point.
-        k_pp = 2.0 * ty / max(target_dist * target_dist, 1.0)
-        k_pp = float(np.clip(k_pp, -1.0, 1.0))
-        k_use = (1.0 - p.curvature_blend) * k_pp + p.curvature_blend * self._kappa_est
-        k_use = float(np.clip(k_use, -1.0, 1.0))
-
-        # Slow only when the bend is genuinely sharper than cruising allows;
-        # straight and normal hidden curves (radius >= ~4.5 m) stay near 3 m/s.
-        v_curve = math.sqrt(p.a_lat_max / max(abs(k_use), 0.03))
-        v_target = min(p.max_speed, v_curve)
-        w_des = float(np.clip(v_target * k_use, -p.max_turn_rate, p.max_turn_rate))
-        v_cap = p.max_speed - p.k_outer_wheel * abs(w_des)
-        v = min(v_target, max(0.0, v_cap))
-
-        alpha = p.steering_filter
-        w = self.prev_omega + alpha * (w_des - self.prev_omega)
-        w = float(np.clip(w, -p.max_turn_rate, p.max_turn_rate))
-        v = min(v, max(0.0, p.max_speed - p.k_outer_wheel * abs(w)))
-
-        heading = math.atan2(ty, max(tx, 1e-6))
-        self.prev_heading = 0.5 * self.prev_heading + 0.5 * heading
-        self.prev_omega = w
+        score = (
+            clear
+            - p.side_weight * np.abs(headings - desired_heading)
+            - p.continuity_weight * np.abs(headings - continuity_heading)
+        )
+        best_idx = int(np.argmax(score))
+        best_heading = float(headings[best_idx])
+        best_clear = float(clear[best_idx])
         self.last_debug = {
             "n": int(obstacles.shape[0]),
-            "g": None if self.ground_coeff is None else round(float(self.ground_coeff[2]), 3),
+            "g": round(float(self.ground_coeff[2]), 3) if self.ground_coeff is not None else None,
             "gs": self.good_ground_streak,
-            "fit": int(est.valid), "sup": int(est.support),
-            "y0": round(est.center if est.valid else self._y_offset_est, 2),
-            "y3": round(est.look_y if est.valid else 0.0, 2),
-            "hd": round(math.degrees(heading), 1),
-            "k": round(k_use, 3), "kp": round(k_pp, 3),
-            "ke": round(self._kappa_est, 3),
-            "w": round(est.width if est.valid else 0.0, 2),
-            "L": round(target_dist, 2),
+            "L": round(left, 2), "R": round(right, 2),
+            "se": round(side_error, 3), "dh": round(math.degrees(desired_heading), 1),
+            "ch": round(math.degrees(continuity_heading), 1),
+            "bh": round(math.degrees(best_heading), 1), "bc": round(best_clear, 2),
+            "c0": round(float(clear[len(clear) // 2]), 2),
         }
+
+        # Longitudinal speed from free distance along the chosen corridor.
+        if best_clear <= p.stop_distance:
+            v_clear = 0.0
+        elif best_clear >= p.slow_distance:
+            v_clear = p.max_speed
+        else:
+            frac = (best_clear - p.stop_distance) / (p.slow_distance - p.stop_distance)
+            v_clear = p.max_speed * frac
+
+        # Steering: proportional to desired heading; pure pursuit style gain.
+        omega_target = p.steering_gain * best_heading
+        omega_target = float(np.clip(omega_target, -p.max_turn_rate, p.max_turn_rate))
+        alpha = min(max(float(p.steering_filter), 0.0), 1.0)
+        if not self._omega_initialized:
+            omega = omega_target
+            self._omega_initialized = True
+        else:
+            omega = alpha * omega_target + (1.0 - alpha) * self.filtered_omega
+        omega = float(np.clip(omega, -p.max_turn_rate, p.max_turn_rate))
+        self.filtered_omega = omega
+        self.last_debug["wf"] = round(omega, 2)
+
+        # Respect the outer-wheel clamp: v + k*|omega| <= 3.0 m/s.
+        max_speed_cmd = p.max_speed
+        v_cap = max_speed_cmd - p.k_outer_wheel * abs(omega)
+        v = min(v_clear, max(0.0, v_cap))
+
+        # Update memory with a damped heading to avoid sudden reversals.
+        self.prev_heading = 0.7 * self.prev_heading + 0.3 * best_heading
+        # Fail-safe: a commanded forward speed with too little free distance
+        # collapses to zero; keep small steering to turn away from a blocker.
         if v <= 0.05:
-            self.last_command = (0.0, float(w))
+            self.last_command = (0.0, float(omega))
             return self.last_command
-        self.last_command = (float(v), float(w))
+        self.last_command = (float(v), float(omega))
         return self.last_command

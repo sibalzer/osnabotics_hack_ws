@@ -1079,7 +1079,7 @@ def build() -> dict:
         "exists": False, "active": False, "age_s": None,
         "url": "http://127.0.0.1:8778/stream.mjpg",
         "snapshot": "http://127.0.0.1:8778/snapshot.jpg",
-        "port": 8778, "fps": 10,
+        "port": 8778, "fps": 30,
     }
     if stream_info.exists():
         try:

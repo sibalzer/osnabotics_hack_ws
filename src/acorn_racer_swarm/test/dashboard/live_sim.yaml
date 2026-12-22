@@ -1,0 +1,107 @@
+# ACORN race-track simulation parameters.
+# Pass a different file with sim_config:=/path/to/sim.yaml.
+
+# --- General simulation / GUI ---
+race_cache_dir: /tmp/acorn_race_track
+track_layout_out: ""
+regenerate: false
+world_name: acorn
+use_sim_time: true
+rviz_use_sim_time: true
+gui: false
+rviz: false
+rviz_profile: perf
+
+# --- Sensors / lidar ---
+lidar_backend: embree
+lidar_map_rate: 10.0
+lidar_map_delta_trans: 0.01
+lidar_map_delta_rot: 0.01
+camera_rate: 10.0
+camera_scale: 0.5
+# Optional team sensor config path; empty = auto-detect from racer package.
+sensor_config: ""
+
+# --- Robot / differential drive ---
+wheel_radius: 0.13
+axis_length: 0.35
+gear_ratio: 43.0
+turning_adaptation: 0.94
+max_speed: 3.0             # command clamp: +-3.0 m/s
+driver_rate: 50.0
+driver_timeout: 0.1
+
+# --- Evaluation ---
+start_delay: 5.0
+eval_time_limit: 180.0     # scored runs: 180 s simulated time
+eval_report: /tmp/acorn_live_report.json
+
+# --- Race track / terrain / border / scenery ---
+seed: 42
+track_length: 500.0        # practice default 500 m; hidden runs 600-1000 m
+track_width: 1.0           # hidden runs 0.8-1.8 m
+# Curves: on average track_curve_density curves per 100 m, each turning by
+# track_curve_angle_min..max degrees (max 180 = hairpin) on a radius of
+# track_curve_radius_min..max metres.  Parts of the track never overlap.
+track_curve_density: 4.0       # hidden runs 0.5-8
+track_curve_angle_min: 30.0     # hidden runs 10-90 deg
+track_curve_angle_max: 120.0    # hidden runs 30-180 deg
+track_curve_radius_min: 6.0     # hidden runs 4.5-30 m
+track_curve_radius_max: 20.0    # hidden runs 8-60 m
+track_resolution: 1.0
+track_lead_in: 0.5
+track_run_off: 10.0
+spawn_back: 0.5
+terrain_amplitude: 5.0     # height variation; hidden runs 0-5 m
+terrain_wavelength: 70.0
+terrain_roughness: 3
+terrain_resolution: 2.0
+ground_texture: grass
+ground_texture_scale: 4.0
+border_rows: 2             # hidden runs 1-2 maize rows per side
+border_spacing: 1.0
+border_offset: 1.15
+border_row_spacing: 0.85
+border_height_min: 1.3
+border_height_max: 2.0
+border_variants: 8
+border_leaf_count: 6
+border_leaf_segments: 4
+border_chunk_length: 25.0
+border_clear_zone: 5.0
+border_physics_mode: all
+border_interaction_radius: 5.0
+threshold: 0.65
+plant_stiffness: 2.5
+plant_damping: 0.9
+num_hay_bales: 32
+num_flags: 24
+num_pavilions: 2
+num_spectators: 16
+num_dynamic_spectators: 2  # hidden runs include 1-3 moving spectators
+# Sheep wait hidden in the maize and cross the track in front of the robot:
+# a sheep reaches the track center when the robot is about
+# sheep_trigger_distance metres away, stands there for sheep_block_time
+# seconds and walks on.  Sheep cross only after sheep_min_distance metres.
+num_sheep: 1                    # hidden runs 1-3
+sheep_min_distance: 100.0
+sheep_trigger_distance: 6.0
+sheep_block_time: 5.0
+sheep_speed: 0.9
+sheep_penalty: 25.0             # points per sheep touched
+num_trees: 45
+num_bushes: 50
+num_rocks: 25
+num_grass: 80
+sky_cubemap: acorn_maize_racer_gazebo/assets/sky/yokohama2.dds
+sun_azimuth: 135.0
+sun_elevation: 45.0
+fog_start: 70.0
+fog_end: 260.0
+wind_speed: 2.2
+wind_direction: 0.0
+wind_gust_amplitude: 0.25
+wind_gust_period: 8.0
+wind_noise: 0.15
+wind_force_scale: 2.0
+physics_step: 0.008

@@ -1,0 +1,10 @@
+track_mode: 2
+follow_target: {
+  name: "acorn"
+}
+follow_offset: {
+  x: -1.8
+  y: 0
+  z: 0.9
+}
+follow_pgain: 0.30

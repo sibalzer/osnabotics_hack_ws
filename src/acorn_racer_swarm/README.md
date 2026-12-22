@@ -174,4 +174,6 @@ Hand in only the source folder `acorn_racer_swarm/` with no `build/`,
 `package.xml` and `CMakeLists.txt`; `test/` contains offline tests, sample run
 configs and the optional development dashboard with the final curated run
 reports/logs, lidar capture and screenshot evidence. Unused trial prototypes
-and raw captures have been removed.
+and the raw 64-line captures have been removed; a single 32-line sensor capture
+is retained for the dashboard's lidar panel. Python bytecode caches are
+stripped before packaging.

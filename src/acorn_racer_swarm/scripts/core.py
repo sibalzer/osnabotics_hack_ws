@@ -93,8 +93,10 @@ class ControllerParams:
     recovery_orbit_radius: float = 1.3
     # Check lidar returns behind the robot before starting or continuing a reverse.
     recovery_rear_check: bool = True
+    recovery_rear_extent_m: float = 0.29
     recovery_rear_margin_m: float = 0.15
     recovery_rear_half_width_m: float = 0.25
+    recovery_rear_min_move_m: float = 0.15
     # Multi-scale full-speed orbit detector (odom yaw sweep over ~6 s).
     recovery_orbit_yaw_enable: bool = True
     recovery_orbit_yaw_window: float = 6.0
@@ -450,18 +452,34 @@ class ControllerCore:
         self._pos_hist = []
         self._yaw_hist = []
 
-    def _rear_blocked(self, obstacles: np.ndarray, p: ControllerParams) -> bool:
-        """True when lidar obstacle returns lie in the straight reverse band."""
+    def _rear_clearance(self, obstacles: np.ndarray, p: ControllerParams) -> float:
+        """Nearest lidar obstacle distance straight behind in the body band."""
         if not p.recovery_rear_check or obstacles.size == 0:
-            return False
+            return float("inf")
         if obstacles.ndim != 2 or obstacles.shape[1] < 2:
-            return False
+            return float("inf")
         x = obstacles[:, 0]
         y = obstacles[:, 1]
-        dist = p.recovery_reverse_speed * p.recovery_reverse_time + p.recovery_rear_margin_m
-        band = p.recovery_rear_half_width_m
-        mask = (x >= -dist) & (x <= -0.08) & (np.abs(y) <= band)
-        return bool(np.any(mask))
+        limit = (p.recovery_reverse_speed * p.recovery_reverse_time
+                 + p.recovery_rear_extent_m + p.recovery_rear_margin_m)
+        mask = ((x >= -limit) & (x <= -0.08)
+                & (np.abs(y) <= p.recovery_rear_half_width_m))
+        if not np.any(mask):
+            return float("inf")
+        return float(np.min(-x[mask]))
+
+    def _reverse_budget(self, obstacles: np.ndarray, p: ControllerParams) -> float:
+        """Safe reverse duration before a seen rear obstacle or full 1.4 s."""
+        if not p.recovery_rear_check:
+            return p.recovery_reverse_time
+        clearance = self._rear_clearance(obstacles, p)
+        if not math.isfinite(clearance):
+            return p.recovery_reverse_time
+        self.last_debug["rc"] = round(clearance, 2)
+        allowed = clearance - p.recovery_rear_extent_m - p.recovery_rear_margin_m
+        if allowed < p.recovery_rear_min_move_m:
+            return 0.0
+        return min(p.recovery_reverse_time, allowed / p.recovery_reverse_speed)
 
     def _multi_scale_orbit(self, now: float) -> bool:
         """Full-speed orbit test on an odometry yaw window (~6 s).
@@ -570,8 +588,10 @@ class ControllerCore:
         if p.recovery_enable:
             if self._recovery_until is not None:
                 if now < self._recovery_until:
-                    if self._rear_blocked(obstacles, p):
-                        # Rear lidar sees an obstacle in the reverse band: abort.
+                    budget = self._reverse_budget(obstacles, p)
+                    if budget <= 0.0:
+                        # Rear lidar sees an obstacle inside the safe reverse
+                        # margin: abort rather than back into it.
                         self._recovery_until = None
                         self._recovery_cooldown_until = now + p.recovery_cooldown
                         self._zero_since = None
@@ -581,6 +601,7 @@ class ControllerCore:
                         self.last_debug["rec"] = 0
                         self.last_debug["rb"] = 1
                         return self.last_command
+                    self._recovery_until = min(self._recovery_until, now + budget)
                     self.last_command = (-p.recovery_reverse_speed, 0.0)
                     self.last_debug["rec"] = 1
                     self.last_debug["rn"] = self._recovery_count
@@ -609,7 +630,8 @@ class ControllerCore:
                 else:
                     self._recovery_hold_until = None
                     self._recovery_hold_done = True
-                    if self._rear_blocked(obstacles, p):
+                    budget = self._reverse_budget(obstacles, p)
+                    if budget <= 0.0:
                         self._recovery_hold_done = False
                         self._recovery_cooldown_until = now + p.recovery_cooldown
                         self._zero_since = None
@@ -618,7 +640,7 @@ class ControllerCore:
                         self.last_debug["rhold"] = 0
                         self.last_debug["rb"] = 1
                         return self.last_command
-                    self._recovery_until = now + p.recovery_reverse_time
+                    self._recovery_until = now + budget
                     self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
                     self._recovery_count += 1
                     self._zero_since = None
@@ -668,13 +690,14 @@ class ControllerCore:
                 self._zero_since = None
                 self._recovery_hold_done = False
             if orbit_stuck and now >= self._recovery_cooldown_until:
-                if self._rear_blocked(obstacles, p):
+                budget = self._reverse_budget(obstacles, p)
+                if budget <= 0.0:
                     self._recovery_cooldown_until = now + p.recovery_cooldown
                     self.last_command = (0.0, 0.0)
                     self.last_debug["rec"] = 0
                     self.last_debug["rb"] = 1
                     return self.last_command
-                self._recovery_until = now + p.recovery_reverse_time
+                self._recovery_until = now + budget
                 self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
                 self._recovery_count += 1
                 self._zero_since = None
@@ -694,14 +717,15 @@ class ControllerCore:
                 self.last_debug["rhold"] = 1
                 return self.last_command
             if stuck and now >= self._recovery_cooldown_until and self._recovery_hold_done:
-                if self._rear_blocked(obstacles, p):
+                budget = self._reverse_budget(obstacles, p)
+                if budget <= 0.0:
                     self._recovery_cooldown_until = now + p.recovery_cooldown
                     self._recovery_hold_done = False
                     self.last_command = (0.0, 0.0)
                     self.last_debug["rec"] = 0
                     self.last_debug["rb"] = 1
                     return self.last_command
-                self._recovery_until = now + p.recovery_reverse_time
+                self._recovery_until = now + budget
                 self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
                 self._recovery_count += 1
                 self._zero_since = None

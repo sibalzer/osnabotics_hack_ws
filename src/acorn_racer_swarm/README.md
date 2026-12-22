@@ -79,7 +79,10 @@ defaults: `plan_k_max=0.35`, `plan_k_step=0.025`, `plan_range_m=10.0`,
 Recovery uses `recovery_hold_time=9.0`, `recovery_hold_time_early=1.5`,
 `recovery_early_path=100.0`, `recovery_reverse_speed=1.2`,
 `recovery_reverse_time=1.4`, `recovery_rear_check=True`,
-`recovery_rear_half_width_m=0.25`, and the yaw orbit
+`recovery_rear_extent_m=0.29`, `recovery_rear_margin_m=0.15`,
+`recovery_rear_half_width_m=0.25`, `recovery_rear_min_move_m=0.15`
+(reverse distance is capped to the seen rear clearance; less than 0.15 m
+available aborts it), and the yaw orbit
 band 1.2-4.0 m over 6 s. Legacy heading-grid parameters (`side_weight`,
 `continuity_weight`, `side_bias_deg`, `heading_step_deg`, `max_heading_deg`,
 `steering_gain`) remain declared for compatibility and offline helpers; the
@@ -144,7 +147,7 @@ racer.launch.py`). Simulation settings live in
 
 ## Offline tests
 
-`python3 test/test_core.py` (numpy + unittest only; 22 tests) checks mount
+`python3 test/test_core.py` (numpy + unittest only; 23 tests) checks mount
 rotation, flat/sloped ground removal, obstacle detection on slopes, corridor
 centring/steering, blocked-corridor stop, curved corridor steering, command and
 outer-wheel bounds, left/right 4.5 m-radius hairpins, maize-row gap handling,

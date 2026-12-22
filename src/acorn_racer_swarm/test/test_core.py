@@ -376,7 +376,7 @@ class ControllerCoreTests(unittest.TestCase):
         for ang in np.linspace(-math.pi / 2, math.pi / 2, 36, endpoint=False):
             for radius in (0.5, 0.7, 0.85):
                 ring.append([radius * math.cos(ang), radius * math.sin(ang), 0.6])
-        rear = [[-0.7, 0.0, 0.6], [-1.2, 0.1, 0.6], [-1.5, -0.15, 0.6]]
+        rear = [[-0.18, 0.0, 0.6], [-0.20, 0.12, 0.6], [-0.5, -0.15, 0.6]]
         ground = make_ground_cloud(
             np.arange(0.9, 8.1, 0.5), np.arange(-2.0, 2.1, 0.5))
         pts = np.vstack((np.array(ring), np.array(rear), ground))
@@ -397,6 +397,36 @@ class ControllerCoreTests(unittest.TestCase):
             if ctrl.last_debug.get("rb") == 1:
                 saw_block = True
         self.assertTrue(saw_block)
+
+    def test_rear_lidar_limits_reverse_to_available_clearance(self):
+        ring = []
+        for ang in np.linspace(-math.pi / 2, math.pi / 2, 36, endpoint=False):
+            for radius in (0.5, 0.7, 0.85):
+                ring.append([radius * math.cos(ang), radius * math.sin(ang), 0.6])
+        # 1.0 m of lidar clearance behind: after 0.29 m rear extent and
+        # 0.15 m margin only 0.56 m (0.467 s) of 1.4 s reverse is permitted.
+        rear = [[-1.0, 0.0, 0.6]]
+        ground = make_ground_cloud(
+            np.arange(0.9, 8.1, 0.5), np.arange(-2.0, 2.1, 0.5))
+        cloud = inverse_mount_points(
+            np.vstack((np.array(ring), np.array(rear), ground)), self.mount)
+        params = core.ControllerParams(
+            recovery_enable=True, recovery_hold_time_early=1.5,
+            recovery_stuck_time=1.0, recovery_reverse_time=1.4,
+            sheep_wait_enable=False, recovery_rear_check=True)
+        ctrl = core.ControllerCore(self.mount, params)
+        budget = None
+        for i in range(12):
+            t = 0.5 * i
+            v, w = ctrl.process(
+                cloud, t, pose=np.array([0.0, 0.0, 0.0]), path_distance=0.0)
+            if v < 0.0 and ctrl.last_debug.get("rec") == 1:
+                budget = ctrl._recovery_until - t
+                break
+        self.assertIsNotNone(budget)
+        self.assertGreater(budget, 0.3)
+        self.assertLess(budget, 0.6)
+        self.assertAlmostEqual(budget, (1.0 - 0.29 - 0.15) / 1.2, delta=0.06)
 
     def test_recovery_hold_shorter_before_100m(self):
         ring = []

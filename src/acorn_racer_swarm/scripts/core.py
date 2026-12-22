@@ -94,7 +94,7 @@ class ControllerParams:
     # Check lidar returns behind the robot before starting or continuing a reverse.
     recovery_rear_check: bool = True
     recovery_rear_margin_m: float = 0.15
-    recovery_rear_width_margin_m: float = 0.04
+    recovery_rear_half_width_m: float = 0.25
     # Multi-scale full-speed orbit detector (odom yaw sweep over ~6 s).
     recovery_orbit_yaw_enable: bool = True
     recovery_orbit_yaw_window: float = 6.0
@@ -459,7 +459,7 @@ class ControllerCore:
         x = obstacles[:, 0]
         y = obstacles[:, 1]
         dist = p.recovery_reverse_speed * p.recovery_reverse_time + p.recovery_rear_margin_m
-        band = p.path_half_width + p.recovery_rear_width_margin_m
+        band = p.recovery_rear_half_width_m
         mask = (x >= -dist) & (x <= -0.08) & (np.abs(y) <= band)
         return bool(np.any(mask))
 

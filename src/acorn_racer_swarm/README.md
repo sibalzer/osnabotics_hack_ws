@@ -78,7 +78,8 @@ defaults: `plan_k_max=0.35`, `plan_k_step=0.025`, `plan_range_m=10.0`,
 `plan_margin_m=0.02`, `plan_curvature_penalty=0.15`, `plan_balance_weight=0.5`.
 Recovery uses `recovery_hold_time=9.0`, `recovery_hold_time_early=1.5`,
 `recovery_early_path=100.0`, `recovery_reverse_speed=1.2`,
-`recovery_reverse_time=1.4`, `recovery_rear_check=True`, and the yaw orbit
+`recovery_reverse_time=1.4`, `recovery_rear_check=True`,
+`recovery_rear_half_width_m=0.25`, and the yaw orbit
 band 1.2-4.0 m over 6 s. Legacy heading-grid parameters (`side_weight`,
 `continuity_weight`, `side_bias_deg`, `heading_step_deg`, `max_heading_deg`,
 `steering_gain`) remain declared for compatibility and offline helpers; the

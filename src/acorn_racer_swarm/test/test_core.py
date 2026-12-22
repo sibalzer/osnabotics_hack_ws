@@ -560,6 +560,69 @@ class ControllerCoreTests(unittest.TestCase):
         self.assertIsNotNone(motion)
         self.assertEqual(ctrl.last_debug.get("esc"), 1)
 
+    def test_spin_escape_direction_prefers_freer_side_and_alternates_ties(self):
+        # Same static front+rear deadlock as the escape test; a near side
+        # wall makes one side tighter. The bounded spin must turn toward the
+        # freer side, and in a symmetric (tie) scene successive spins must
+        # alternate direction instead of repeating.
+        ring = []
+        for ang in np.linspace(-math.pi / 2, math.pi / 2, 36, endpoint=False):
+            for radius in (0.5, 0.7, 0.85):
+                ring.append([radius * math.cos(ang), radius * math.sin(ang), 0.6])
+        rear = [[-0.30, 0.0, 0.6], [-0.32, 0.12, 0.6]]
+        ground = make_ground_cloud(
+            np.arange(0.9, 8.1, 0.5), np.arange(-2.0, 2.1, 0.5))
+        params = core.ControllerParams(
+            recovery_enable=True, sheep_wait_enable=False,
+            recovery_hold_time=0.8, recovery_hold_time_early=0.8,
+            recovery_stuck_time=0.8, recovery_reverse_time=1.4,
+            recovery_cooldown=0.2, recovery_rear_check=True)
+
+        def spins_for(extra):
+            pts = ring + rear + extra
+            ctrl = core.ControllerCore(self.mount, params)
+            cloud = inverse_mount_points(
+                np.vstack((np.array(pts), ground)), self.mount)
+            spins = []
+            prev_esc = False
+            for i in range(60):
+                t = 0.2 * i
+                v, w = ctrl.process(
+                    cloud, t, pose=np.array([0.0, 0.0, 0.0]),
+                    path_distance=120.0)
+                esc = ctrl.last_debug.get("esc") == 1 and abs(w) > 0.06
+                if esc and not prev_esc:  # first frame of a spin window
+                    spins.append((t, v, w))
+                    if len(spins) == 2:
+                        break
+                prev_esc = esc
+            return spins
+
+        # Right side tighter (strip at 0.46 m vs left ring at 0.5 m):
+        # freer side is left, first spin must turn left (w > 0).
+        right_wall = [[x, -0.35, 0.6] for x in np.arange(0.3, 6.1, 0.5)]
+        spins = spins_for(right_wall)
+        self.assertGreaterEqual(len(spins), 1)
+        _t, v, w = spins[0]
+        self.assertEqual(v, 0.0)
+        self.assertGreater(w, 0.0)
+        # Left side tighter: freer side is right, first spin turns right.
+        left_wall = [[x, 0.35, 0.6] for x in np.arange(0.3, 6.1, 0.5)]
+        spins = spins_for(left_wall)
+        self.assertGreaterEqual(len(spins), 1)
+        _t, v, w = spins[0]
+        self.assertEqual(v, 0.0)
+        self.assertLess(w, 0.0)
+        # Symmetric scene: clearance ties, spins alternate in equal magnitude.
+        spins = spins_for([])
+        self.assertGreaterEqual(len(spins), 2)
+        self.assertGreater(spins[0][2], 0.0)
+        self.assertLess(spins[1][2], 0.0)
+        self.assertAlmostEqual(
+            spins[0][2], -spins[1][2], delta=1e-9)
+        self.assertAlmostEqual(
+            abs(spins[0][2]), params.escape_spin_rate, delta=1e-9)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -105,6 +105,15 @@ class ControllerParams:
     recovery_orbit_yaw_max_radius: float = 4.0
     recovery_orbit_yaw_min_speed: float = 0.5
     recovery_orbit_yaw_chord_tol: float = 0.15
+    # --- in-place spin escape after repeated front+rear blocked holds ---
+    # A static dead end (corridor blocked ahead AND lidar obstacle behind the
+    # safe reverse margin) deadlocks the hold -> abort loop. After
+    # ``escape_after_rb`` such aborted cycles, spin in place for a bounded
+    # time toward the side with the larger clearance instead of holding.
+    escape_enable: bool = True
+    escape_after_rb: int = 2
+    escape_spin_time: float = 0.8
+    escape_spin_rate: float = 1.6
 
 
 def rotation_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
@@ -426,6 +435,10 @@ class ControllerCore:
         self._recovery_count = 0
         self._pos_hist: list[tuple[float, float, float]] = []
         self._yaw_hist: list[tuple[float, float, float, float]] = []
+        self._rb_streak = 0
+        self._escape_until: float | None = None
+        self._escape_omega = 0.0
+        self._escape_count = 0
 
     def reset(self) -> None:
         self.ground_coeff = None
@@ -451,6 +464,10 @@ class ControllerCore:
         self._recovery_count = 0
         self._pos_hist = []
         self._yaw_hist = []
+        self._rb_streak = 0
+        self._escape_until = None
+        self._escape_omega = 0.0
+        self._escape_count = 0
 
     def _rear_clearance(self, obstacles: np.ndarray, p: ControllerParams) -> float:
         """Nearest lidar obstacle distance straight behind in the body band."""
@@ -524,6 +541,48 @@ class ControllerCore:
         chord = math.hypot(h[-1][2] - x0, h[-1][3] - y0)
         return abs(chord - expected_chord) <= p.recovery_orbit_yaw_chord_tol * arc
 
+    def _maybe_start_escape(
+        self, obstacles: np.ndarray, now: float, p: ControllerParams
+    ) -> bool:
+        """Count one aborted front+rear block cycle; spin toward the freer side.
+
+        After ``p.escape_after_rb`` consecutive blocked holds whose reverse was
+        aborted by the rear lidar check, command a bounded in-place spin
+        (zero linear, angular toward the side with the larger clearance) for
+        ``p.escape_spin_time`` seconds. Odometry histories and heading memory
+        are cleared so the retry starts clean. Returns True when an escape was
+        started; the caller must command ``(0.0, self._escape_omega)``.
+        """
+        self._rb_streak += 1
+        if not (p.escape_enable and self._rb_streak >= p.escape_after_rb):
+            return False
+        left, right = side_distances(obstacles, p)
+        diff = left - right
+        if diff > 1e-6:
+            omega = p.escape_spin_rate        # more room left: spin left
+        elif diff < -1e-6:
+            omega = -p.escape_spin_rate       # more room right: spin right
+        else:
+            # Symmetric dead end: alternate the spin direction so we never
+            # repeat an identical spin forever.
+            omega = (p.escape_spin_rate
+                     if (self._escape_count & 1) == 0 else -p.escape_spin_rate)
+        self._escape_count += 1
+        self._escape_omega = float(np.clip(
+            omega, -p.max_turn_rate, p.max_turn_rate))
+        self._escape_until = now + p.escape_spin_time
+        self._zero_since = None
+        self._recovery_hold_until = None
+        self._recovery_hold_done = False
+        self._recovery_cooldown_until = self._escape_until + p.recovery_cooldown
+        self._pos_hist.clear()
+        self._yaw_hist.clear()
+        self.prev_heading = 0.0
+        self.prev_kappa = 0.0
+        self.filtered_omega = 0.0
+        self._omega_initialized = False
+        return True
+
     def process(
         self,
         sensor_points: np.ndarray,
@@ -586,6 +645,45 @@ class ControllerCore:
             return self.last_command
         self.last_debug.setdefault("shw", 0)
         if p.recovery_enable:
+            # Bounded in-place spin escape (see _maybe_start_escape). While
+            # the spin window is active hold the spin command unless the
+            # planner just found a forward gap this frame (planner-gated
+            # abort); afterwards the cleared histories and zeroed hold/reverse
+            # state make the hold/reverse cycle retry instead of the deadlock.
+            if self._escape_until is not None:
+                if now < self._escape_until:
+                    if command[0] > p.recovery_zero_speed:
+                        # The corridor is traversable again: cancel the spin
+                        # immediately and hand the forward command back.
+                        self._escape_until = None
+                        self._escape_omega = 0.0
+                        self._rb_streak = 0
+                        self._zero_since = None
+                        self._recovery_hold_until = None
+                        self._recovery_hold_done = False
+                        self._recovery_cooldown_until = now + p.recovery_cooldown
+                        self.last_debug["rec"] = 0
+                        self.last_debug["esc"] = 0
+                        self.last_debug["escx"] = 1
+                        return command
+                    self.last_command = (0.0, self._escape_omega)
+                    self.last_debug["rec"] = 0
+                    self.last_debug["esc"] = 1
+                    return self.last_command
+                self._escape_until = None
+                self._escape_omega = 0.0
+                self._rb_streak = 0
+                self._zero_since = None
+                self._recovery_hold_until = None
+                self._recovery_hold_done = False
+                self._recovery_cooldown_until = now + p.recovery_cooldown
+                self._pos_hist.clear()
+                self._yaw_hist.clear()
+                self.prev_heading = 0.0
+                self.prev_kappa = 0.0
+                self.filtered_omega = 0.0
+                self._omega_initialized = False
+                self.last_debug["esc"] = 0
             if self._recovery_until is not None:
                 if now < self._recovery_until:
                     budget = self._reverse_budget(obstacles, p)
@@ -593,15 +691,20 @@ class ControllerCore:
                         # Rear lidar sees an obstacle inside the safe reverse
                         # margin: abort rather than back into it.
                         self._recovery_until = None
-                        self._recovery_cooldown_until = now + p.recovery_cooldown
                         self._zero_since = None
                         self._pos_hist.clear()
                         self._yaw_hist.clear()
-                        self.last_command = (0.0, 0.0)
                         self.last_debug["rec"] = 0
                         self.last_debug["rb"] = 1
+                        if self._maybe_start_escape(obstacles, now, p):
+                            self.last_command = (0.0, self._escape_omega)
+                            self.last_debug["esc"] = 1
+                            return self.last_command
+                        self._recovery_cooldown_until = now + p.recovery_cooldown
+                        self.last_command = (0.0, 0.0)
                         return self.last_command
                     self._recovery_until = min(self._recovery_until, now + budget)
+                    self._rb_streak = 0
                     self.last_command = (-p.recovery_reverse_speed, 0.0)
                     self.last_debug["rec"] = 1
                     self.last_debug["rn"] = self._recovery_count
@@ -622,6 +725,7 @@ class ControllerCore:
                 if command[0] > p.recovery_zero_speed:
                     self._recovery_hold_until = None
                     self._recovery_hold_done = False
+                    self._rb_streak = 0
                 elif now < self._recovery_hold_until:
                     self.last_command = (0.0, 0.0)
                     self.last_debug["rec"] = 0
@@ -633,14 +737,19 @@ class ControllerCore:
                     budget = self._reverse_budget(obstacles, p)
                     if budget <= 0.0:
                         self._recovery_hold_done = False
-                        self._recovery_cooldown_until = now + p.recovery_cooldown
                         self._zero_since = None
-                        self.last_command = (0.0, 0.0)
                         self.last_debug["rec"] = 0
                         self.last_debug["rhold"] = 0
                         self.last_debug["rb"] = 1
+                        if self._maybe_start_escape(obstacles, now, p):
+                            self.last_command = (0.0, self._escape_omega)
+                            self.last_debug["esc"] = 1
+                            return self.last_command
+                        self._recovery_cooldown_until = now + p.recovery_cooldown
+                        self.last_command = (0.0, 0.0)
                         return self.last_command
                     self._recovery_until = now + budget
+                    self._rb_streak = 0
                     self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
                     self._recovery_count += 1
                     self._zero_since = None
@@ -689,15 +798,21 @@ class ControllerCore:
             else:
                 self._zero_since = None
                 self._recovery_hold_done = False
+                self._rb_streak = 0
             if orbit_stuck and now >= self._recovery_cooldown_until:
                 budget = self._reverse_budget(obstacles, p)
                 if budget <= 0.0:
-                    self._recovery_cooldown_until = now + p.recovery_cooldown
-                    self.last_command = (0.0, 0.0)
                     self.last_debug["rec"] = 0
                     self.last_debug["rb"] = 1
+                    if self._maybe_start_escape(obstacles, now, p):
+                        self.last_command = (0.0, self._escape_omega)
+                        self.last_debug["esc"] = 1
+                        return self.last_command
+                    self._recovery_cooldown_until = now + p.recovery_cooldown
+                    self.last_command = (0.0, 0.0)
                     return self.last_command
                 self._recovery_until = now + budget
+                self._rb_streak = 0
                 self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
                 self._recovery_count += 1
                 self._zero_since = None
@@ -719,13 +834,18 @@ class ControllerCore:
             if stuck and now >= self._recovery_cooldown_until and self._recovery_hold_done:
                 budget = self._reverse_budget(obstacles, p)
                 if budget <= 0.0:
-                    self._recovery_cooldown_until = now + p.recovery_cooldown
                     self._recovery_hold_done = False
-                    self.last_command = (0.0, 0.0)
                     self.last_debug["rec"] = 0
                     self.last_debug["rb"] = 1
+                    if self._maybe_start_escape(obstacles, now, p):
+                        self.last_command = (0.0, self._escape_omega)
+                        self.last_debug["esc"] = 1
+                        return self.last_command
+                    self._recovery_cooldown_until = now + p.recovery_cooldown
+                    self.last_command = (0.0, 0.0)
                     return self.last_command
                 self._recovery_until = now + budget
+                self._rb_streak = 0
                 self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
                 self._recovery_count += 1
                 self._zero_since = None

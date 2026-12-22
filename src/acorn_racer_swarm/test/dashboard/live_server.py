@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -29,7 +30,7 @@ EDGE_CANDIDATES = [
     Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
 ]
 SHOT = HERE / "screenshots" / "dashboard_latest.png"
-EDGE_PROFILE = HERE / ".edge_profile"
+EDGE_PROFILE = Path(tempfile.gettempdir()) / "acorn_dash_edge_profile"
 
 
 def log(msg: str) -> None:

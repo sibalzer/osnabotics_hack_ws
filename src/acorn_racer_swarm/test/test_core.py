@@ -143,12 +143,22 @@ class ControllerCoreTests(unittest.TestCase):
         # along x, ~1.0 m across y, dense beyond 0.30-0.90 m.
         xs = np.arange(-0.25, 0.26, 0.1)
         ys = np.arange(-0.5, 0.51, 0.1)
-        grid = np.array([[x + 5.5, y, 0.45] for x in xs for y in ys])
-        params = core.ControllerParams(sheep_min_path=0.0)
+        grid = np.array([[x + 5.5, y, 0.70] for x in xs for y in ys])
+        params = core.ControllerParams(
+            sheep_min_path=0.0, sheep_min_hold=8.8, sheep_clear_time=0.6,
+        )
         ctrl = core.ControllerCore(self.mount, params)
         plane = np.array([0.0, 0.0, 0.0])
         clusters = ctrl._find_sheep_clusters(grid, plane)
         self.assertTrue(clusters)
+        # A wall/foliage strip much wider than a sheep (y-span > bound) must be
+        # rejected even if its centre and thickness look similar.
+        wall = np.array([
+            [5.5 + x, y, 0.70]
+            for x in np.arange(-0.2, 0.21, 0.1)
+            for y in np.arange(-1.5, 1.51, 0.1)
+        ])
+        self.assertFalse(ctrl._find_sheep_clusters(wall, plane))
         best = max(clusters, key=lambda c: c["n"])
         self.assertLess(best["xspan"], 0.72)
         self.assertGreater(best["yspan"], 0.55)
@@ -168,7 +178,7 @@ class ControllerCoreTests(unittest.TestCase):
     def test_sheep_wait_times_out_and_does_not_relatch_static_lookalike(self):
         xs = np.arange(-0.25, 0.26, 0.1)
         ys = np.arange(-0.5, 0.51, 0.1)
-        grid = np.array([[x + 5.5, y, 0.45] for x in xs for y in ys])
+        grid = np.array([[x + 5.5, y, 0.70] for x in xs for y in ys])
         params = core.ControllerParams(
             sheep_min_path=0.0, sheep_min_hold=8.8, sheep_wait_timeout=15.0,
             sheep_trigger_cooldown=8.0,
@@ -207,6 +217,38 @@ class ControllerCoreTests(unittest.TestCase):
                 self.assertAlmostEqual(v, -params.recovery_reverse_speed, delta=1e-6)
                 break
         self.assertTrue(triggered)
+
+    def test_blocked_hold_delays_reverse_for_crossing_obstacle(self):
+        # A corridor blocked closer than stop_distance holds zero first so a
+        # crossing sheep can clear; only after the hold does it reverse.
+        ring = []
+        for ang in np.linspace(-math.pi, math.pi, 72, endpoint=False):
+            for radius in (0.5, 0.7, 0.85):
+                ring.append([radius * math.cos(ang), radius * math.sin(ang), 0.6])
+        pts = np.vstack((
+            np.array(ring),
+            make_ground_cloud(np.arange(0.9, 8.1, 0.5), np.arange(-2.0, 2.1, 0.5)),
+        ))
+        cloud = inverse_mount_points(pts, self.mount)
+        params = core.ControllerParams(
+            recovery_enable=True, recovery_hold_time=4.0,
+            recovery_stuck_time=1.0, recovery_reverse_time=1.4,
+            sheep_wait_enable=False,
+        )
+        ctrl = core.ControllerCore(self.mount, params)
+        saw_hold = False
+        saw_reverse = False
+        for i in range(22):
+            t = 0.5 * i
+            v, w = ctrl.process(cloud, t, pose=np.array([0.0, 0.0, 0.0]), path_distance=0.0)
+            if ctrl.last_debug.get("rhold") == 1:
+                saw_hold = True
+                self.assertEqual(v, 0.0)
+            if v < 0.0 and ctrl.last_debug.get("rec") == 1:
+                saw_reverse = True
+                break
+        self.assertTrue(saw_hold)
+        self.assertTrue(saw_reverse)
 
     def test_commands_bounded_for_extreme_heading(self):
         pts = np.vstack((

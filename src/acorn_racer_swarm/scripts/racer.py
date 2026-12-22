@@ -52,11 +52,16 @@ class SwarmRacer(Node):
             sheep_min_path=float(self.declare_parameter("sheep_min_path", 85.0).value),
             sheep_confirm_frames=int(self.declare_parameter("sheep_confirm_frames", 2).value),
             sheep_clear_time=float(self.declare_parameter("sheep_clear_time", 0.6).value),
-            sheep_min_hold=float(self.declare_parameter("sheep_min_hold", 8.8).value),
-            sheep_min_x=float(self.declare_parameter("sheep_min_x", 2.0).value),
+            sheep_min_hold=float(self.declare_parameter("sheep_min_hold", 9.5).value),
+            sheep_min_x=float(self.declare_parameter("sheep_min_x", 1.2).value),
+            sheep_min_height=float(self.declare_parameter("sheep_min_height", 0.55).value),
             sheep_trigger_cooldown=float(self.declare_parameter("sheep_trigger_cooldown", 8.0).value),
+            sheep_max_y_span=float(self.declare_parameter("sheep_max_y_span", 1.35).value),
             recovery_orbit_window=float(self.declare_parameter("recovery_orbit_window", 3.0).value),
             recovery_orbit_radius=float(self.declare_parameter("recovery_orbit_radius", 1.3).value),
+            recovery_stuck_time=float(self.declare_parameter("recovery_stuck_time", 1.2).value),
+            recovery_cooldown=float(self.declare_parameter("recovery_cooldown", 0.5).value),
+            recovery_hold_time=float(self.declare_parameter("recovery_hold_time", 9.0).value),
         )
         self.controller = core.ControllerCore(self.mount, self.params)
 

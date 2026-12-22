@@ -1,0 +1,20 @@
+{
+  "runs": [
+    {
+      "label": "narrow_hairpin_hilly",
+      "seed": 424242,
+      "track_length": 600.0,
+      "track_width": 0.8,
+      "track_curve_density": 8.0,
+      "track_curve_angle_min": 60.0,
+      "track_curve_angle_max": 180.0,
+      "track_curve_radius_min": 4.5,
+      "track_curve_radius_max": 20.0,
+      "terrain_amplitude": 5.0,
+      "border_rows": 2,
+      "num_sheep": 0,
+      "num_dynamic_spectators": 0,
+      "time_limit": 30.0
+    }
+  ]
+}

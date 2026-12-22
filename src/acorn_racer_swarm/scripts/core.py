@@ -51,7 +51,7 @@ class ControllerParams:
     # --- lidar sheep-crossing wait (uses only robot lidar + odometry) ---
     sheep_wait_enable: bool = True
     sheep_min_path: float = 85.0
-    sheep_min_height: float = 0.30
+    sheep_min_height: float = 0.55
     sheep_max_height: float = 0.90
     sheep_cell: float = 0.30
     sheep_min_cell_points: int = 3
@@ -59,22 +59,24 @@ class ControllerParams:
     sheep_min_cells: int = 5
     sheep_max_x_span: float = 0.72
     sheep_min_y_span: float = 0.55
+    sheep_max_y_span: float = 1.35
     sheep_min_aspect: float = 1.55
     sheep_trigger_y: float = 0.65
     sheep_close_y: float = 1.35
     sheep_confirm_frames: int = 2
-    sheep_min_x: float = 2.0
+    sheep_min_x: float = 1.2
     sheep_clear_time: float = 0.6
-    sheep_min_hold: float = 8.8
+    sheep_min_hold: float = 9.5
     sheep_wait_timeout: float = 15.0
     sheep_trigger_cooldown: float = 8.0
     # --- blocked-ahead reverse recovery (no ground truth; odom/lidar only) ---
     recovery_enable: bool = True
     recovery_zero_speed: float = 0.08
-    recovery_stuck_time: float = 1.2
+    recovery_stuck_time: float = 1.0
     recovery_reverse_speed: float = 1.2
     recovery_reverse_time: float = 1.4
-    recovery_cooldown: float = 2.0
+    recovery_cooldown: float = 0.5
+    recovery_hold_time: float = 9.0
     recovery_orbit_window: float = 3.0
     recovery_orbit_radius: float = 1.3
 
@@ -273,6 +275,8 @@ class ControllerCore:
         self._sheep_cooldown_until = 0.0
         self._zero_since: float | None = None
         self._recovery_until: float | None = None
+        self._recovery_hold_until: float | None = None
+        self._recovery_hold_done = False
         self._recovery_cooldown_until = 0.0
         self._recovery_count = 0
         self._pos_hist: list[tuple[float, float, float]] = []
@@ -294,6 +298,8 @@ class ControllerCore:
         self._sheep_cooldown_until = 0.0
         self._zero_since = None
         self._recovery_until = None
+        self._recovery_hold_until = None
+        self._recovery_hold_done = False
         self._recovery_cooldown_until = 0.0
         self._recovery_count = 0
         self._pos_hist = []
@@ -370,6 +376,30 @@ class ControllerCore:
                 self.prev_heading = 0.0
                 self.filtered_omega = 0.0
                 self._omega_initialized = False
+            # A blocked corridor may clear by itself (crossing sheep, moving
+            # obstacle). Before backing out, hold still for several seconds;
+            # cancel the hold as soon as a forward gap opens.
+            if self._recovery_hold_until is not None:
+                if command[0] > p.recovery_zero_speed:
+                    self._recovery_hold_until = None
+                    self._recovery_hold_done = False
+                elif now < self._recovery_hold_until:
+                    self.last_command = (0.0, 0.0)
+                    self.last_debug["rec"] = 0
+                    self.last_debug["rhold"] = 1
+                    return self.last_command
+                else:
+                    self._recovery_hold_until = None
+                    self._recovery_hold_done = True
+                    self._recovery_until = now + p.recovery_reverse_time
+                    self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
+                    self._recovery_count += 1
+                    self._zero_since = None
+                    self._pos_hist.clear()
+                    self.last_command = (-p.recovery_reverse_speed, 0.0)
+                    self.last_debug["rec"] = 1
+                    self.last_debug["rn"] = self._recovery_count
+                    return self.last_command
             # Orbit / trapped-in-place detection using odometry only: moving
             # at speed but not getting anywhere for a few seconds means we
             # are circling a hazard or stuck on a wall.
@@ -390,11 +420,32 @@ class ControllerCore:
             if command[0] <= p.recovery_zero_speed:
                 if self._zero_since is None:
                     self._zero_since = now
-                elif now - self._zero_since >= p.recovery_stuck_time:
-                    stuck = True
+                else:
+                    # Once one hold+reverse cycle proved the gap is a static
+                    # dead end, repeat reverse cycles promptly to back out.
+                    limit = 0.35 if self._recovery_hold_done else p.recovery_stuck_time
+                    if now - self._zero_since >= limit:
+                        stuck = True
             else:
                 self._zero_since = None
-            if (stuck or orbit_stuck) and now >= self._recovery_cooldown_until:
+                self._recovery_hold_done = False
+            if orbit_stuck and now >= self._recovery_cooldown_until:
+                self._recovery_until = now + p.recovery_reverse_time
+                self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
+                self._recovery_count += 1
+                self._zero_since = None
+                self._pos_hist.clear()
+                self.last_command = (-p.recovery_reverse_speed, 0.0)
+                self.last_debug["rec"] = 1
+                self.last_debug["rn"] = self._recovery_count
+                return self.last_command
+            if stuck and now >= self._recovery_cooldown_until and not self._recovery_hold_done:
+                self._recovery_hold_until = now + p.recovery_hold_time
+                self.last_command = (0.0, 0.0)
+                self.last_debug["rec"] = 0
+                self.last_debug["rhold"] = 1
+                return self.last_command
+            if stuck and now >= self._recovery_cooldown_until and self._recovery_hold_done:
                 self._recovery_until = now + p.recovery_reverse_time
                 self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
                 self._recovery_count += 1
@@ -476,7 +527,8 @@ class ControllerCore:
             yspan = float(ys.max() - ys.min())
             cx = 0.5 * float(xs.max() + xs.min())
             cy = 0.5 * float(ys.max() + ys.min())
-            if xspan > p.sheep_max_x_span or yspan < p.sheep_min_y_span:
+            if (xspan > p.sheep_max_x_span or yspan < p.sheep_min_y_span
+                    or yspan > p.sheep_max_y_span):
                 continue
             if yspan < p.sheep_min_aspect * max(xspan, 0.12):
                 continue
@@ -502,7 +554,7 @@ class ControllerCore:
         # very close range are static obstacles, not crossing sheep).
         trigger = [
             c for c in clusters
-            if abs(c["cy"]) <= p.sheep_trigger_y and c["cx"] >= p.sheep_min_x
+            if abs(c["cy"]) <= p.sheep_close_y and c["cx"] >= p.sheep_min_x
         ]
         # While already waiting, stay stopped until the body has moved well
         # beyond the corridor edge (not merely out of the centre band).

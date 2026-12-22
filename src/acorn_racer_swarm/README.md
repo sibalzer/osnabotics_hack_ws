@@ -45,13 +45,17 @@ Per lidar frame (`ControllerCore.process`):
    0.55), and obeys the skid-steer outer-wheel clamp.
 6. **Crossing-sheep hold** - lidar-only clustering of low, dense, side-on
    objects confirms a crossing sheep; the robot stops for a latched minimum
-   hold (8.8 s) so the body can finish walking through the lane, then resumes
-   once the lane has stayed clear for 0.6 s. A 15 s timeout with cooldown
-   handles static look-alikes (hay/foliage) without permanent stalls.
-7. **Reverse recovery** - if motion is blocked (zero speed for 1.2 s) or
-   odometry shows the robot circling in place for 3.0 s while commanding
-   motion, the robot backs straight for 1.4 s, resets heading memory and
-   retries; a 2 s cooldown prevents rapid oscillation.
+   hold (9.5 s) so the body can finish walking through the lane, then resumes
+   once the lane has stayed clear for 0.6 s. Candidate width is bounded above
+   (1.35 m) to reject wall/foliage strips; a 15 s timeout with cooldown handles
+   static look-alikes (hay/foliage) without permanent stalls.
+7. **Blocked hold & reverse recovery** - if zero speed persists for 1.2 s in a
+   blocked corridor, the robot first holds still for up to 9 s; a crossing
+   sheep or moving obstacle clears and the hold cancels as soon as a forward
+   gap opens. If still blocked, or if odometry shows the robot circling in
+   place for 3.0 s while commanding motion, it backs straight for 1.4 s,
+   resets heading memory and repeats reverse cycles promptly (0.5 s cooldown)
+   until a gap opens in dead-end pockets and sharp apexes.
 8. **Fallbacks** - empty/stale input stops the robot; the node withholds
    `/cmd_vel` until the first lidar clouds arrive and stops publishing motion
    if the lidar stream stalls for over ~0.8 s.

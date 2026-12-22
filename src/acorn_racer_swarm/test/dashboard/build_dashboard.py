@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import sys
 import time
@@ -28,9 +29,14 @@ DASH = Path(__file__).resolve().parent
 ASSETS = DASH / "assets"
 SCREENSHOTS = DASH / "screenshots"
 RESULTS = PKG / "test" / "results"
-SHELL_LOG_DIRS = [
-    Path(r"C:\Users\Balzer\.local\share\opencode\shell\5d14bf5c4871f64f226f09a45c46bbf13b8ec677"),
-]
+_SHELL_ROOT = Path(os.environ.get(
+    "ACORN_DASH_LOG_ROOT",
+    str(Path.home() / ".local" / "share" / "opencode" / "shell"),
+))
+SHELL_LOG_DIRS = (
+    [p for p in _SHELL_ROOT.glob("*") if p.is_dir()]
+    if _SHELL_ROOT.exists() else []
+)
 
 BG = "#0d1117"
 PANEL = "#161b22"
@@ -582,11 +588,6 @@ def plot_lidar_capture() -> tuple[Path | None, dict | None]:
         if len(obs):
             xx = obs[:, 0]
             yy = obs[:, 1]
-            zz = xx * 0 + 0  # placeholder
-            if plane is not None:
-                # height above local ground for coloring
-                # raw heights not kept, recompute from robot points via nearest? just color by lateral
-                pass
             sel = (xx >= -1.0) & (xx <= 10.0) & (np.abs(yy) <= 5.0)
             ox, oy = xx[sel], yy[sel]
             if len(ox):
@@ -661,7 +662,7 @@ def build() -> dict:
     graphs = {}
     errors = {}
     try:
-        graphs["leaderboard"] = plot_leaderboard(runs[-30:] if runs else [])
+        graphs["leaderboard"] = plot_leaderboard(runs if runs else [])
     except Exception as exc:
         errors["leaderboard"] = repr(exc)
     try:
@@ -689,10 +690,11 @@ def build() -> dict:
     best = max(runs, key=lambda r: r.score) if runs else None
     latest_run = runs[-1] if runs else None
     latest_log = logs[0] if logs else None
-    active_logs = [l for l in logs if not l.finished and (time.time() - l.mtime) < 8 * 3600]
-    # Also consider fresh logs (recently modified) as active.
-    active_logs = [l for l in logs if (time.time() - l.mtime) < max(15 * 60, (l.last_mtime - l.mtime) + 20 * 60)
-                   and not l.finished]
+    active_logs = [
+        l for l in logs
+        if not l.finished
+        and (time.time() - l.mtime) < max(15 * 60, (l.last_mtime - l.mtime) + 20 * 60)
+    ]
     recent_runs = [_run_dict(r) for r in runs[-15:]]
     status = {
         "generated_at": generated,

@@ -130,7 +130,7 @@
 
     const pill = $("live-pill");
     if (pill) {
-      pill.textContent = "● LIVE · 5 s refresh";
+      pill.textContent = "● LIVE · auto-refresh";
       pill.classList.remove("stale");
     }
   }

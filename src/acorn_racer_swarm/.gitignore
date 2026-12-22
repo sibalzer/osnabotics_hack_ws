@@ -1,2 +1,4 @@
 __pycache__/
 *.pyc
+.edge_profile/
+test/dashboard/*.log

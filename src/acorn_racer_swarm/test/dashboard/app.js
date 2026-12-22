@@ -4,6 +4,7 @@
   let allRuns = [];
   let filterState = { kind: "all", query: "" };
   let lastTablesKey = "";
+  let gazeboLive = {};
 
   const setText = (id, text) => { const el = $(id); if (el) el.textContent = text; };
   const fmt = (n, digits = 1) => (n === null || n === undefined || Number.isNaN(Number(n))) ? "–" : Number(n).toFixed(digits);
@@ -94,7 +95,7 @@
     } else {
       cards.push(`<div class="live-card idle">
         <div class="top"><span class="name">No active evaluation log</span><span class="pill" style="color:var(--muted);border-color:var(--border);background:rgba(110,118,129,.12)">idle</span></div>
-        <div class="meta">No live terminal log updated in the last ${live.window_s || 90} s. Start a headless test to see live commands here.</div>
+        <div class="meta">No live evaluation log updated in the last ${live.window_s || 45} s. Start a headless test to see live commands here.</div>
       </div>`);
     }
     const latest = status.latest_log;
@@ -142,14 +143,15 @@
       liveValue.classList.toggle("state-good", !!live.active);
       liveValue.classList.toggle("state-idle", !live.active);
     }
+    const liveWindow = live.window_s || 45;
     setText("c-live-note", live.active
-      ? `${(live.logs || []).length} live log stream(s) updated < 90 s`
+      ? `${(live.logs || []).length} live log stream(s) updated < ${liveWindow} s`
       : "no fresh evaluation log detected");
 
     // live panel
     const liveEl = $("live-status");
     if (liveEl) liveEl.innerHTML = liveHtml(status);
-    setText("live-meta", live.active ? "live log streaming" : "idle · 90 s freshness window");
+    setText("live-meta", live.active ? "live log streaming" : `idle · ${liveWindow} s freshness window`);
 
     // validation cards
     const valEl = $("validation-cards");
@@ -188,6 +190,9 @@
     // animations
     setupAnimations(status);
 
+    gazeboLive = status.gazebo_live || {};
+    updateGazeboLive(false);
+
     const errs = status.errors || {};
     const eb = $("error-banner");
     if (eb) {
@@ -201,8 +206,35 @@
     }
     const pill = $("live-pill");
     if (pill) {
-      pill.textContent = "● LIVE · auto-refresh";
-      pill.classList.remove("stale");
+      const age = status.generated_at ? Date.now() / 1000 - status.generated_at : 999;
+      const fresh = age < 30;
+      pill.textContent = !fresh ? "● STALE STATUS"
+        : ((status.live && status.live.active) ? "● LIVE · SIM RUNNING" : "● CONNECTED · IDLE");
+      pill.classList.toggle("stale", !fresh);
+    }
+  }
+
+  function updateGazeboLive(forceReload) {
+    const img = $("img-gazebo_live");
+    if (!img) return;
+    const empty = $("gazebo-live-empty");
+    const meta = $("gazebo-live-meta");
+    const g = gazeboLive || {};
+    const path = g.path || "live/gazebo_live.png";
+    if (g.exists) {
+      if (empty) empty.classList.add("hidden");
+      if (forceReload || !img.getAttribute("src")) {
+        img.setAttribute("src", `${path}?t=${Date.now()}`);
+      }
+      if (meta) {
+        meta.textContent = g.active
+          ? `LIVE · frame ${fmt(g.age_s)} s old`
+          : `last frame · ${fmt(g.age_s)} s old`;
+      }
+    } else {
+      img.removeAttribute("src");
+      if (empty) empty.classList.remove("hidden");
+      if (meta) meta.textContent = "no signal";
     }
   }
 
@@ -248,6 +280,8 @@
       return runMatches(r, filterState.query);
     });
     setText("table-count", `${filtered.length} / ${sorted.length} reports`);
+    const wrap = tbody.closest(".table-wrap");
+    const scrollTop = wrap ? wrap.scrollTop : 0;
     const rows = filtered.map(r => {
       const cfg = configText(r);
       const titleAttr = r.title ? `${r.title} — ` : "";
@@ -263,6 +297,7 @@
       </tr>`;
     }).join("");
     tbody.innerHTML = rows || '<tr><td colspan="8" class="muted">No reports match the current filter.</td></tr>';
+    if (wrap) wrap.scrollTop = scrollTop;
   }
 
   // --------------------------------------------------------------------- //
@@ -312,6 +347,8 @@
     if (!list.length) {
       anim.runs = [];
       anim.signature = "";
+      anim.cache = null;
+      drawAnim();
       const meta = $("animation-meta");
       if (meta) meta.textContent = "no logs";
       return;
@@ -327,7 +364,7 @@
       if (sel) {
         sel.innerHTML = list.map((a, i) => {
           const sc = a.score != null ? ` · score ${fmt(a.score)}` : "";
-          const pen = a.penalty != null ? ` · -${fmt(a.penalty, 0)}` : "";
+          const pen = a.penalty > 0 ? ` · -${fmt(a.penalty, 0)}` : "";
           return `<option value="${i}">${escapeHtml(a.name + sc + pen)}</option>`;
         }).join("");
         sel.value = String(anim.idx);
@@ -573,7 +610,7 @@
     const idx = Math.floor(pos);
     const p = pts[idx];
     const flags = p[5] | 0;
-    const state = (flags & 2) ? " · REVERSE" : ((flags & 1) ? " · SHEEP WAIT" : "");
+    const state = (flags & 2) ? " · REVERSE" : ((flags & 1) ? " · SHEEP WAIT" : ((flags & 4) ? " · SHEEP NOTICED" : ""));
     const pct = pts.length > 1 ? Math.round(100 * pos / (pts.length - 1)) : 0;
     el.textContent = `${pct}% · dist ${p[9].toFixed(1)} / ${cur.track_length != null ? cur.track_length.toFixed(0) : "–"} m · v ${p[3].toFixed(2)} m/s · c0 ${p[6].toFixed(1)} m${state}`;
   }
@@ -623,8 +660,14 @@
 
   refresh();
   setInterval(refresh, 5000);
+  setInterval(() => {
+    if (gazeboLive && gazeboLive.exists && gazeboLive.active) updateGazeboLive(true);
+  }, 1000);
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) refresh();
+    if (!document.hidden) {
+      refresh();
+      updateGazeboLive(true);
+    }
   });
   window.__acornDashboard = { refresh, getLastGen: () => lastGen };
 })();

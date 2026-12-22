@@ -38,6 +38,13 @@ def log(msg: str) -> None:
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
+    def end_headers(self):
+        # Never let a browser keep stale app.js/style.css/status.json across updates.
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
+        super().end_headers()
+
     def log_message(self, fmt, *args):
         # only log errors to keep the log file small during long test runs
         if str(args[-1] if args else "")[:1] in ("4", "5"):
@@ -63,7 +70,7 @@ def capture_screenshot() -> bool:
         str(edge), "--headless=new", "--disable-gpu", "--hide-scrollbars",
         "--no-first-run", "--disable-extensions",
         f"--user-data-dir={EDGE_PROFILE}",
-        f"--window-size=1600,1500", "--force-device-scale-factor=1",
+        f"--window-size=1600,6200", "--force-device-scale-factor=1",
         "--run-all-compositor-stages-before-draw",
         "--virtual-time-budget=5000",
         f"--screenshot={SHOT}", url,
@@ -83,9 +90,13 @@ def updater() -> None:
     while True:
         try:
             st = build_dashboard.build()
-            log(f"built: runs={st['counts']['runs']} logs={st['counts']['logs']} "
-                f"active={st['counts']['active_logs']} best={st['counts']['best_score']} "
-                f"latest={st['counts']['latest_score']} errors={len(st.get('errors', {}))}")
+            c = st["counts"]
+            gz = int(bool(st.get("gazebo_live", {}).get("active")))
+            log(f"built: runs={c['runs']} clean={c['clean_runs']} logs={c['logs']} "
+                f"live={len(st.get('live', {}).get('logs', []))} gz={gz} "
+                f"best={c['best_score']} latest={c['latest_score']} "
+                f"anim={len(st.get('animations', []))} "
+                f"errors={len(st.get('errors', {}))}")
         except Exception:
             log("build failed:\n" + traceback.format_exc())
         time.sleep(UPDATE_SECONDS)

@@ -29,6 +29,7 @@ PKG = Path(__file__).resolve().parents[2]
 DASH = Path(__file__).resolve().parent
 ASSETS = DASH / "assets"
 SCREENSHOTS = DASH / "screenshots"
+LIVE_DIR = DASH / "live"
 RESULTS = PKG / "test" / "results"
 _SHELL_ROOT = Path(os.environ.get(
     "ACORN_DASH_LOG_ROOT",
@@ -110,6 +111,11 @@ def _safe_float(v, default=None):
         return f if math.isfinite(f) else default
     except (TypeError, ValueError):
         return default
+
+
+def _dbg_float(dbg: dict, key: str, default: float) -> float:
+    v = _safe_float(dbg.get(key), default)
+    return default if v is None else v
 
 
 def _short_id(run_id: str) -> str:
@@ -377,8 +383,11 @@ def scan_logs(limit: int = 40) -> list[LogInfo]:
     return logs
 
 
+LIVE_WINDOW_S = 45.0
+
+
 def scan_live_logs() -> list[LogInfo]:
-    """Detect genuinely fresh live terminal logs; never report stale archives as active."""
+    """Detect genuinely fresh live evaluation logs; ignore stray shell printouts."""
     now = time.time()
     found: list[LogInfo] = []
     for d in SHELL_LOG_DIRS:
@@ -387,15 +396,16 @@ def scan_live_logs() -> list[LogInfo]:
         for p in d.glob("*.out"):
             try:
                 st = p.stat()
-                if st.st_size < 600 or (now - st.st_mtime) > 90.0:
+                if st.st_size < 600 or (now - st.st_mtime) > LIVE_WINDOW_S:
                     continue
                 info = parse_log(p)
             except OSError:
                 continue
             if info is None or info.finished or info.n_cmd < 5:
                 continue
-            # Prefer logs that actually carry a track summary or repeated telemetry.
-            if info.track_length is None and info.n_cmd < 8:
+            # A real live evaluation log includes the track header; plain shell
+            # printouts of old cmd lines are not active simulations.
+            if info.track_length is None:
                 continue
             found.append(info)
     found.sort(key=lambda l: l.mtime, reverse=True)
@@ -968,10 +978,10 @@ def _anim_record(l: LogInfo, max_points: int = 260) -> dict:
             round(float(t["x"]), 3), round(float(t["y"]), 3),
             round(float(t["yaw"]), 4), round(float(t["v"]), 2),
             round(float(t["w"]), 2), flags,
-            round(_safe_float(dbg.get("c0"), 12.0) or 12.0, 2),
-            round(_safe_float(dbg.get("L"), 12.0) or 12.0, 2),
-            round(_safe_float(dbg.get("R"), 12.0) or 12.0, 2),
-            round(_safe_float(dbg.get("dist"), 0.0) or 0.0, 1),
+            round(_dbg_float(dbg, "c0", 12.0), 2),
+            round(_dbg_float(dbg, "L", 12.0), 2),
+            round(_dbg_float(dbg, "R", 12.0), 2),
+            round(_dbg_float(dbg, "dist", 0.0), 1),
         ])
     return {
         "name": Path(l.file).stem,
@@ -1064,6 +1074,19 @@ def build() -> dict:
     }
     contacts["total"] = contacts["maize_touched"] + contacts["other_objects"] + contacts["sheep"]
     latest_log = telemetry_log or (logs[0] if logs else None)
+    live_frame = LIVE_DIR / "gazebo_live.png"
+    gazebo_live = {
+        "path": "live/gazebo_live.png", "exists": False,
+        "age_s": None, "active": False, "mtime": None,
+    }
+    if live_frame.exists():
+        try:
+            st = live_frame.stat()
+            age = max(0.0, time.time() - st.st_mtime)
+            gazebo_live.update(exists=True, age_s=round(age, 1),
+                               active=age < 25.0, mtime=st.st_mtime)
+        except OSError:
+            pass
     status = {
         "generated_at": generated,
         "generated_label": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(generated)),
@@ -1089,7 +1112,7 @@ def build() -> dict:
         "live": {
             "active": bool(live_logs),
             "logs": [_live_dict(l, max_tel=8) for l in live_logs],
-            "window_s": 90,
+            "window_s": int(LIVE_WINDOW_S),
         },
         "animations": [
             _anim_record(l) for l in _select_animation_logs(logs, limit=6)
@@ -1099,6 +1122,7 @@ def build() -> dict:
         "lidar": {**(lidar_meta or {}),
                   "graph": (f"assets/{lidar_path.name}?t={int(generated)}"
                             if lidar_path else None)},
+        "gazebo_live": gazebo_live,
         "screenshots": {
             "dashboard": "screenshots/dashboard_latest.png" + "?t=" + str(int(generated)),
         },

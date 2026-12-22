@@ -170,5 +170,8 @@ tool only and is never launched by the controller. See `test/dashboard/`.
 
 Hand in only the source folder `acorn_racer_swarm/` with no `build/`,
 `install/`, `log/` or `.git/` directories. The package's `.gitignore` excludes
-`__pycache__/` and `*.pyc`; remove `test/results/` development artifacts before
-packaging.
+`__pycache__/` and `*.pyc`. Runtime needs only `config/`, `launch/`, `scripts/`,
+`package.xml` and `CMakeLists.txt`; `test/` contains offline tests, sample run
+configs and the optional development dashboard with the final curated run
+reports/logs, lidar capture and screenshot evidence. Unused trial prototypes
+and raw captures have been removed.

@@ -624,5 +624,262 @@ class ControllerCoreTests(unittest.TestCase):
             abs(spins[0][2]), params.escape_spin_rate, delta=1e-9)
 
 
+    def test_escape_spin_gap_cancel_returns_forward_command(self):
+        # Static front+rear deadlock starts a bounded spin; when the planner
+        # then finds a forward gap this frame, the spin must be cancelled
+        # immediately (escx) and the forward command handed back, with the
+        # hold/reverse/escape state cleared so driving resumes cleanly.
+        ring = []
+        for ang in np.linspace(-math.pi / 2, math.pi / 2, 36, endpoint=False):
+            for radius in (0.5, 0.7, 0.85):
+                ring.append([radius * math.cos(ang), radius * math.sin(ang), 0.6])
+        rear = [[-0.30, 0.0, 0.6], [-0.32, 0.12, 0.6]]
+        ground = make_ground_cloud(
+            np.arange(0.9, 8.1, 0.5), np.arange(-2.0, 2.1, 0.5))
+        blocked = np.vstack((np.array(ring), np.array(rear), ground))
+        # Same scene without the forward ring: a traversable corridor.
+        open_ = np.vstack((np.array(rear), ground))
+        params = core.ControllerParams(
+            recovery_enable=True, sheep_wait_enable=False,
+            recovery_hold_time=0.8, recovery_hold_time_early=0.8,
+            recovery_stuck_time=0.8, recovery_reverse_time=1.4,
+            recovery_cooldown=0.2, recovery_rear_check=True)
+        ctrl = core.ControllerCore(self.mount, params)
+        pose = np.array([0.0, 0.0, 0.0])
+        blocked_cloud = inverse_mount_points(blocked, self.mount)
+        open_cloud = inverse_mount_points(open_, self.mount)
+        spinning = False
+        cancelled = None
+        for i in range(80):
+            t = 0.2 * i
+            cloud = blocked_cloud if not spinning else open_cloud
+            v, w = ctrl.process(cloud, t, pose=pose, path_distance=120.0)
+            if ctrl.last_debug.get("esc") == 1 and abs(w) > 0.06:
+                spinning = True
+            if ctrl.last_debug.get("escx") == 1:
+                cancelled = (t, v, w)
+                break
+        self.assertIsNotNone(cancelled, "planner gap never cancelled the spin")
+        _t, v, w = cancelled
+        self.assertGreater(v, 0.0, "forward command must be handed back")
+        self.assertEqual(ctrl._escape_until, None)
+        self.assertEqual(ctrl._escape_omega, 0.0)
+        self.assertEqual(ctrl._rb_streak, 0)
+        # Follow-up frames: plain corridor driving, no leftover spin/hold.
+        for i in range(3):
+            t2 = _t + 0.2 * (i + 1)
+            v2, w2 = ctrl.process(open_cloud, t2, pose=pose, path_distance=120.0)
+            self.assertGreater(v2, 0.0)
+            self.assertLessEqual(v2 + self.params.k_outer_wheel * abs(w2),
+                                 self.params.max_speed + 1e-6)
+            self.assertEqual(ctrl.last_debug.get("esc", 0), 0)
+            self.assertEqual(ctrl.last_debug.get("escx", 0), 0)
+
+    def test_spin_escape_sees_rear_sector_obstacles_101_180(self):
+        # The old spin-side check (side_distances: 15-100 deg, x > 0.10)
+        # ignored obstacles at 101-180 deg. With a 105 deg / 0.4 m obstacle
+        # on the left and a 0.5 m wall on the right, the freer sweep side is
+        # the right one (right sector min 0.5 m vs left 0.4 m): the bounded
+        # spin must turn right. The mirrored scene must spin left.
+        rear = [[-0.30, 0.0, 0.6], [-0.32, 0.12, 0.6]]
+        ground = make_ground_cloud(
+            np.arange(0.9, 8.1, 0.5), np.arange(-2.0, 2.1, 0.5))
+        params = core.ControllerParams(
+            recovery_enable=True, sheep_wait_enable=False,
+            recovery_hold_time=0.8, recovery_hold_time_early=0.8,
+            recovery_stuck_time=0.8, recovery_reverse_time=1.4,
+            recovery_cooldown=0.2, recovery_rear_check=True)
+
+        def first_spin(ring_angs, extra):
+            pts = rear + extra
+            for ang in ring_angs:
+                for radius in (0.5, 0.7, 0.85):
+                    pts.append([radius * math.cos(ang),
+                                radius * math.sin(ang), 0.6])
+            ctrl = core.ControllerCore(self.mount, params)
+            cloud = inverse_mount_points(
+                np.vstack((np.array(pts), ground)), self.mount)
+            prev_esc = False
+            for i in range(80):
+                t = 0.2 * i
+                v, w = ctrl.process(
+                    cloud, t, pose=np.array([0.0, 0.0, 0.0]),
+                    path_distance=120.0)
+                esc = ctrl.last_debug.get("esc") == 1 and abs(w) > 0.06
+                if esc and not prev_esc:
+                    return v, w
+                prev_esc = esc
+            raise AssertionError("no escape spin observed")
+
+        # 105 deg obstacle 0.4 m out (left rear sector): right sector min is
+        # 0.5 m, so the sweep must prefer the right side (w < 0).
+        left_rear = [[0.4 * math.cos(math.radians(105)),
+                     0.4 * math.sin(math.radians(105)), 0.6]]
+        v, w = first_spin(np.linspace(-math.pi / 2, 0.0, 18, endpoint=False),
+                         left_rear)
+        self.assertEqual(v, 0.0)
+        self.assertLess(w, 0.0, "105 deg obstacle must count as left clearance")
+        # Mirrored: -105 deg obstacle on the right -> spin left (w > 0).
+        right_rear = [[0.4 * math.cos(math.radians(-105)),
+                      0.4 * math.sin(math.radians(-105)), 0.6]]
+        v, w = first_spin(np.linspace(0.0, math.pi / 2, 18, endpoint=False),
+                          right_rear)
+        self.assertEqual(v, 0.0)
+        self.assertGreater(w, 0.0, "-105 deg obstacle must count as right")
+
+    def test_repeated_escapes_alternate_in_hard_deadlock(self):
+        # True hard deadlock: the same static front+rear block with a clearly
+        # freer left side. The first escapes chase the freer side, but after
+        # escape_max_repeats consecutive spins no orientation wins, so further
+        # escapes must alternate direction instead of repeating the identical
+        # freer-side spin forever.
+        ring = []
+        for ang in np.linspace(-math.pi / 2, math.pi / 2, 36, endpoint=False):
+            for radius in (0.5, 0.7, 0.85):
+                ring.append([radius * math.cos(ang), radius * math.sin(ang), 0.6])
+        rear = [[-0.30, 0.0, 0.6], [-0.32, 0.12, 0.6]]
+        right_wall = [[x, -0.35, 0.6] for x in np.arange(0.3, 6.1, 0.5)]
+        ground = make_ground_cloud(
+            np.arange(0.9, 8.1, 0.5), np.arange(-2.0, 2.1, 0.5))
+        params = core.ControllerParams(
+            recovery_enable=True, sheep_wait_enable=False,
+            recovery_hold_time=0.4, recovery_hold_time_early=0.4,
+            recovery_stuck_time=0.4, recovery_reverse_time=1.4,
+            recovery_cooldown=0.1, recovery_rear_check=True,
+            escape_spin_time=0.4, escape_after_rb=2,
+            escape_max_repeats=3)
+        ctrl = core.ControllerCore(self.mount, params)
+        cloud = inverse_mount_points(
+            np.vstack((np.array(ring + rear + right_wall), ground)),
+            self.mount)
+        spins = []
+        prev_esc = False
+        for i in range(80):
+            t = 0.2 * i
+            v, w = ctrl.process(
+                cloud, t, pose=np.array([0.0, 0.0, 0.0]), path_distance=120.0)
+            esc = ctrl.last_debug.get("esc") == 1 and abs(w) > 0.06
+            if esc and not prev_esc:
+                spins.append((t, v, w))
+                if len(spins) == 6:
+                    break
+            prev_esc = esc
+        self.assertEqual(len(spins), 6, "hard deadlock never cycled enough")
+        # Escapes 1-3 chase the freer (left) side, then alternate:
+        # + + + - + -
+        self.assertGreater(spins[0][2], 0.0)
+        self.assertGreater(spins[1][2], 0.0)
+        self.assertGreater(spins[2][2], 0.0)
+        self.assertLess(spins[3][2], 0.0,
+                       "escape after the cap must flip direction")
+        self.assertGreater(spins[4][2], 0.0)
+        self.assertLess(spins[5][2], 0.0)
+        for _t, _v, w in spins:
+            self.assertAlmostEqual(abs(w), params.escape_spin_rate, delta=1e-9)
+
+    def test_sheep_wait_resets_rb_streak(self):
+        # The blocked scene aborts one reverse (rb, streak 1) before a crossing
+        # sheep latches the wait early-return. The wait stop is not a
+        # front+rear dead end: the streak must be cleared there, otherwise it
+        # survives the wait and fires the spin escape one cycle early.
+        ring = []
+        for ang in np.linspace(-math.pi / 2, math.pi / 2, 36, endpoint=False):
+            for radius in (0.5, 0.7, 0.85):
+                ring.append([radius * math.cos(ang), radius * math.sin(ang), 0.6])
+        rear = [[-0.30, 0.0, 0.6], [-0.32, 0.12, 0.6]]
+        ground = make_ground_cloud(
+            np.arange(0.9, 8.1, 0.5), np.arange(-2.0, 2.1, 0.5))
+        blocked = np.vstack((np.array(ring), np.array(rear), ground))
+        xs = np.arange(-0.25, 0.26, 0.1)
+        ys = np.arange(-0.5, 0.51, 0.1)
+        sheep = np.array([[x + 5.5, y, 0.70] for x in xs for y in ys])
+        with_sheep = np.vstack((blocked, sheep))
+        blocked_cloud = inverse_mount_points(blocked, self.mount)
+        sheep_cloud = inverse_mount_points(with_sheep, self.mount)
+        params = core.ControllerParams(
+            recovery_enable=True, recovery_hold_time=0.8,
+            recovery_hold_time_early=0.8, recovery_stuck_time=0.8,
+            recovery_cooldown=0.2, recovery_rear_check=True,
+            escape_enable=True, escape_after_rb=2,
+            sheep_min_path=0.0, sheep_wait_enable=True,
+            sheep_min_hold=0.0, sheep_clear_time=0.6)
+        ctrl = core.ControllerCore(self.mount, params)
+        pose = np.array([0.0, 0.0, 0.0])
+        saw_rb = False
+        for i in range(40):
+            t = 0.2 * i
+            cloud = blocked_cloud if not saw_rb else sheep_cloud
+            v, w = ctrl.process(cloud, t, pose=pose, path_distance=100.0)
+            if ctrl.last_debug.get("rb") == 1:
+                saw_rb = True
+            if ctrl.last_debug.get("shw") == 1:
+                self.assertLessEqual(ctrl._rb_streak, 0,
+                                     "streak must not survive the sheep wait")
+                break
+        self.assertTrue(saw_rb, "no rear-abort cycle before the sheep latch")
+        self.assertEqual(ctrl.last_debug.get("shw"), 1)
+        self.assertEqual(v, 0.0)
+        self.assertEqual(ctrl._rb_streak, 0)
+
+    def test_orbit_reverse_path_resets_and_accumulates_escape_streak(self):
+        # Orbit-stuck detection feeds the same reverse path as the blocked
+        # corridor. A rear-checked reverse that actually runs must reset the
+        # escape streak (no escape); rear-lidar aborts must accumulate it
+        # until the bounded spin fires.
+        corridor = np.vstack((
+            [[x, 1.5, 1.0] for x in np.arange(1.0, 8.0, 0.5)],
+            [[x, -1.5, 1.0] for x in np.arange(1.0, 8.0, 0.5)],
+            make_ground_cloud(np.arange(0.5, 8.1, 0.5),
+                               np.arange(-2.0, 2.1, 0.5)),
+        ))
+        params = core.ControllerParams(
+            recovery_enable=True, sheep_wait_enable=False,
+            recovery_orbit_window=3.0, recovery_orbit_radius=1.3,
+            recovery_orbit_yaw_enable=True, recovery_orbit_yaw_window=6.0,
+            recovery_cooldown=0.5, recovery_reverse_time=1.4,
+            recovery_rear_check=True)
+
+        def orbit_pose(t):
+            theta = 1.25 * t
+            return np.array(
+                [2.0 * math.sin(theta), 2.0 - 2.0 * math.cos(theta), theta])
+
+        # (a) Clear rear: reverses complete, streak stays 0, no escape.
+        open_cloud = inverse_mount_points(corridor, self.mount)
+        ctrl = core.ControllerCore(self.mount, params)
+        saw_reverse = False
+        for i in range(60):
+            t = 0.5 * i
+            v, w = ctrl.process(
+                open_cloud, t, pose=orbit_pose(t), path_distance=2.5 * t)
+            if ctrl.last_debug.get("rec") == 1 and v < 0.0:
+                saw_reverse = True
+            self.assertNotEqual(
+                ctrl.last_debug.get("esc"), 1,
+                "completed reverses on the orbit path must not escape")
+        self.assertTrue(saw_reverse)
+        self.assertEqual(ctrl._rb_streak, 0)
+        # (b) Rear blocked: every orbit reverse aborts (rb) and the streak
+        # accumulates until the bounded spin escape fires.
+        rear = [[-0.30, 0.0, 0.6], [-0.32, 0.12, 0.6]]
+        blocked_cloud = inverse_mount_points(
+            np.vstack((corridor, np.array(rear))), self.mount)
+        ctrl2 = core.ControllerCore(self.mount, params)
+        saw_rb = False
+        for i in range(60):
+            t = 0.5 * i
+            v, w = ctrl2.process(
+                blocked_cloud, t, pose=orbit_pose(t), path_distance=2.5 * t)
+            if ctrl2.last_debug.get("rb") == 1:
+                saw_rb = True
+            if ctrl2.last_debug.get("esc") == 1:
+                self.assertEqual(v, 0.0)
+                self.assertGreater(abs(w), 0.06)
+                self.assertGreaterEqual(ctrl2._rb_streak, 2)
+                break
+        self.assertTrue(saw_rb)
+        self.assertEqual(ctrl2.last_debug.get("esc"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

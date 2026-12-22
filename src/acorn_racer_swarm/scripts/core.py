@@ -114,6 +114,13 @@ class ControllerParams:
     escape_after_rb: int = 2
     escape_spin_time: float = 0.8
     escape_spin_rate: float = 1.6
+    # True hard deadlock cap: after this many consecutive bounded spins the
+    # dead end is clearly not escapable by orientation alone (the robot
+    # never drove forward or reversed between spins), so further escapes
+    # alternate the spin direction instead of always chasing the freer
+    # side, which would repeat the identical spin forever. The counter
+    # resets whenever the robot drives forward again or starts a reverse.
+    escape_max_repeats: int = 3
 
 
 def rotation_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
@@ -279,6 +286,35 @@ def side_distances(
     forward = (ox > 0.10) & (np.abs(ang) <= params.side_fov_deg)
     left_mask = forward & (ang >= params.side_angle_deg)
     right_mask = forward & (ang <= -params.side_angle_deg)
+    left = float(dist[left_mask].min()) if np.any(left_mask) else params.max_range
+    right = float(dist[right_mask].min()) if np.any(right_mask) else params.max_range
+    return left, right
+
+
+def rotational_clearances(
+    obstacles: np.ndarray,
+    params: ControllerParams,
+) -> tuple[float, float]:
+    """Nearest obstacle distance on the full left/right in-place spin sectors.
+
+    Each side spans ``side_angle_deg``..180 deg (rear included) without the
+    ``x > 0.10`` forward gate of :func:`side_distances`: the bounded spin
+    sweeps its nose through the 101-180 deg rear sector, so an obstacle at
+    e.g. 105 deg / 1 m must influence the sweep-side choice. The
+    direct-rear corridor (x <= -0.08, |y| <= rear half width) is common to
+    both sweep directions -- it is exactly what the rear reverse check
+    handles -- and is excluded from both minima so a rear wall does not bias
+    the choice.
+    """
+    if obstacles.size == 0:
+        return params.max_range, params.max_range
+    ox = obstacles[:, 0]
+    oy = obstacles[:, 1]
+    dist = np.hypot(ox, oy)
+    ang = np.degrees(np.arctan2(oy, ox))
+    rear_band = (ox <= -0.08) & (np.abs(oy) <= params.recovery_rear_half_width_m)
+    left_mask = (ang >= params.side_angle_deg) & ~rear_band
+    right_mask = (ang <= -params.side_angle_deg) & ~rear_band
     left = float(dist[left_mask].min()) if np.any(left_mask) else params.max_range
     right = float(dist[right_mask].min()) if np.any(right_mask) else params.max_range
     return left, right
@@ -549,24 +585,39 @@ class ControllerCore:
         After ``p.escape_after_rb`` consecutive blocked holds whose reverse was
         aborted by the rear lidar check, command a bounded in-place spin
         (zero linear, angular toward the side with the larger clearance) for
-        ``p.escape_spin_time`` seconds. Odometry histories and heading memory
-        are cleared so the retry starts clean. Returns True when an escape was
-        started; the caller must command ``(0.0, self._escape_omega)``.
+        ``p.escape_spin_time`` seconds. The sweep side is chosen from the full
+        15-180 deg side sectors (:func:`rotational_clearances`), so rear-sector
+        obstacles at 101-180 deg count instead of being ignored. After
+        ``p.escape_max_repeats`` consecutive spins (a true hard deadlock where
+        no orientation wins) the direction alternates every cycle instead of
+        repeating the identical freer-side spin forever. Odometry histories
+        and heading memory are cleared so the retry starts clean. Returns True
+        when an escape was started; the caller must command
+        ``(0.0, self._escape_omega)``.
         """
         self._rb_streak += 1
         if not (p.escape_enable and self._rb_streak >= p.escape_after_rb):
             return False
-        left, right = side_distances(obstacles, p)
-        diff = left - right
-        if diff > 1e-6:
-            omega = p.escape_spin_rate        # more room left: spin left
-        elif diff < -1e-6:
-            omega = -p.escape_spin_rate       # more room right: spin right
-        else:
-            # Symmetric dead end: alternate the spin direction so we never
-            # repeat an identical spin forever.
+        left, right = rotational_clearances(obstacles, p)
+        if self._escape_count >= p.escape_max_repeats:
+            # True hard deadlock: no orientation keeps winning, so alternate
+            # the spin direction every cycle instead of chasing the same
+            # freer side forever.
             omega = (p.escape_spin_rate
-                     if (self._escape_count & 1) == 0 else -p.escape_spin_rate)
+                     if (self._escape_count & 1) == 0
+                     else -p.escape_spin_rate)
+        else:
+            diff = left - right
+            if diff > 1e-6:
+                omega = p.escape_spin_rate        # more room left: spin left
+            elif diff < -1e-6:
+                omega = -p.escape_spin_rate       # more room right: spin right
+            else:
+                # Symmetric dead end: alternate the spin direction so we
+                # never repeat an identical spin forever.
+                omega = (p.escape_spin_rate
+                         if (self._escape_count & 1) == 0
+                         else -p.escape_spin_rate)
         self._escape_count += 1
         self._escape_omega = float(np.clip(
             omega, -p.max_turn_rate, p.max_turn_rate))
@@ -641,6 +692,10 @@ class ControllerCore:
             self.last_command = (0.0, 0.0)
             self.last_debug["shw"] = 1
             self._zero_since = None
+            # The stop is for a crossing body, not a front+rear dead end:
+            # drop the aborted-reverse streak so it cannot survive the wait
+            # and trigger the spin escape one cycle early on resume.
+            self._rb_streak = 0
             self.last_debug["rec"] = 0
             return self.last_command
         self.last_debug.setdefault("shw", 0)
@@ -658,6 +713,7 @@ class ControllerCore:
                         self._escape_until = None
                         self._escape_omega = 0.0
                         self._rb_streak = 0
+                        self._escape_count = 0
                         self._zero_since = None
                         self._recovery_hold_until = None
                         self._recovery_hold_done = False
@@ -705,6 +761,7 @@ class ControllerCore:
                         return self.last_command
                     self._recovery_until = min(self._recovery_until, now + budget)
                     self._rb_streak = 0
+                    self._escape_count = 0
                     self.last_command = (-p.recovery_reverse_speed, 0.0)
                     self.last_debug["rec"] = 1
                     self.last_debug["rn"] = self._recovery_count
@@ -750,6 +807,7 @@ class ControllerCore:
                         return self.last_command
                     self._recovery_until = now + budget
                     self._rb_streak = 0
+                    self._escape_count = 0
                     self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
                     self._recovery_count += 1
                     self._zero_since = None
@@ -798,7 +856,14 @@ class ControllerCore:
             else:
                 self._zero_since = None
                 self._recovery_hold_done = False
-                self._rb_streak = 0
+                if not orbit_stuck:
+                    # The planner found a forward gap: the blocked-hold /
+                    # aborted-reverse bookkeeping is stale. While orbiting a
+                    # hazard the forward command stays high even though the
+                    # robot makes no progress, so let the streak and the
+                    # escape counter accumulate there instead.
+                    self._rb_streak = 0
+                    self._escape_count = 0
             if orbit_stuck and now >= self._recovery_cooldown_until:
                 budget = self._reverse_budget(obstacles, p)
                 if budget <= 0.0:
@@ -813,6 +878,7 @@ class ControllerCore:
                     return self.last_command
                 self._recovery_until = now + budget
                 self._rb_streak = 0
+                self._escape_count = 0
                 self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
                 self._recovery_count += 1
                 self._zero_since = None
@@ -846,6 +912,7 @@ class ControllerCore:
                     return self.last_command
                 self._recovery_until = now + budget
                 self._rb_streak = 0
+                self._escape_count = 0
                 self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
                 self._recovery_count += 1
                 self._zero_since = None

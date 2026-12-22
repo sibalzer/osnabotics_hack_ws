@@ -61,9 +61,16 @@ Per lidar frame (`ControllerCore.process`):
    corridor band and caps/aborts reverse to the seen rear clearance. After
    repeated hold→reverse-abort cycles with the front still blocked and rear
    budget zero, the controller performs a bounded in-place spin escape
-   (0.8 s, 1.6 rad/s toward larger L/R clearance, alternating on ties,
-   cancelling immediately if the planner sees a forward gap) instead of an
-   endless hold loop. Odometry orbit detection combines the 3 s chord test (radius 1.3 m) with a
+   (0.8 s, 1.6 rad/s toward the side with the larger *full* side clearance —
+   the 15–180 deg sweep sectors, so rear-sector obstacles at 101–180 deg
+   count too — alternating on ties, and, after `escape_max_repeats=3`
+   consecutive spins in a true hard deadlock, alternating every cycle instead
+   of repeating the identical freer-side spin; it cancels immediately if the
+   planner sees a forward gap) instead of an endless hold loop. The same
+   abort→spin path applies to orbit-stuck reverses, where the
+   aborted-reverse streak only accumulates while the orbit persists (a
+   forward-driving command resets it, so a completed orbit reverse prevents
+   an escape). Odometry orbit detection combines the 3 s chord test (radius 1.3 m) with a
    6 s yaw-sweep detector for full-speed orbits of 1.2-4.0 m radius; reversing
    goes straight for 1.4 s, resets heading memory and repeats reverse cycles
    promptly (0.5 s cooldown).
@@ -87,7 +94,8 @@ Recovery uses `recovery_hold_time=9.0`, `recovery_hold_time_early=1.5`,
 `recovery_rear_half_width_m=0.25`, `recovery_rear_min_move_m=0.15`
 (reverse distance is capped to the seen rear clearance; less than 0.15 m
 available aborts it), escape constants `escape_enable=True`,
-`escape_after_rb=2`, `escape_spin_time=0.8`, `escape_spin_rate=1.6`, and
+`escape_after_rb=2`, `escape_spin_time=0.8`, `escape_spin_rate=1.6`,
+`escape_max_repeats=3`, and
 the yaw orbit
 band 1.2-4.0 m over 6 s. Legacy heading-grid parameters (`side_weight`,
 `continuity_weight`, `side_bias_deg`, `heading_step_deg`, `max_heading_deg`,
@@ -153,13 +161,16 @@ racer.launch.py`). Simulation settings live in
 
 ## Offline tests
 
-`python3 test/test_core.py` (numpy + unittest only; 26 tests) checks mount
+`python3 test/test_core.py` (numpy + unittest only; 31 tests) checks mount
 rotation, flat/sloped ground removal, obstacle detection on slopes, corridor
 centring/steering, blocked-corridor stop, curved corridor steering, command and
 outer-wheel bounds, left/right 4.5 m-radius hairpins, maize-row gap handling,
 crossing-sheep clustering/dynamic release/timeout/false-alarm rejection, sheep
 in a curve, rear-lidar reverse clearance capping/abort, front+rear static
-deadlock spin escape with planner-gap cancellation and freer-side direction,
+deadlock spin escape with planner-gap cancellation, freer-side direction from
+the full 15–180 deg sweep sectors (rear-sector 101–180 deg obstacles count),
+hard-deadlock repeat-escape alternation, sheep-wait rb-streak reset,
+orbit-path reverse reset/aborted-reverse escape accumulation,
 early-path hold shortening, and both
 in-place (3 s chord) and 2 m full-speed (6 s yaw sweep) orbit recovery, plus
 the 3.0 m/s straight cap with curvature/free-sight reduction and outer-wheel bound.
@@ -178,27 +189,6 @@ python3 tools/evaluate_submission.py --package acorn_racer_swarm \
 `time_limit`; `hidden_matrix.json` covers hidden-range stress cases (lengths
 600-1000 m, widths 0.8-1.8 m, curve densities 0.5-8, up to 180 deg hairpins,
 terrain 0-5 m, 1-2 border rows, 1-3 sheep, 1-3 moving spectators).
-
-`test/run_eval_resumable.py` wraps the batch tool for resumable dev loops: it
-evaluates the config's runs one single-run config at a time via
-`tools/evaluate_submission.py --skip-build`, each attempt in a fresh
-`docker compose run --rm sim` container (unique `--name`, wall timeout,
-`docker rm -f` cleanup on timeout) into its own `<report-dir>/run_<NN>/` dir.
-Existing valid reports are skipped - new nested `run_<NN>/run_1.json` or
-legacy flat `run_<N>.json` from earlier `evaluate_submission.py` series (re-run
-to resume after interruption); missing/invalid reports get up to 3 attempts,
-and every failed
-attempt is appended to `<report-dir>/eval_attempts.jsonl` (reason
-timeout/no_report/exit_code, exit code, elapsed, log tail). Exit 0 only when
-all runs have valid reports. Workspace must be populated and built
-(`--skip-build` is forced). Offline tests: `test/test_run_eval_resumable.py`.
-
-```bash
-python3 src/acorn_racer_swarm/test/run_eval_resumable.py \
-  --package acorn_racer_swarm \
-  --config src/acorn_racer_swarm/test/configs/dev_set.json \
-  --report-dir src/acorn_racer_swarm/test/results/dev_set
-```
 
 ## Validation matrix
 

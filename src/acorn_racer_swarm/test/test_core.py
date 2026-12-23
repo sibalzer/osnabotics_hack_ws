@@ -881,5 +881,329 @@ class ControllerCoreTests(unittest.TestCase):
         self.assertEqual(ctrl2.last_debug.get("esc"), 1)
 
 
+class LocalGroundModelTests(unittest.TestCase):
+    """Regression tests for the local 2.5D ground model.
+
+    A single 9 m plane misfits rolling terrain by metres and turns the
+    ground itself into a phantom obstacle floor; the per-cell min-z
+    envelope (``estimate_local_ground``) must suppress the terrain while
+    keeping real low obstacles (post, sheep, maize, bale) at their true
+    LOCAL height. The builders are self-contained duplicates of the
+    offline diag scenarios (robot frame, 0.35-9 m annulus, seed 20261223).
+    """
+
+    SEED = 20261223
+
+    # --- self-contained builders (robot frame) ---------------------------
+
+    @classmethod
+    def _rng(cls):
+        return np.random.default_rng(cls.SEED)
+
+    @classmethod
+    def _ground(cls, f=None, r_min=0.35, r_max=9.0, n_r=48, n_th=260,
+                noise=0.004):
+        """Annular ground returns radius r_min..r_max, z = f(x, y) or 0."""
+        rng = cls._rng()
+        rr = np.linspace(r_min, r_max, n_r)
+        th = np.linspace(0.0, 2.0 * np.pi, n_th, endpoint=False)
+        r, t = np.meshgrid(rr, th)
+        x = r * np.cos(t)
+        y = r * np.sin(t)
+        z = np.zeros_like(x) if f is None else f(x, y)
+        z = z + rng.normal(0.0, noise, size=x.shape)
+        return np.column_stack([x.ravel(), y.ravel(), z.ravel()])
+
+    @staticmethod
+    def _hill(x, y, cx, cy, amp, s):
+        return amp * np.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (s * s))
+
+    @staticmethod
+    def _rolling(x, y, amp):
+        return (
+            amp * 0.35 * np.sin(x * 1.1) * np.cos(y * 0.9)
+            + amp * 0.25 * np.cos(x + 1.3) * np.sin(1.4 * y + 0.7)
+            + amp * 0.30 * np.exp(-((x - 3.0) ** 2 + y ** 2) / 10.0)
+            - amp * 0.35 * np.exp(-((x + 4.0) ** 2 + (y - 2.0) ** 2) / 14.0))
+
+    @classmethod
+    def _post(cls, cloud, x, y, h, base=0.0, r=0.03, n=48):
+        """n disc returns rising 5 cm..h above ``base`` (absolute z)."""
+        rng = cls._rng()
+        ang = rng.uniform(0.0, 2.0 * np.pi, n)
+        rad = r * np.sqrt(rng.uniform(0.0, 1.0, n))
+        zz = rng.uniform(0.05, h, n) + base
+        return np.vstack([
+            cloud, np.column_stack([x + rad * np.cos(ang),
+                                    y + rad * np.sin(ang), zz])])
+
+    @classmethod
+    def _sheep(cls, cloud, ground, cx=2.5, cy=0.0, h0=0.55, h1=0.90,
+               xspan=0.6, yspan=0.7, n=500):
+        """Shell returns of a crossing body at (cx, cy): heights above the
+        local ground surface ``ground(x, y)``, not absolute z."""
+        rng = cls._rng()
+        u = rng.uniform(-1.0, 1.0, n)
+        v = rng.uniform(-1.0, 1.0, n)
+        keep = u * u + v * v <= 1.0
+        u, v = u[keep], v[keep]
+        n = u.size
+        rad = np.sqrt(rng.uniform(0.35, 1.0, n))
+        ang = rng.uniform(0.0, 2.0 * np.pi, n)
+        x = cx + 0.5 * xspan * rad * np.cos(ang)
+        y = cy + 0.5 * yspan * rad * np.sin(ang)
+        z = rng.uniform(h0, h1, n) + ground(x, y)
+        return np.vstack([cloud, np.column_stack([x, y, z])])
+
+    @classmethod
+    def _band(cls, cloud, ground, x0, x1, y0, y1, h0, h1, n=1200):
+        """Dense vertical returns in [x0, x1] x [y0, y1], heights above the
+        local ground surface ``ground(x, y)``."""
+        rng = cls._rng()
+        x = rng.uniform(x0, x1, n)
+        y = rng.uniform(y0, y1, n)
+        z = rng.uniform(h0, h1, n) + ground(x, y)
+        return np.vstack([cloud, np.column_stack([x, y, z])])
+
+    @classmethod
+    def _local_stats(cls, cloud):
+        """(gnd, h, obs): local model, per-point heights, obstacle (x, y)."""
+        gnd = core.estimate_local_ground(cloud)
+        if gnd is None:
+            return None, None, None
+        h = core.local_ground_heights(
+            cloud, gnd, core.ControllerParams().local_ground_surface_band)
+        x, y = cloud[:, 0], cloud[:, 1]
+        d = np.hypot(x, y)
+        m = (d >= 0.25) & (d <= 12.0) & (h >= 0.30) & (h <= 3.0)
+        obs = np.column_stack([x[m], y[m]])
+        return gnd, h, obs
+
+    # --- tests ------------------------------------------------------------
+
+    def test_flat_stays_clean(self):
+        cloud = self._ground()
+        gnd, h, obs = self._local_stats(cloud)
+        self.assertIsNotNone(gnd)
+        self.assertGreaterEqual(gnd["n_support"], 500)
+        self.assertLess(float(np.max(np.abs(h))), 0.30)
+        self.assertEqual(obs.shape[0], 0)
+
+    def test_misfit_selection_boundary(self):
+        # Flat terrain: the per-cell minima agree with the fitted plane, so
+        # the selection must keep the (bit-identical) plane path.
+        flat = self._ground()
+        cf = core.estimate_ground_plane(flat)
+        self.assertIsNotNone(cf)
+        self.assertLess(
+            core.plane_terrain_misfit(flat, cf),
+            core.ControllerParams().local_ground_planar_tol)
+        # Rolling 4 m terrain: the plane misfits far beyond the tolerance,
+        # so the local envelope must take over.
+        roll = self._ground(f=lambda x, y: self._rolling(x, y, 4.0))
+        cr = core.estimate_ground_plane(roll)
+        self.assertIsNotNone(cr)
+        self.assertGreater(
+            core.plane_terrain_misfit(roll, cr),
+            core.ControllerParams().local_ground_planar_tol)
+
+    def test_rolling_4m_terrain_suppressed(self):
+        cloud = self._ground(f=lambda x, y: self._rolling(x, y, 4.0))
+        gnd, h, obs = self._local_stats(cloud)
+        self.assertIsNotNone(gnd)
+        # The plane path flags 60%+ of this worst-case field as phantom
+        # obstacles; the local model must reduce that to a single-digit
+        # fraction (steep-crest residuals), and what survives must stay low.
+        frac = float(np.mean(h >= 0.30))
+        self.assertLess(frac, 0.08, "terrain still phantoms: %.1f%%" %
+                        (100.0 * frac))
+        if obs.shape[0]:
+            x, y = cloud[:, 0], cloud[:, 1]
+            m = (np.hypot(x, y) >= 0.25) & (h >= 0.30) & (h <= 3.0)
+            self.assertLess(float(np.percentile(h[m], 50)), 0.8)
+
+    def test_kuppe_post_detected_on_slope(self):
+        ground = lambda x, y: self._hill(x, y, 5.0, 0.0, 1.2, 2.5)
+        base = float(ground(np.array([3.0]), np.array([0.0]))[0])
+        cloud = self._ground(f=ground)
+        cloud = self._post(cloud, 3.0, 0.0, 0.5, base=base)
+        gnd, h, obs = self._local_stats(cloud)
+        self.assertIsNotNone(gnd)
+        # terrain away from the post is suppressed
+        self.assertLess(float(np.mean(h[:-48] >= 0.30)), 0.05)
+        # the post is detected at its true local height (0.05..0.5 m)
+        ph = h[-48:]
+        self.assertGreaterEqual(int(np.sum(ph >= 0.30)), 8)
+        self.assertGreaterEqual(float(np.max(ph)), 0.45)
+        self.assertLessEqual(float(np.max(ph)), 0.55)
+
+    def test_senke_1_2m_clean(self):
+        cloud = self._ground(
+            f=lambda x, y: -self._hill(x, y, 5.0, 0.0, 1.2, 2.5))
+        gnd, h, obs = self._local_stats(cloud)
+        self.assertIsNotNone(gnd)
+        self.assertLess(float(np.mean(h >= 0.30)), 0.02)
+
+    def test_hilltop_3m_clean(self):
+        cloud = self._ground(f=lambda x, y: self._hill(x, y, 0.0, 0.0, 3.0, 2.0))
+        gnd, h, obs = self._local_stats(cloud)
+        self.assertIsNotNone(gnd)
+        self.assertLess(float(np.mean(h >= 0.30)), 0.02)
+
+    def test_sheep_on_slope_detected(self):
+        ground = lambda x, y: self._hill(x, y, 5.0, 0.0, 1.2, 2.5)
+        cloud = self._ground(f=ground)
+        cloud = self._sheep(cloud, ground)
+        gnd, h, obs = self._local_stats(cloud)
+        self.assertIsNotNone(gnd)
+        x, y = cloud[:, 0], cloud[:, 1]
+        near = (np.abs(x - 2.5) <= 0.4) & (np.abs(y) <= 0.45) & (h >= 0.30)
+        self.assertGreaterEqual(int(np.sum(near)), 100)
+        med = float(np.median(h[near]))
+        self.assertGreaterEqual(med, 0.55)
+        self.assertLessEqual(med, 0.95)
+
+    def test_static_low_clutter_not_sheep_cluster(self):
+        # Real 1000 m capture evidence: two fixed-in-world clusters
+        # (cx~1.42/1.50, cy~0.40/-0.84, yspan~0.86-1.02 m, 51-56 pts,
+        # local heights 0.26-0.55 m) sat ~38 s without moving and without
+        # ever triggering shw/shsw; they were low static obstacles/maize
+        # fragments that the biased plane lifted to 0.49-0.85 m. With true
+        # local heights the crossing-sheep floor stays 0.55 m and these
+        # low clutter clusters must not fire a false crossing-sheep wait.
+        ground = lambda x, y: self._hill(x, y, 5.0, 0.0, 1.2, 2.5)
+        cloud = self._ground(f=ground)
+        cloud = self._sheep(cloud, ground, cx=1.42, cy=0.40,
+                            h0=0.26, h1=0.55, xspan=0.44, yspan=0.86,
+                            n=500)
+        gnd, h, obs = self._local_stats(cloud)
+        self.assertIsNotNone(gnd)
+        ctrl = core.ControllerCore(core.LidarMount(),
+                                   core.ControllerParams())
+        clusters = ctrl._find_sheep_clusters(cloud, None, h)
+        self.assertEqual(clusters, [])
+
+    def test_real_sheep_proxy_geometry_detected_on_terrain(self):
+        # Sheep model/proxy: 0.55 m wide x 1.0 m long across the lane,
+        # body returns 0.34-0.80 m above ground. The upper 0.55-0.80 m band
+        # is enough for the crossing-sheep cluster (>=28 pts, 5 cells,
+        # aspect >=1.55) when measured against the true local surface; the
+        # old plane path misses it on the Kuppe.
+        ground = lambda x, y: self._hill(x, y, 5.0, 0.0, 1.2, 2.5)
+        cloud = self._ground(f=ground)
+        cloud = self._sheep(cloud, ground, cx=2.5, cy=0.0,
+                            h0=0.34, h1=0.80, xspan=0.55, yspan=1.0,
+                            n=500)
+        gnd, h, obs = self._local_stats(cloud)
+        self.assertIsNotNone(gnd)
+        ctrl = core.ControllerCore(core.LidarMount(),
+                                   core.ControllerParams())
+        clusters = ctrl._find_sheep_clusters(cloud, None, h)
+        self.assertGreaterEqual(len(clusters), 1)
+        self.assertGreaterEqual(clusters[0]["n"], 150)
+        self.assertLessEqual(abs(clusters[0]["cx"] - 2.5), 0.25)
+        self.assertLessEqual(abs(clusters[0]["cy"]), 0.25)
+
+    def test_bare_rolling_hills_no_false_sheep_clusters(self):
+        # Terrain alone (no crossing body) must not form dense low sheep
+        # clusters under the local model, otherwise wait logic stalls hills.
+        cloud = self._ground(f=lambda x, y: self._rolling(x, y, 4.0))
+        gnd, h, obs = self._local_stats(cloud)
+        self.assertIsNotNone(gnd)
+        ctrl = core.ControllerCore(core.LidarMount(),
+                                   core.ControllerParams())
+        clusters = ctrl._find_sheep_clusters(cloud, None, h)
+        self.assertEqual(clusters, [])
+
+    def test_maize_row_on_slope_detected(self):
+        ground = lambda x, y: self._hill(x, y, 5.0, 0.0, 1.2, 2.5)
+        cloud = self._ground(f=ground)
+        cloud = self._band(cloud, ground, 2.5, 4.5, -0.4, 0.4, 0.8, 2.3,
+                           n=1500)
+        gnd, h, obs = self._local_stats(cloud)
+        self.assertIsNotNone(gnd)
+        x, y = cloud[:, 0], cloud[:, 1]
+        near = (x >= 2.4) & (x <= 4.6) & (np.abs(y) <= 0.45) & (h >= 0.30)
+        self.assertGreaterEqual(int(np.sum(near)), 500)
+        self.assertGreaterEqual(float(np.median(h[near])), 1.2)
+        self.assertGreaterEqual(float(np.max(h[near])), 2.0)
+
+    def test_bale_on_slope_top_detected(self):
+        ground = lambda x, y: self._hill(x, y, 5.0, 0.0, 1.2, 2.5)
+        cloud = self._ground(f=ground)
+        cloud = self._band(cloud, ground, 3.1, 4.0, 1.1, 1.9, 0.05, 1.2,
+                           n=700)
+        gnd, h, obs = self._local_stats(cloud)
+        self.assertIsNotNone(gnd)
+        x, y = cloud[:, 0], cloud[:, 1]
+        near = (x >= 3.0) & (x <= 4.1) & (y >= 1.0) & (y <= 2.0) \
+            & (h >= 0.30)
+        self.assertGreaterEqual(int(np.sum(near)), 300)
+        self.assertGreaterEqual(float(np.max(h[near])), 1.1)
+
+    def test_insufficient_support_falls_back_to_plane(self):
+        # Coarse 0.5 m grid: one return per cell, so no cell reaches the
+        # support threshold. The local model must refuse and the plane path
+        # (bit-identical to pre-local-model behaviour) must keep detecting
+        # the post at its true height.
+        cloud = make_ground_cloud(
+            np.arange(0.5, 8.1, 0.5), np.arange(-2.0, 2.1, 0.5))
+        cloud = self._post(cloud, 3.0, 0.0, 0.5)
+        self.assertIsNone(core.estimate_local_ground(cloud))
+        coeff = core.estimate_ground_plane(cloud)
+        self.assertIsNotNone(coeff)
+        obs = core.extract_obstacles(cloud, coeff, 12.0, 0.30, 3.0)
+        self.assertGreaterEqual(obs.shape[0], 8)
+
+    def test_nan_and_empty_rows_reject_or_mask(self):
+        self.assertIsNone(core.estimate_local_ground(np.empty((0, 3))))
+        nan_cloud = np.full((60, 3), np.nan)
+        self.assertIsNone(core.estimate_local_ground(nan_cloud))
+        # NaN rows must be masked, not poison the model: heights are finite
+        # everywhere and the clean flat ground stays clean.
+        mixed = np.vstack([self._ground(), np.full((37, 3), np.nan)])
+        gnd, h, obs = self._local_stats(mixed)
+        self.assertIsNotNone(gnd)
+        self.assertTrue(np.isfinite(h).all())
+        self.assertLess(float(np.max(np.abs(h))), 0.30)
+        self.assertEqual(obs.shape[0], 0)
+
+    def test_process_uses_local_model_on_rolling_terrain(self):
+        # Full controller path on rolling terrain:
+        # (a) even on the extreme 4 m field the local model is active
+        #     (last_debug["lgs"] > 0) and floods far less of the frame with
+        #     phantom returns than the plane path;
+        # (b) on the 2 m field (borderline, real-track-like) the local model
+        #     unblocks driving that the plane path stops dead on.
+        mount = core.LidarMount()
+        params = core.ControllerParams()
+        lidar4 = inverse_mount_points(
+            self._ground(f=lambda x, y: self._rolling(x, y, 4.0)), mount)
+        ctrl4 = core.ControllerCore(mount, params)
+        ctrl4.process(lidar4, 0.0, path_distance=50.0)
+        self.assertGreater(ctrl4.last_debug.get("lgs", 0), 0,
+                          "local model must be active on rolling terrain")
+        plane4 = core.ControllerCore(
+            mount, core.ControllerParams(local_ground_enable=False))
+        plane4.process(lidar4, 0.0, path_distance=50.0)
+        self.assertGreaterEqual(plane4.last_debug.get("n", 0), 2000,
+                                "plane path must flood the frame")
+        self.assertLess(ctrl4.last_debug.get("n", 10 ** 9),
+                        0.2 * plane4.last_debug.get("n", 1))
+
+        lidar2 = inverse_mount_points(
+            self._ground(f=lambda x, y: self._rolling(x, y, 2.0)), mount)
+        ctrl2 = core.ControllerCore(mount, params)
+        v, w = ctrl2.process(lidar2, 0.0, path_distance=50.0)
+        self.assertGreater(ctrl2.last_debug.get("lgs", 0), 0)
+        self.assertGreater(v, 0.0, "terrain phantoms must not block driving")
+        self.assertTrue(np.isfinite(w))
+        plane2 = core.ControllerCore(
+            mount, core.ControllerParams(local_ground_enable=False))
+        v_p, _ = plane2.process(lidar2, 0.0, path_distance=50.0)
+        self.assertEqual(v_p, 0.0,
+                         "plane path must still stop on the same field")
+
+
 if __name__ == "__main__":
     unittest.main()

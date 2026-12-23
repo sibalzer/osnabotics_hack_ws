@@ -121,6 +121,31 @@ class ControllerParams:
     # side, which would repeat the identical spin forever. The counter
     # resets whenever the robot drives forward again or starts a reverse.
     escape_max_repeats: int = 3
+    # --- local 2.5D ground model (sensor cloud only). On hilly terrain a
+    #     single 9 m plane misfits the surface by metres and turns the
+    #     terrain itself into a phantom obstacle floor; the per-cell
+    #     min-z envelope below measures heights against the true local
+    #     surface instead. The plane path stays as fallback. ---
+    local_ground_enable: bool = True
+    local_ground_range: float = 12.0
+    local_ground_cell: float = 0.5
+    local_ground_z_min: float = -12.0
+    local_ground_min_support_cells: int = 16
+    local_ground_support_points: int = 2
+    local_ground_fill_iters: int = 128
+    # A return within this vertical band above the lowest return of its own
+    # grid cell is terrain surface (slope top / roughness), not an obstacle.
+    local_ground_surface_band: float = 0.30
+    # The plane path (bit-identical to the single-plane behaviour) is kept
+    # while the terrain's per-cell ground minima agree with the fitted
+    # plane within this band (median |residual|, see
+    # plane_terrain_misfit). On flat ground the minima sit on the plane to
+    # within ~2 cm of sensor noise; on a sustained slope the min-in-cell fit
+    # biases the plane down-slope and the terrain surface rides 0.1-0.3 m
+    # above it (phantom floor). 0.08 m is 4-16x the flat noise floor and
+    # below the smallest measured slope misfit (0.09 m on real stall
+    # frames). Beyond it, the local envelope takes over.
+    local_ground_planar_tol: float = 0.08
 
 
 def rotation_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
@@ -206,25 +231,194 @@ def estimate_ground_plane(
     return coeff
 
 
+def estimate_local_ground(
+    points: np.ndarray,
+    max_range: float = 12.0,
+    cell_size: float = 0.5,
+    z_min: float = -12.0,
+    min_support_cells: int = 16,
+    support_points: int = 2,
+    n_fill: int = 128,
+) -> dict | None:
+    """Build a local 2.5D ground envelope from the lidar cloud (robot frame).
+
+    World-aligned ``cell_size`` grid over the ``max_range`` window
+    (``z >= z_min``): the lowest return of every cell and the (x, y) where
+    it sits (anchor), Jacobi fill of unsupported cells from their supported
+    neighbours, median 3x3 smoothing, and central-difference gradients. Each
+    cell then evaluates its surface as the local affine
+    ``z = g + gx (x - mx) + gy (y - my)``, which is exact on any plane, so
+    rolling terrain (mounds, dips, sustained slopes) is measured against the
+    true local surface instead of a single 9 m plane.
+
+    Returns ``None`` when fewer than ``min_support_cells`` cells hold at
+    least ``support_points`` returns; the caller then keeps the plane path.
+    """
+    if points.size == 0:
+        return None
+    finite = np.isfinite(points).all(axis=1)
+    x, y, z = points[:, 0], points[:, 1], points[:, 2]
+    d = np.hypot(x, y)
+    m = finite & (d >= 0.05) & (d <= max_range) & (z >= z_min)
+    x, y, z = x[m], y[m], z[m]
+    if x.size < min_support_cells:
+        return None
+    x0 = float(np.floor(x.min() / cell_size) * cell_size)
+    y0 = float(np.floor(y.min() / cell_size) * cell_size)
+    nx = min(int(np.ceil((x.max() - x0) / cell_size)) + 1, 90)
+    ny = min(int(np.ceil((y.max() - y0) / cell_size)) + 1, 90)
+    ix = np.clip(((x - x0) / cell_size).astype(np.int64), 0, nx - 1)
+    iy = np.clip(((y - y0) / cell_size).astype(np.int64), 0, ny - 1)
+    # Lowest return of every cell and the (x, y) where it sits (anchor).
+    order = np.lexsort((z, iy * nx + ix))
+    keys = (iy[order] * nx + ix[order]).astype(np.int64)
+    uniq_cells, first = np.unique(keys, return_index=True)
+    r = (uniq_cells // nx).astype(np.int64)
+    c = (uniq_cells % nx).astype(np.int64)
+    minidx = order[first]
+    gmin = np.full((ny, nx), np.inf)
+    gmin[r, c] = z[minidx]
+    mx = np.zeros((ny, nx))
+    my = np.zeros((ny, nx))
+    mx[r, c] = x[minidx]
+    my[r, c] = y[minidx]
+    cnt = np.zeros((ny, nx), dtype=np.int32)
+    np.add.at(cnt, (iy, ix), 1)
+    support = cnt >= support_points
+    n_support = int(support.sum())
+    if n_support < min_support_cells:
+        return None
+    # Jacobi fill: unsupported cells take the average of their supported
+    # neighbours, iterated until the fill has propagated across the window.
+    filled = gmin.copy()
+    for _ in range(n_fill):
+        nb = np.pad(filled, 1, mode="edge")
+        avg = (nb[1:-1, 2:] + nb[1:-1, :-2] + nb[2:, 1:-1] + nb[:-2, 1:-1]) / 4.0
+        filled = np.where(support, gmin, avg)
+    # Median 3x3 smoothing suppresses single-cell dips and spikes.
+    w = np.lib.stride_tricks.sliding_window_view(
+        np.pad(filled, 1, mode="edge"), (3, 3))
+    filled = np.median(w, axis=(-2, -1))
+    finite_cells = np.isfinite(filled)
+    if finite_cells.any() and not finite_cells.all():
+        filled = np.where(finite_cells, filled, filled[finite_cells].min())
+    # Unsupported cells anchor at their centre.
+    cx_c = x0 + (np.arange(nx) + 0.5) * cell_size
+    cy_c = y0 + (np.arange(ny) + 0.5) * cell_size
+    mx = np.where(support, mx, cx_c[None, :])
+    my = np.where(support, my, cy_c[:, None])
+    # Gradients (central differences, one-sided at borders).
+    gx = np.zeros_like(filled)
+    gy = np.zeros_like(filled)
+    if nx > 2:
+        gx[:, 1:-1] = (filled[:, 2:] - filled[:, :-2]) / (2.0 * cell_size)
+    if nx > 1:
+        gx[:, 0] = (filled[:, 1] - filled[:, 0]) / cell_size
+        gx[:, -1] = (filled[:, -1] - filled[:, -2]) / cell_size
+    if ny > 2:
+        gy[1:-1, :] = (filled[2:, :] - filled[:-2, :]) / (2.0 * cell_size)
+    if ny > 1:
+        gy[0, :] = (filled[1, :] - filled[0, :]) / cell_size
+        gy[-1, :] = (filled[-1, :] - filled[-2, :]) / cell_size
+    return dict(x0=x0, y0=y0, nx=nx, ny=ny, cell=cell_size, g=filled,
+                gmin=gmin, cnt=cnt, mx=mx, my=my, gx=gx, gy=gy,
+                min_pts=support_points, n_support=n_support)
+
+
+def local_ground_heights(
+    points: np.ndarray,
+    gnd: dict,
+    surface_band: float = 0.30,
+) -> np.ndarray:
+    """Per-point height above the local ground envelope from
+    :func:`estimate_local_ground`.
+
+    A return within ``surface_band`` above the lowest return of its own
+    supported cell is terrain surface (slope top / roughness): its height is
+    reported relative to that cell's lowest return, so it stays below the
+    ``min_height`` obstacle band. Isolated returns (sheep, maize, bales,
+    posts, cliff faces) are reported at their true local height.
+    """
+    finite = np.isfinite(points).all(axis=1)
+    x, y, z = points[:, 0], points[:, 1], points[:, 2]
+    cell = gnd["cell"]
+    xs = np.where(finite, x, 0.0)
+    ys = np.where(finite, y, 0.0)
+    ix = np.clip(((xs - gnd["x0"]) / cell).astype(np.int64), 0, gnd["nx"] - 1)
+    iy = np.clip(((ys - gnd["y0"]) / cell).astype(np.int64), 0, gnd["ny"] - 1)
+    gz = (gnd["g"][iy, ix]
+          + gnd["gx"][iy, ix] * (x - gnd["mx"][iy, ix])
+          + gnd["gy"][iy, ix] * (y - gnd["my"][iy, ix]))
+    h = np.where(finite, z - gz, 0.0)
+    own_min = gnd["gmin"][iy, ix]
+    supported = (gnd["cnt"][iy, ix] >= gnd["min_pts"]) & np.isfinite(own_min)
+    surf = supported & finite & (z <= own_min + surface_band)
+    return np.where(surf, z - own_min, h)
+
+
+def plane_terrain_misfit(
+    points: np.ndarray,
+    plane_coeff: np.ndarray | None,
+    ground_range: float = 9.0,
+    cell_size: float = 0.5,
+) -> float | None:
+    """Median |residual| of the per-cell ground minima vs the fitted plane.
+
+    Recomputes the same gated window the plane fit uses (``ground_range``,
+    ``-1.5 < z < 2.0``) and measures, for every cell's lowest return, how far
+    it sits from the plane. A small value means the terrain is locally
+    planar (walls are isolated protrusions the residual trim already
+    rejects); a large value means the surface rolls and the plane misfits.
+    Returns ``None`` when the plane is missing or support is insufficient.
+    """
+    if points.size == 0 or plane_coeff is None:
+        return None
+    x = points[:, 0]
+    y = points[:, 1]
+    z = points[:, 2]
+    d = np.hypot(x, y)
+    m = (d >= 0.35) & (d <= ground_range) & (z > -1.5) & (z < 2.0)
+    x, y, z = x[m], y[m], z[m]
+    if x.size < 16:
+        return None
+    ix = np.floor(x / cell_size).astype(np.int64)
+    iy = np.floor(y / cell_size).astype(np.int64)
+    key = ix * 100000 + (iy + 50000)
+    order = np.lexsort((z, key))
+    _, first = np.unique(key[order], return_index=True)
+    gmin = z[order[first]]
+    resid = (plane_coeff[0] * x[order[first]]
+              + plane_coeff[1] * y[order[first]]
+              + plane_coeff[2] - gmin)
+    return float(np.median(np.abs(resid)))
+
+
 def extract_obstacles(
     points: np.ndarray,
     plane_coeff: np.ndarray | None,
     max_range: float = 12.0,
     min_height: float = 0.30,
     max_height: float = 3.0,
+    ground_heights: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Return obstacle points (x, y) in the robot frame above local ground."""
+    """Return obstacle points (x, y) in the robot frame above local ground.
+
+    ``ground_heights`` (per-point height above the local ground model) is
+    used verbatim when given; otherwise the height is measured against the
+    fitted plane, or against z = 0 when no plane was fitted.
+    """
     if points.size == 0:
         return np.empty((0, 2))
     x = points[:, 0]
     y = points[:, 1]
     z = points[:, 2]
     dist = np.hypot(x, y)
-    if plane_coeff is None:
-        ground_z = np.zeros_like(z)
+    if ground_heights is not None:
+        height = ground_heights
+    elif plane_coeff is None:
+        height = z
     else:
-        ground_z = plane_coeff[0] * x + plane_coeff[1] * y + plane_coeff[2]
-    height = z - ground_z
+        height = z - (plane_coeff[0] * x + plane_coeff[1] * y + plane_coeff[2])
     mask = (
         (dist >= 0.25)
         & (dist <= max_range)
@@ -456,6 +650,7 @@ class ControllerCore:
         self.last_command = (0.0, 0.0)
         self.last_update_time: float | None = None
         self.good_ground_streak = 0
+        self.local_ground_cells = 0
         self.last_debug: dict = {}
         self._sheep_streak = 0
         self._sheep_waiting = False
@@ -485,6 +680,7 @@ class ControllerCore:
         self.last_command = (0.0, 0.0)
         self.last_update_time = None
         self.good_ground_streak = 0
+        self.local_ground_cells = 0
         self.last_debug = {}
         self._sheep_streak = 0
         self._sheep_waiting = False
@@ -676,16 +872,56 @@ class ControllerCore:
         else:
             self.ground_coeff = None
 
+        # Local 2.5D ground model (per-cell min-z envelope): the height
+        # reference on hilly terrain. The plane path (bit-identical to the
+        # single-plane behaviour) stays in force while the local cell
+        # minima agree with the fitted plane within
+        # ``local_ground_planar_tol``; when the surface rolls and the plane
+        # misfits, the local envelope takes over. If the cloud lacks ground
+        # support (see estimate_local_ground) the plane path stays in force.
+        ground_heights = None
+        gnd = None
+        if p.local_ground_enable:
+            if coeff is None:
+                use_local = True
+            else:
+                misfit = plane_terrain_misfit(
+                    robot_pts, coeff,
+                    ground_range=p.ground_range,
+                    cell_size=p.ground_cell_size,
+                )
+                use_local = (misfit is None
+                              or misfit > p.local_ground_planar_tol)
+            if use_local:
+                gnd = estimate_local_ground(
+                    robot_pts,
+                    max_range=p.local_ground_range,
+                    cell_size=p.local_ground_cell,
+                    z_min=p.local_ground_z_min,
+                    min_support_cells=p.local_ground_min_support_cells,
+                    support_points=p.local_ground_support_points,
+                    n_fill=p.local_ground_fill_iters,
+                )
+                if gnd is not None:
+                    ground_heights = local_ground_heights(
+                        robot_pts, gnd, p.local_ground_surface_band)
+        self.local_ground_cells = (
+            int(gnd["n_support"]) if gnd is not None else 0)
+
         obstacles = extract_obstacles(
             robot_pts,
             self.ground_coeff,
             max_range=p.max_range,
             min_height=p.min_height,
             max_height=p.max_height,
+            ground_heights=ground_heights,
         )
         command = self._command_from_obstacles(obstacles, now)
+        # Keep the local-model telemetry across the planner's debug rebuild.
+        self.last_debug["lgs"] = self.local_ground_cells
         if p.sheep_wait_enable and self._update_sheep_wait(
-            robot_pts, self.ground_coeff, now, float(path_distance)
+            robot_pts, self.ground_coeff, now, float(path_distance),
+            ground_heights=ground_heights
         ):
             # A crossing sheep blocks the corridor: wait until the body clears
             # the lane (or timeout); keep heading memory so we can resume.
@@ -926,7 +1162,10 @@ class ControllerCore:
         return command
 
     def _find_sheep_clusters(
-        self, robot_pts: np.ndarray, plane: np.ndarray | None
+        self,
+        robot_pts: np.ndarray,
+        plane: np.ndarray | None,
+        ground_heights: np.ndarray | None = None,
     ) -> list[dict]:
         """Cluster low/dense obstacle returns shaped like a crossing sheep."""
         p = self.params
@@ -935,11 +1174,12 @@ class ControllerCore:
         x = robot_pts[:, 0]
         y = robot_pts[:, 1]
         z = robot_pts[:, 2]
-        if plane is not None:
-            gz = plane[0] * x + plane[1] * y + plane[2]
+        if ground_heights is not None:
+            height = ground_heights
+        elif plane is not None:
+            height = z - (plane[0] * x + plane[1] * y + plane[2])
         else:
-            gz = np.zeros_like(z)
-        height = z - gz
+            height = z
         mask = (
             (x >= 1.2) & (x <= 10.5) & (np.abs(y) <= 3.2)
             & (height >= p.sheep_min_height) & (height <= p.sheep_max_height)
@@ -1013,9 +1253,10 @@ class ControllerCore:
         plane: np.ndarray | None,
         now: float,
         path_distance: float,
+        ground_heights: np.ndarray | None = None,
     ) -> bool:
         p = self.params
-        clusters = self._find_sheep_clusters(robot_pts, plane)
+        clusters = self._find_sheep_clusters(robot_pts, plane, ground_heights)
         # Trigger only when the crossing body is near the lane centre and
         # ahead but not already touching the robot (hay/wall clusters at
         # very close range are static obstacles, not crossing sheep).

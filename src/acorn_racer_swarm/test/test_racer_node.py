@@ -58,6 +58,36 @@ class ClockType(enum.Enum):
     ROS_TIME = 3
 
 
+class ReliabilityPolicy(enum.Enum):
+    RELIABLE = 1
+    BEST_EFFORT = 2
+
+
+class HistoryPolicy(enum.Enum):
+    KEEP_LAST = 1
+    KEEP_ALL = 2
+
+
+class DurabilityPolicy(enum.Enum):
+    VOLATILE = 1
+    TRANSIENT_LOCAL = 2
+
+
+class QoSProfile:
+    def __init__(self, depth=10, history=None, reliability=None,
+                 durability=None):
+        self.depth = depth
+        self.history = history
+        self.reliability = reliability
+        self.durability = durability
+
+
+SENSOR_QOS = QoSProfile(
+    depth=5, history=HistoryPolicy.KEEP_LAST,
+    reliability=ReliabilityPolicy.BEST_EFFORT,
+    durability=DurabilityPolicy.VOLATILE)
+
+
 class Clock:
     def __init__(self, clock_type=ClockType.STEADY_TIME):
         self.clock_type = clock_type
@@ -136,6 +166,9 @@ class FakeNode:
             self._sim_time_s = 1798024695.0
         if not hasattr(self, "_context"):
             self._context = SimpleNamespace()
+        if not hasattr(self, "_pub_infos"):
+            self._pub_infos = [SimpleNamespace(qos_profile=SimpleNamespace(
+                reliability=ReliabilityPolicy.RELIABLE))]
 
     # -- introspection helpers used by the tests ---------------------------
     @property
@@ -173,6 +206,13 @@ class FakeNode:
         sub = SimpleNamespace(topic=topic, callback=callback, qos=qos)
         self._subs.append(sub)
         return sub
+
+    def destroy_subscription(self, sub):
+        if sub in self._subs:
+            self._subs.remove(sub)
+
+    def get_publishers_info_by_topic(self, topic):
+        return list(self._pub_infos)
 
     def create_timer(self, period, callback, callback_group=None,
                      clock=None, autostart=True):
@@ -250,7 +290,11 @@ def install_fakes():
     fakes["rclpy.node"] = _module("rclpy.node", Node=FakeNode)
     fakes["rclpy.qos"] = _module(
         "rclpy.qos",
-        qos_profile_sensor_data=SimpleNamespace(depth=1, best_effort=True),
+        qos_profile_sensor_data=SENSOR_QOS,
+        QoSProfile=QoSProfile,
+        ReliabilityPolicy=ReliabilityPolicy,
+        HistoryPolicy=HistoryPolicy,
+        DurabilityPolicy=DurabilityPolicy,
     )
     fakes["rclpy.timer"] = _module("rclpy.timer", Timer=Timer)
     fakes["rclpy.executors"] = _module(
@@ -581,6 +625,59 @@ class LogThrottleUsesMonotonicTests(unittest.TestCase):
         self.assertGreaterEqual(
             node.logger.count(level="info", contains="cmd=("), 1
         )
+
+
+class CloudQoSReliableDepth1Tests(unittest.TestCase):
+    """The Gazebo bridge offers RELIABLE; best effort loses clouds."""
+
+    def test_cloud_subscription_is_reliable_depth1_volatile(self):
+        node = make_racer()
+        sub = node.cloud_sub
+        self.assertEqual(sub.topic, "/ouster/points")
+        self.assertEqual(sub.qos.depth, 1)
+        self.assertEqual(sub.qos.history, HistoryPolicy.KEEP_LAST)
+        self.assertEqual(sub.qos.reliability, ReliabilityPolicy.RELIABLE)
+        self.assertEqual(sub.qos.durability, DurabilityPolicy.VOLATILE)
+        self.assertEqual(node._cloud_qos_mode, "reliable")
+
+    def test_reliable_publisher_keeps_reliable_subscription(self):
+        node = make_racer()
+        fire_timer(node, times=2)
+        self.assertEqual(node._cloud_qos_mode, "reliable")
+        cloud_subs = [s for s in node.subs if s.topic == "/ouster/points"]
+        self.assertEqual(len(cloud_subs), 1)
+
+    def test_best_effort_publisher_falls_back_to_one_best_effort_sub(self):
+        node = make_racer(overrides={"cloud_qos_fallback_s": 0.01})
+        node._pub_infos = [SimpleNamespace(qos_profile=SimpleNamespace(
+            reliability=ReliabilityPolicy.BEST_EFFORT))]
+        old = node.cloud_sub
+        old_cb = old.callback
+        fire_timer(node, times=1)
+        self.assertEqual(node._cloud_qos_mode, "best_effort")
+        cloud_subs = [s for s in node.subs if s.topic == "/ouster/points"]
+        self.assertEqual(len(cloud_subs), 1)
+        self.assertIsNot(cloud_subs[0], old)
+        self.assertEqual(cloud_subs[0].qos.reliability,
+                         ReliabilityPolicy.BEST_EFFORT)
+        # A stale callback queued on the removed reliable subscription is
+        # dropped (epoch guard): never two cloud subscribers process.
+        before = node._received
+        old_cb(PointCloud2(stamp_s=1798024700.0))
+        self.assertEqual(node._received, before)
+
+    def test_silent_reliable_stream_also_falls_back(self):
+        node = make_racer(overrides={"cloud_qos_fallback_s": 0.01})
+        good_cloud_decoder()
+        t0 = 1798024700.0
+        feed(node, clouds=[t0])
+        self.assertEqual(node._received, 1)
+        node._last_cloud_wall = time.monotonic() - 999.0
+        node._qos_check_wall = 0.0
+        fire_timer(node, times=1)
+        self.assertEqual(node._cloud_qos_mode, "best_effort")
+        self.assertEqual(
+            len([s for s in node.subs if s.topic == "/ouster/points"]), 1)
 
 
 if __name__ == "__main__":

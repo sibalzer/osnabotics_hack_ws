@@ -14,7 +14,8 @@ from nav_msgs.msg import Odometry
 from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import (DurabilityPolicy, HistoryPolicy, QoSProfile,
+                       ReliabilityPolicy, qos_profile_sensor_data)
 from sensor_msgs.msg import Imu, PointCloud2
 from sensor_msgs_py import point_cloud2
 
@@ -88,10 +89,22 @@ class SwarmRacer(Node):
                 self, enabled=True)
             self._debug_pub.create_publishers()  # NO TF, never live
 
+        # Cloud subscription QoS: the Gazebo bridge publisher offers RELIABLE,
+        # KEEP_LAST depth 10.  Best effort loses large (multi-fragment) cloud
+        # messages under load; reliable depth 1 receives the stream.  A
+        # reliable subscriber receives nothing from a best-effort publisher,
+        # so a guarded watchdog switches to best effort when the discovered
+        # publisher is not reliable (or the reliable stream goes silent).
+        # The epoch closure drops any stale queued callback from the removed
+        # subscription: two cloud subscriptions never process at once.
+        self._cloud_qos_fallback_s = float(
+            self.declare_parameter("cloud_qos_fallback_s", 2.0).value)
+        self._cloud_qos_mode = "reliable"
+        self._cloud_sub_epoch = 0
+        self._qos_check_wall = 0.0
+        self._qos_no_rel_wall = None
         self.cmd_pub = self.create_publisher(Twist, "/cmd_vel", 10)
-        self.cloud_sub = self.create_subscription(
-            PointCloud2, "/ouster/points", self._cloud_callback, qos_profile_sensor_data
-        )
+        self.cloud_sub = self._create_cloud_subscription(reliable=True)
         self.odom_sub = self.create_subscription(
             Odometry, "/odom", self._odom_callback, qos_profile_sensor_data
         )
@@ -161,6 +174,108 @@ class SwarmRacer(Node):
         """
         steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
         return self.create_timer(period, callback, clock=steady_clock)
+
+    def _create_cloud_subscription(self, *, reliable: bool):
+        """Create (or re-create) the single cloud subscription.
+
+        The callback closure carries the epoch; callbacks queued on the
+        destroyed subscription are dropped after a mode switch, so two cloud
+        subscriptions never process concurrently.
+        """
+        if reliable:
+            qos = QoSProfile(
+                depth=1,
+                history=HistoryPolicy.KEEP_LAST,
+                reliability=ReliabilityPolicy.RELIABLE,
+                durability=DurabilityPolicy.VOLATILE,
+            )
+        else:
+            qos = qos_profile_sensor_data
+        self._cloud_sub_epoch += 1
+        epoch = self._cloud_sub_epoch
+
+        def _guarded_cloud(msg, _epoch=epoch):
+            if _epoch != self._cloud_sub_epoch:
+                return
+            self._cloud_callback(msg)
+
+        return self.create_subscription(
+            PointCloud2, "/ouster/points", _guarded_cloud, qos)
+
+    def _switch_cloud_to_best_effort(self, reason: str) -> None:
+        if self._cloud_qos_mode == "best_effort":
+            return
+        old = self.cloud_sub
+        # Bump the epoch first so any queued old callback can no longer
+        # reach controller.process(); then destroy the old subscription
+        # before creating the replacement (never two active subscribers).
+        self._cloud_sub_epoch += 1
+        try:
+            self.destroy_subscription(old)
+        except Exception:
+            pass
+        self._cloud_qos_mode = "best_effort"
+        self.cloud_sub = self._create_cloud_subscription(reliable=False)
+        if self._throttled("cloud_qos_fallback", self._status_log_interval_s):
+            self.get_logger().warning(
+                "cloud subscriber switched RELIABLE depth1 -> BEST_EFFORT "
+                "(%s; only one subscription is active)" % reason)
+
+    def _check_cloud_qos_fallback(self) -> None:
+        """Guarded fallback for the reliable cloud subscription.
+
+        A reliable subscriber receives nothing from a best-effort publisher.
+        If the discovered publisher is not reliable, switch immediately; if
+        the discovered publisher offers RELIABLE but the stream has started
+        and then stays silent for the fallback window, switch too.  Startup
+        before the simulation clock has started is intentionally not treated
+        as silence (Gazebo boot is tens of seconds), and a RELIABLE publisher
+        that has not yet sent data is not misclassified as best effort.
+        """
+        if self._cloud_qos_mode != "reliable":
+            return
+        wall = time.monotonic()
+        if wall - self._qos_check_wall < 0.25:
+            return
+        self._qos_check_wall = wall
+        infos = None
+        try:
+            infos = self.get_publishers_info_by_topic("/ouster/points")
+        except Exception:
+            infos = None
+        reliable_offer = False
+        nonreliable_offer = False
+        unknown_offer = False
+        if infos:
+            for info in infos:
+                q = getattr(info, "qos_profile", None)
+                rel = getattr(q, "reliability", None) if q is not None else None
+                if rel == ReliabilityPolicy.RELIABLE:
+                    reliable_offer = True
+                elif rel is None:
+                    unknown_offer = True
+                else:
+                    nonreliable_offer = True
+        if nonreliable_offer and not reliable_offer:
+            self._switch_cloud_to_best_effort(
+                "publisher offers best effort only")
+            return
+        # Timeout safety net: only once the reliable stream was established
+        # (or a publisher with unknown QoS has been discovered).
+        if self._received > 0:
+            last = self._last_cloud_wall
+            if last is not None and wall - last >= self._cloud_qos_fallback_s:
+                self._switch_cloud_to_best_effort(
+                    "no cloud for %.1f s on reliable subscriber"
+                    % (wall - last))
+                return
+        elif unknown_offer:
+            if self._qos_no_rel_wall is None:
+                self._qos_no_rel_wall = wall
+            elif wall - self._qos_no_rel_wall >= self._cloud_qos_fallback_s:
+                self._switch_cloud_to_best_effort(
+                    "publisher QoS unknown and no cloud for %.1f s"
+                    % (wall - self._qos_no_rel_wall))
 
     def _throttled(self, key: str, interval_s: float) -> bool:
         """Wall-clock rate limiter; True at most once per interval."""
@@ -275,6 +390,7 @@ class SwarmRacer(Node):
             )
 
     def _publish_command(self) -> None:
+        self._check_cloud_qos_fallback()
         if not self._have_cloud:
             # Avoid starting the evaluator's clock before sensor data arrives.
             self._startup_status()

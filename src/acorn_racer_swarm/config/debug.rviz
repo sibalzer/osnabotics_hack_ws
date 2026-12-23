@@ -1,0 +1,216 @@
+# Ready-to-use RViz config for acorn_racer_swarm debug topics.
+# Flat top-level displays (each /acorn_debug topic toggleable); fixed frame
+# base_link; Window Geometry top-level; Displays+Views panels only.
+# Live uses existing odom->base_footprint->base_link TF; replay publishes its
+# own local odom->base_link TF. Offline replay opens ground model immediately.
+Panels:
+- Class: rviz_common/Displays
+  Name: Displays
+  Tree Height: 520
+  Width: 360
+- Class: rviz_common/Views
+  Name: Views
+  Width: 300
+Visualization Manager:
+  Class: ''
+  Displays:
+  - Class: rviz_default_plugins/PointCloud2
+    Name: Ground / ground_tiles
+    Enabled: true
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /acorn_debug/ground_tiles
+    Color: 100;160;255
+    Size (m): 0.05
+    Style: Points
+    Use Fixed Frame: true
+    Invert Rainbow: false
+    Color Transformer: FlatColor
+  - Class: rviz_default_plugins/PointCloud2
+    Name: Ground / ground_points
+    Enabled: true
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /acorn_debug/ground_points
+    Color: 90;190;255
+    Size (m): 0.04
+    Style: Points
+    Use Fixed Frame: true
+    Color Transformer: FlatColor
+  - Class: rviz_default_plugins/PointCloud2
+    Name: Ground / obstacle_points
+    Enabled: true
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /acorn_debug/obstacle_points
+    Color: 255;90;64
+    Size (m): 0.05
+    Style: Points
+    Use Fixed Frame: true
+    Color Transformer: FlatColor
+  - Class: rviz_default_plugins/MarkerArray
+    Name: Ground / ground_method
+    Enabled: true
+    Show Names: false
+    Show Axes: false
+    All Enabled: true
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /acorn_debug/ground_method
+  - Class: rviz_default_plugins/MarkerArray
+    Name: Hazards / sheep
+    Enabled: true
+    Show Names: true
+    Show Axes: false
+    All Enabled: true
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /acorn_debug/sheep
+  - Class: rviz_default_plugins/MarkerArray
+    Name: Planner / arcs
+    Enabled: true
+    Show Names: false
+    Show Axes: false
+    All Enabled: true
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /acorn_debug/arcs
+  - Class: rviz_default_plugins/MarkerArray
+    Name: Planner / recovery
+    Enabled: true
+    Show Names: false
+    Show Axes: false
+    All Enabled: true
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /acorn_debug/recovery
+  - Class: rviz_default_plugins/Path
+    Name: Planner / pose_trail
+    Enabled: true
+    Topic:
+      Value: /acorn_debug/pose_trail
+      Depth: 5
+      Datasource: Single
+      Queue Size: 10
+    Color: 140;190;255
+    Line Style: Lines
+    Width (m): 0.02
+  - Class: rviz_default_plugins/Path
+    Name: Planner / corridor
+    Enabled: true
+    Topic:
+      Value: /acorn_debug/corridor
+      Depth: 5
+      Datasource: Single
+      Queue Size: 10
+    Color: 255;240;50
+    Line Style: Lines
+    Width (m): 0.03
+  - Class: rviz_default_plugins/MarkerArray
+    Name: Planner / corridor_info
+    Enabled: true
+    Show Names: false
+    Show Axes: false
+    All Enabled: true
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /acorn_debug/corridor_info
+  - Class: rviz_default_plugins/Map
+    Name: Planner / local_map
+    Enabled: true
+    Topic:
+      Value: /acorn_debug/local_map
+      Depth: 5
+      Datasource: Single
+      Queue Size: 10
+    Alpha: 0.65
+    Color: 200;60;60
+    Use Fixed Frame: true
+    Color Scheme: map
+    Draw Behind: true
+  - Class: rviz_default_plugins/MarkerArray
+    Name: MPPI + Stalks / mppi
+    Enabled: true
+    Show Names: false
+    Show Axes: false
+    All Enabled: true
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /acorn_debug/mppi
+  - Class: rviz_default_plugins/MarkerArray
+    Name: MPPI + Stalks / stalks
+    Enabled: true
+    Show Names: false
+    Show Axes: false
+    All Enabled: true
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /acorn_debug/stalks
+  Global Options:
+    Background Color: 48;48;48
+    Fixed Frame: base_link
+    Frame Rate: 10
+  Name: root
+  Tools:
+  - Class: rviz_default_plugins/Interact
+    Hide Inactive Objects: true
+  - Class: rviz_default_plugins/MoveCamera
+  - Class: rviz_default_plugins/Select
+  - Class: rviz_default_plugins/FocusCamera
+  - Class: rviz_default_plugins/Measure
+  Views:
+    Current:
+      Angle: 0.6
+      Class: rviz_default_plugins/Orbit
+      Distance: 12
+      Enable Stereo Rendering: false
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 0
+      Name: Current View
+      Target Frame: base_link
+      Yaw: 0.4
+      Pitch: 0.4
+    Saved: {}
+Window Geometry:
+  Height: 800
+  Width: 1280
+  Displays:
+    collapsed: false
+  Views:
+    collapsed: false
+  Time:
+    collapsed: true
+  Visualization Manager:
+    collapsed: false

@@ -12,9 +12,17 @@ scoring and submission checklist.
 - `scripts/core.py` - pure, ROS-independent controller core (numpy only).
 - `scripts/racer.py` - thin ROS 2 node `acorn_racer_swarm` that feeds lidar
   frames and planar odometry into the core and publishes the resulting Twist.
+- `scripts/debug_viz.py` - pure-python RViz debug converter (topic specs,
+  marker lifecycle, colours); no ROS imports.
+- `scripts/debug_viz_node.py` - ROS binding (`DebugPublisher`, lazily
+  imports messages); attaches to the racer node, gated by `debug_viz`.
+- `config/debug.rviz` - ready-made RViz configuration for the debug display.
 - `config/sensors.yaml` - team sensor pose configuration (auto-discovered).
-- `launch/racer.launch.py` - standard entrypoint; the evaluation launch
-  includes it with `racer_package:=acorn_racer_swarm`.
+- `launch/racer.launch.py` - standard entrypoint (carries the `debug_viz`
+  launch arg, default `false`); the evaluation launch includes it with
+  `racer_package:=acorn_racer_swarm`.
+- `test/test_debug_viz.py` - offline tests for the debug visualization.
+- `test/debug/replay_capture.py` - offline RViz replay of recorded captures.
 - `test/test_core.py` - offline unit tests for the core.
 - `test/configs/*.json` - run configs for the batch evaluation tool.
 - `test/dashboard/` - development-only live dashboard and screenshot tooling;
@@ -309,6 +317,128 @@ Live spectator stream (optional, off during scored measurements):
    wall time and hangs. If the stream measurably perturbs results, keep it off
    for scored runs; if harmless, template and swarm use the same setting and
    previously valid unstreamed runs remain valid.
+
+## Debug visualization (dev only)
+
+RViz display of the controller's own state under the `/acorn_debug/`
+namespace (each component on its own topic, individually toggleable,
+grouped in the ready-made `config/debug.rviz`; fixed frame `odom`).
+One-way only: the display consumes nothing back into the controller, and
+the snapshot carries robot-sensor/odometry data only -- never ground
+truth.
+
+**TF isolation** -- the LIVE debug path publishes **no transforms at all**:
+in the simulator tree `acorn_drive_node` already publishes
+`odom -> base_footprint` and the URDF defines `base_footprint -> base_link`,
+so a debug `odom -> base_link` edge would give `base_link` two parents and
+break TF (live/scored included). Display frames (`base_link`, `odom`) ride
+on that existing tree untouched; `DebugPublisher` owns no TF broadcaster
+and never sends a `TransformStamped`. Only the simulator-less capture
+replay (no URDF, no drive node) publishes its single local
+`odom -> base_link` edge via `ReplayTFPublisher` -- clearly separated, OFF
+in live. Proven by `test/test_debug_viz.py`::`TFIsolationTest`.
+
+| Topic | Type | Frame | Content |
+|---|---|---|---|
+| `/acorn_debug/ground_tiles` | `PointCloud2` | base_link | 0.25 m tiles; z = model height, intensity = \|slope\| (plane: constant slope, local 2.5D: per-cell relief) |
+| `/acorn_debug/ground_points` | `PointCloud2` | base_link | lowest-return fit support points (light blue) |
+| `/acorn_debug/obstacle_points` | `PointCloud2` | base_link | obstacle points, z/intensity = height above ground (orange-red, distinct from ground colour) |
+| `/acorn_debug/ground_method` | `MarkerArray` | base_link | text: active method (`PLANE z=c+ax+by`, `LOCAL 2.5D`, `NO MODEL`) + ground streak |
+| `/acorn_debug/sheep` | `MarkerArray` | base_link | cluster cubes + wait-hold status text (`WAITING x s`, notices, cooldown) |
+| `/acorn_debug/arcs` | `MarkerArray` | base_link | all candidate curvature arcs (rank colour), selected arc thick, free-distance/k text |
+| `/acorn_debug/recovery` | `MarkerArray` | base_link | recovery/spin state text (`reverse #n`, `hold`, `SPIN escape`, `rb abort`, `orbit`) |
+| `/acorn_debug/local_map` | `OccupancyGrid` | odom | rolling local obstacle map (when a `MapSnapshot` provider exists) |
+| `/acorn_debug/pose_trail` | `Path` | odom | odometry pose trail (x, y, yaw) |
+| `/acorn_debug/corridor` | `Path` | base_link | corridor centreline (colour = quality/confidence) |
+| `/acorn_debug/corridor_info` | `MarkerArray` | base_link | corridor quality/confidence/speed-limit/reason text |
+| `/acorn_debug/mppi` | `MarkerArray` | base_link | MPPI candidate trajectories (cost colour) + chosen highlight + cost text (when provided) |
+| `/acorn_debug/stalks` | `MarkerArray` | base_link | detected stalks (points), row estimates (lines) + estimate text (when provided) |
+
+**Switch** -- `debug_viz:=false` is the default everywhere (launch arg in
+`launch/racer.launch.py`, node parameter, or `ACORN_DEBUG_VIZ=1` env).
+When OFF: **no publisher objects are created, no debug computation runs
+and drive commands are bit-identical** (proven by
+`test/test_debug_viz.py`::`OffBehaviorTest` with a mock node). The
+controller hook must not even build a snapshot while disabled. When ON it
+still publishes **no TF** (see TF isolation above).
+
+**Hook design** -- modules: `scripts/debug_viz.py` (pure Python + numpy
+converter: `DebugSnapshot` dataclass, `DebugViz` spec builder, `build_snapshot`
+read-only controller accessor, scoring/status colours, PointCloud2 packing)
+and `scripts/debug_viz_node.py` (ROS binding: `DebugPublisher` attached to
+the rclpy node; imports ROS lazily). Proposed minimal `racer.py` hook
+(main applies; nothing is changed by this package):
+
+```python
+# __init__, after self.controller is created:
+self._debug_enabled = bool(self.declare_parameter("debug_viz", False).value)
+if not self._debug_enabled and os.environ.get("ACORN_DEBUG_VIZ", "").strip().lower() in ("1", "true", "yes"):
+    self._debug_enabled = True
+try:
+    from . import debug_viz, debug_viz_node
+except ImportError:
+    import debug_viz, debug_viz_node
+self._debug_pub = None
+if self._debug_enabled:                       # OFF in every scored run
+    self._debug_pub = debug_viz_node.DebugPublisher(self, enabled=True)
+    self._debug_pub.create_publishers()        # NO TF -- never, live path
+
+# _cloud_callback, after self.controller.process(...):
+if self._debug_pub is not None:
+    snap = debug_viz.build_snapshot(
+        self.controller, stamp=now, pose_odom=self.pose,
+        command=self.controller.last_command,
+        robot_pts=core.transform_lidar_points(sensor_points, self.mount))
+    self._debug_pub.publish(snap)
+```
+
+`build_snapshot` only reads controller state (ground plane, obstacle
+recompute, sheep clustering, recovery bookkeeping, odometry trail);
+`test/test_debug_viz.py` verifies the controller ends bit-identical with
+the hook present. Optional sections (`local_map`, `corridor`, `mppi`,
+`stalks`) are plain duck-typed fields -- other worktrees fill them
+read-only when available. `CMakeLists.txt` installs the two modules next
+to `core.py`/`racer.py`; `package.xml` gains `rviz2`, `visualization_msgs`,
+`std_msgs`, `tf2_ros` (apply by main).
+
+**Offline replay (no Gazebo)** -- `test/debug/replay_capture.py` loads a
+`record_standstill.py` npz capture (sensor cloud + odometry + cmd only; no
+track ground truth, no network) and publishes the debug topics plus its
+single LOCAL replay TF (`odom -> base_link`, replay tree only -- the live
+path publishes no TF; see TF isolation above) while driving the package
+core:
+
+```bash
+python3 src/acorn_racer_swarm/test/debug/replay_capture.py \
+  --capture src/acorn_racer_swarm/test/results/diag_terrain/clouds_900.npz \
+  --frame-start 40 --every 2 --rate 0.25
+```
+
+`test/debug/run_rviz_debug.sh` starts replay + `rviz2 -d
+<install>/.../config/debug.rviz` with these exact args.
+
+**Container GUI on the Windows host.** WSLg works inside the Ubuntu WSL
+distribution (`DISPLAY=:0`, socket `/mnt/wslg/.X11-unix/X0`), but on this
+machine Docker Desktop's WSL integration for that distribution is not
+enabled, so containers cannot directly bind the WSLg socket (the daemon
+rejects WSL paths). To show RViz on the Windows desktop, enable Docker
+Desktop > Settings > Resources > WSL integration for the Ubuntu distro once,
+then run **this one command from WSL** (compose already mounts
+`/tmp/.X11-unix`; it launches the replay + RViz with the ready config):
+
+```bash
+wsl -d Ubuntu-26.04 -e bash -lc 'cd osnabotics_hack_ws && DISPLAY=:0 docker compose run --rm -it -e DISPLAY=:0 -e LIBGL_ALWAYS_SOFTWARE=1 sim bash -lc "source /opt/ros/lyrical/setup.bash && cd /workspaces/osnabotics_hack_ws && source install/setup.bash && bash src/acorn_racer_swarm/test/debug/run_rviz_debug.sh"'
+```
+
+Headless proof that RViz renders the topics (verified in a pause; Xvfb +
+ffmpeg, no Gazebo, no network): the container command below produced the
+screenshot `src/acorn_racer_swarm/test/debug/rviz_replay_900.png` showing
+all 13 displays enabled, blue ground tiles/points, orange obstacle points,
+planner arcs and texts. The screenshot is committed as development evidence.
+
+```bash
+MSYS_NO_PATHCONV=1 docker run --rm --name acorn-rviz-xvfb --shm-size 1g --network host -v 'D:\osnabotics\christmas_2026\osnabotics_hack_ws:/workspaces/osnabotics_hack_ws' osnabotics_hack_ws:gzlive2 bash /workspaces/osnabotics_hack_ws/src/acorn_racer_swarm/test/results/diag_terrain/run_rviz_xvfb_capture.sh
+```
 
 ## Rules compliance
 

@@ -387,6 +387,13 @@ class SteadyTimerTests(unittest.TestCase):
         self.assertIsInstance(timer.clock, Clock)
         self.assertEqual(timer.clock.clock_type, ClockType.STEADY_TIME)
 
+    def test_debug_viz_off_by_default_no_extra_publishers(self):
+        node = make_racer()
+        self.assertFalse(node._debug_enabled)
+        self.assertIsNone(node._debug_pub)
+        self.assertIsNone(node._debug_viz)
+        self.assertEqual(sorted(node.pubs.keys()), ["/cmd_vel"])
+
     def test_exactly_one_timer_and_expected_subscriptions(self):
         node = make_racer()
         self.assertEqual(len(node.timers), 1)

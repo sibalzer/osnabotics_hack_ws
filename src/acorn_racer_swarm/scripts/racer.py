@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+import os
 import time
 
 import numpy as np
@@ -65,6 +66,27 @@ class SwarmRacer(Node):
             recovery_hold_time=float(self.declare_parameter("recovery_hold_time", 9.0).value),
         )
         self.controller = core.ControllerCore(self.mount, self.params)
+
+        # RViz debug visualization (dev only; OFF in every scored run).
+        # When OFF no module is imported, no publisher is created and no
+        # snapshot/recompute work happens; commands stay bit-identical.
+        self._debug_enabled = bool(
+            self.declare_parameter("debug_viz", False).value)
+        if not self._debug_enabled and os.environ.get(
+                "ACORN_DEBUG_VIZ", "").strip().lower() in ("1", "true", "yes"):
+            self._debug_enabled = True
+        self._debug_pub = None
+        self._debug_viz = None
+        if self._debug_enabled:
+            try:
+                from . import debug_viz, debug_viz_node  # type: ignore
+            except ImportError:  # pragma: no cover - installed script mode
+                import debug_viz  # type: ignore
+                import debug_viz_node  # type: ignore
+            self._debug_viz = debug_viz
+            self._debug_pub = debug_viz_node.DebugPublisher(
+                self, enabled=True)
+            self._debug_pub.create_publishers()  # NO TF, never live
 
         self.cmd_pub = self.create_publisher(Twist, "/cmd_vel", 10)
         self.cloud_sub = self.create_subscription(
@@ -206,6 +228,21 @@ class SwarmRacer(Node):
         self.controller.process(
             sensor_points, now, pose=self.pose, path_distance=self.path_distance
         )
+        if self._debug_pub is not None:
+            try:
+                robot_pts = core.transform_lidar_points(
+                    sensor_points, self.mount)
+                snap = self._debug_viz.build_snapshot(
+                    self.controller, stamp=now, pose_odom=self.pose,
+                    command=self.controller.last_command,
+                    robot_pts=robot_pts)
+                self._debug_pub.publish(snap)
+            except Exception as exc:  # display must never break driving
+                if self._throttled("debug_viz_error",
+                                   self._error_log_interval_s):
+                    self.get_logger().warning(
+                        "debug_viz publish failed: %s: %s"
+                        % (type(exc).__name__, exc))
         self._converted += 1
         self._cloud_count += 1
         if self._cloud_count >= self._warmup_clouds:

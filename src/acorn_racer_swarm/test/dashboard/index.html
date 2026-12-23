@@ -3,272 +3,78 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ACORN Racer Swarm — Controller Dashboard</title>
-  <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">
-  <link rel="stylesheet" href="style.css?v=4">
+  <title>ACORN Racer — swarm vs template dashboard</title>
+  <link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
-  <header class="topbar">
+  <header class="top">
     <div class="brand">
-      <div class="brand-mark">A</div>
-      <div>
-        <h1>ACORN Racer Swarm</h1>
-        <div class="sub">Controller dashboard · baseline <code>481d556</code> · <span id="gen-time">starting…</span></div>
-      </div>
+      <h1>ACORN Racer <span class="brand-sub">swarm vs template · per-track, per-set</span></h1>
+      <div class="chips" id="baseline-chips"></div>
     </div>
-    <div class="top-actions">
-      <a href="https://github.com/sibalzer/osnabotics_hack_ws/issues/1" target="_blank" rel="noreferrer" class="btn">Spec #1 ↗</a>
-      <a href="https://github.com/sibalzer/osnabotics_hack_ws/issues/5" target="_blank" rel="noreferrer" class="btn">Hazards #5 ↗</a>
-      <a href="https://github.com/sibalzer/osnabotics_hack_ws/issues/6" target="_blank" rel="noreferrer" class="btn">Robustness #6 ↗</a>
-      <span class="pill" id="live-pill">● LIVE · auto-refresh</span>
+    <div class="top-right">
+      <div id="gen-time" class="muted">…</div>
+      <div id="live-pill" class="pill">● …</div>
     </div>
   </header>
+  <div id="error-banner" class="error-banner hidden"></div>
 
   <main>
-    <div id="error-banner" class="banner hidden"></div>
+    <section class="card">
+      <h2>Controller KPIs <span class="hsub">per controller — never aggregated across controllers</span></h2>
+      <div class="kpi-row" id="kpi-cards"></div>
+    </section>
 
-    <section class="cards" aria-label="Summary">
-      <div class="card highlight">
-        <div class="card-label">Best clean run</div>
-        <div class="card-value accent" id="c-best">–</div>
-        <div class="card-note" id="c-best-note">–</div>
+    <section class="card">
+      <h2>Live</h2>
+      <div class="live-grid" id="live-body"></div>
+    </section>
+
+    <section class="card set-section" id="set-dev"><div class="set-body"></div></section>
+    <section class="card set-section" id="set-control"><div class="set-body"></div></section>
+    <section class="card set-section" id="set-validation"><div class="set-body"></div></section>
+    <section class="card set-section" id="set-other"><div class="set-body"></div></section>
+
+    <section class="card">
+      <h2>Graphs</h2>
+      <div class="graph-grid" id="graph-grid"></div>
+      <div id="graph-telemetry-meta" class="meta-line muted"></div>
+    </section>
+
+    <section class="card">
+      <h2>All runs <span class="hsub" id="table-count"></span></h2>
+      <div class="toolbar">
+        <select id="filter-tag"></select>
+        <select id="filter-set"></select>
+        <select id="filter-result"></select>
+        <input id="run-search" type="search" placeholder="search run id / series / label / seed …">
       </div>
-      <div class="card">
-        <div class="card-label">Latest report</div>
-        <div class="card-value" id="c-latest">–</div>
-        <div class="card-note" id="c-latest-note">–</div>
-      </div>
-      <div class="card">
-        <div class="card-label">Zero-penalty runs</div>
-        <div class="card-value" id="c-clean">–</div>
-        <div class="card-note" id="c-clean-note">–</div>
-      </div>
-      <div class="card">
-        <div class="card-label">Recorded contacts</div>
-        <div class="card-value" id="c-contacts">–</div>
-        <div class="card-note" id="c-contacts-note">–</div>
-      </div>
-      <div class="card">
-        <div class="card-label">Simulation state</div>
-        <div class="card-value" id="c-live">–</div>
-        <div class="card-note" id="c-live-note">–</div>
+      <div class="table-wrap" id="run-table-wrap">
+        <div id="run-table"></div>
       </div>
     </section>
 
-    <section class="panel">
-      <div class="panel-head">
-        <h2>Live test status</h2>
-        <span class="tag" id="live-meta">checking…</span>
+    <section class="card">
+      <h2>Animation replay <span class="hsub" id="animation-meta"></span></h2>
+      <div class="toolbar">
+        <select id="animation-select"></select>
+        <label class="inline">speed
+          <select id="animation-speed">
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option>
+            <option value="2">2×</option>
+            <option value="4">4×</option>
+          </select>
+        </label>
+        <button id="animation-toggle" class="btn">Pause</button>
+        <button id="animation-reset" class="btn">Restart</button>
       </div>
-      <div id="live-status" class="live-grid"></div>
-      <div class="chart-cap">Only evaluation logs updated within the last 45 s and containing the track header count as active; archived logs or plain terminal output never appear as running streams.</div>
+      <canvas id="run-canvas" width="960" height="540"></canvas>
+      <div id="animation-progress" class="meta-line muted"></div>
     </section>
 
-    <section class="panel" id="gazebo-live-panel">
-      <div class="panel-head">
-        <h2>Gazebo live stream</h2>
-        <span class="tag" id="gazebo-stream-meta">no signal</span>
-      </div>
-      <div class="live-gazebo-wrap">
-        <img id="img-gazebo_stream" class="live-gazebo" alt="Gazebo live MJPEG stream">
-        <div id="gazebo-stream-empty" class="live-empty">No live Gazebo MJPEG stream yet. Run <code>test/dashboard/live_gazebo.sh</code> inside <code>osnabotics_hack_ws:gzlive2</code>.</div>
-      </div>
-      <div class="chart-cap">Continuous 30 fps MJPEG feed from the Gazebo GUI attached to the running evaluation with CameraTracking following the <code>acorn</code> robot; served on port 8778. Dev-only overlay, never used by the controller.</div>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head">
-        <h2>Curated validation evidence</h2>
-        <span class="tag">frozen controller <code>481d556</code></span>
-      </div>
-      <div id="validation-cards" class="validation-grid"></div>
-      <div class="chart-cap">Headless reports retained for the frozen production baseline. Scores use <code>max(0, progress − penalty)</code>; details of all exploratory candidates are in the table below.</div>
-    </section>
-
-    <section class="chart-grid">
-      <article class="panel">
-        <div class="panel-head">
-          <h2>Top runs by score</h2>
-          <span class="tag">all retained reports</span>
-        </div>
-        <img id="img-leaderboard" class="chart" alt="Top runs by score">
-        <div class="chart-cap">Best 12 reports, green = clean, yellow = light penalty, red = heavy penalty (e.g. sheep −25). Scores come from evaluator JSON.</div>
-      </article>
-
-      <article class="panel">
-        <div class="panel-head">
-          <h2>Throughput scatter</h2>
-          <span class="tag">progress vs elapsed</span>
-        </div>
-        <img id="img-progress_scatter" class="chart" alt="Throughput scatter">
-        <div class="chart-cap">Progress against elapsed time for all reports; dotted rays are average-speed benchmarks. Stars mark curated validation runs.</div>
-      </article>
-
-      <article class="panel wide">
-        <div class="panel-head">
-          <h2>Run animation</h2>
-          <span class="tag" id="animation-meta">loading…</span>
-        </div>
-        <div class="animation-wrap">
-          <div class="animation-bar">
-            <label class="ctl-lab">Run
-              <select id="animation-select" aria-label="Select run animation"></select>
-            </label>
-            <button id="animation-toggle" class="ctl-btn" type="button">Pause</button>
-            <button id="animation-reset" class="ctl-btn" type="button">Restart</button>
-            <label class="ctl-lab">Speed
-              <select id="animation-speed" aria-label="Animation speed">
-                <option value="0.5">0.5×</option>
-                <option value="1" selected>1×</option>
-                <option value="2">2×</option>
-                <option value="4">4×</option>
-                <option value="8">8×</option>
-              </select>
-            </label>
-            <span id="animation-progress" class="anim-progress">–</span>
-          </div>
-          <canvas id="run-canvas" width="1200" height="620" aria-label="Animated odometry trajectory replay"></canvas>
-          <div class="anim-legend">
-            <span><i class="dot start">▲</i>start</span>
-            <span><i class="dot end">■</i>end</span>
-            <span><i class="dot rev">×</i>reverse recovery onset</span>
-            <span><i class="dot wait">○</i>sheep wait onset</span>
-            <span><i class="dot noticed">○</i>sheep noticed onset</span>
-            <span>trail color = forward speed (red reverse · yellow &lt;0.35 · blue 0.35–1.45 · cyan 1.45–2.25 · green ≥2.25 m/s)</span>
-          </div>
-        </div>
-        <div class="chart-cap">Interactive playback of odometry poses, commands, clearance and safety-state flags from the retained evaluator logs. Use the selector to replay each run.</div>
-      </article>
-
-      <article class="panel wide">
-        <div class="panel-head">
-          <h2>Latest finished telemetry</h2>
-          <span class="tag" id="telemetry-log">–</span>
-        </div>
-        <img id="img-telemetry" class="chart tall" alt="Latest telemetry">
-        <div class="chart-cap">Four rows from the newest finished curated log: commands v/ω; side distances L/R, forward clearance c0 and chosen-heading clearance bc with stop/slow thresholds; chosen/desired/continuity headings; and latched sheep-wait / reverse-recovery states.</div>
-      </article>
-
-      <article class="panel wide">
-        <div class="panel-head">
-          <h2>Trajectory replay</h2>
-          <span class="tag">latest finished curated logs</span>
-        </div>
-        <img id="img-trajectories" class="chart tall" alt="Trajectory replay">
-        <div class="chart-cap">Odometry path colored by forward speed; ▲ start, ■ end, × reverse-recovery onset, ○ sheep-wait onset. Useful for spotting stalls, reversals and off-track orbits.</div>
-      </article>
-
-      <article class="panel wide">
-        <div class="panel-head">
-          <h2>Lidar perception — latest capture</h2>
-          <span class="tag" id="lidar-meta">–</span>
-        </div>
-        <img id="img-lidar" class="chart tall" alt="Lidar perception capture">
-        <div class="chart-cap">Raw capture transformed into the robot frame; left: obstacle returns colored by height above local ground, nominal ±0.32 m corridor edges and one-frame chosen heading ray. Right: heading-fan clearance and single-frame score argmax (continuity prior 0; production uses the previous heading for continuity).</div>
-      </article>
-
-      <article class="panel">
-        <div class="panel-head">
-          <h2>Penalty causes</h2>
-          <span class="tag">latest penalized runs</span>
-        </div>
-        <img id="img-penalties" class="chart" alt="Penalty breakdown">
-        <div class="chart-cap">Penalty formula verified against the evaluator: 1× undamaged maize touch, 5× damaged maize, 5× other objects, 25× sheep. Stacked bars sum to the report penalty.</div>
-      </article>
-
-      <article class="panel">
-        <div class="panel-head">
-          <h2>Frozen controller baseline</h2>
-          <span class="tag">deploy defaults</span>
-        </div>
-        <div class="baseline">
-          <div class="base-group">
-            <h3>Steering &amp; speed</h3>
-            <div class="chips">
-              <span class="chip">max speed 2.5 m/s</span>
-              <span class="chip">max turn 2.5 rad/s</span>
-              <span class="chip">steering gain 1.6</span>
-              <span class="chip">filter 0.55</span>
-              <span class="chip">side weight 0.80</span>
-              <span class="chip">continuity 0.50</span>
-              <span class="chip">side bias 30°</span>
-              <span class="chip">corridor ±0.32 m</span>
-              <span class="chip">stop 0.90 m</span>
-              <span class="chip">slow 3.5 m</span>
-              <span class="chip">lookahead 6.0 m</span>
-              <span class="chip">range 12 m</span>
-            </div>
-          </div>
-          <div class="base-group">
-            <h3>Perception</h3>
-            <div class="chips">
-              <span class="chip">Ouster OS1-32</span>
-              <span class="chip">32 lines · 20° pitch</span>
-              <span class="chip">±90° fan · 10 Hz</span>
-              <span class="chip">ground 9 m / 0.5 m cells</span>
-              <span class="chip">obstacle height 0.30–3.0 m</span>
-            </div>
-          </div>
-          <div class="base-group">
-            <h3>Safety &amp; recovery</h3>
-            <div class="chips">
-              <span class="chip">sheep hold 9.5 s min</span>
-              <span class="chip">clear 0.6 s</span>
-              <span class="chip">timeout 15 s</span>
-              <span class="chip">cooldown 8 s</span>
-              <span class="chip">2-frame confirm</span>
-              <span class="chip">blocked hold 9.0 s</span>
-              <span class="chip">orbit 3.0 s / 1.3 m</span>
-              <span class="chip">reverse 1.2 m/s × 1.4 s</span>
-            </div>
-          </div>
-          <div class="base-group">
-            <h3>Evidence</h3>
-            <div class="chips">
-              <span class="chip good">15/15 offline tests (test/test_core.py)</span>
-              <span class="chip">runtime topics only /ouster/points, /odom, /imu/data → /cmd_vel</span>
-              <span class="chip">cameras disabled</span>
-              <span class="chip">no ground-truth inputs</span>
-            </div>
-          </div>
-        </div>
-      </article>
-
-      <article class="panel wide">
-        <div class="panel-head">
-          <h2>Run table</h2>
-          <span class="tag" id="table-count">–</span>
-        </div>
-        <div class="table-tools">
-          <div class="filters" role="group" aria-label="Filter runs">
-            <button type="button" class="filter-btn active" data-filter="all">All</button>
-            <button type="button" class="filter-btn" data-filter="clean">Clean</button>
-            <button type="button" class="filter-btn" data-filter="penalized">Penalized</button>
-            <button type="button" class="filter-btn" data-filter="curated">Curated</button>
-          </div>
-          <input id="run-search" type="search" placeholder="Filter by run, seed, contact name…" aria-label="Search runs">
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Run</th><th>Score</th><th>Progress</th><th>Penalty</th>
-                <th>Pace</th><th>Elapsed</th><th>Contacts</th><th>Track config</th>
-              </tr>
-            </thead>
-            <tbody id="run-table"></tbody>
-          </table>
-        </div>
-        <div class="chart-cap">Reports are read from <code>test/results/**/run_*.json</code> and optional <code>run_1_sim.yaml</code>. Use the filters/search above; the table scrolls independently.</div>
-      </article>
-    </section>
-
-    <footer class="foot">
-      <span>Generated locally from curated <code>test/results</code> reports, named evaluation logs and raw capture frames.</span>
-      <span><a href="screenshots/dashboard_latest.png" target="_blank" rel="noreferrer">Latest dashboard screenshot ↗</a> · refresh loop every 5 s</span>
-    </footer>
+    <footer class="muted" id="footer-meta"></footer>
   </main>
-
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

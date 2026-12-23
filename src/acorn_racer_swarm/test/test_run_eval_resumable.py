@@ -8,7 +8,8 @@ retained full logs and parsed crash metadata), live crash fast-abort with
 own-container cleanup, per-run report dirs and materialized single-run
 configs, dry-run docker command shape (fresh
 ``docker compose run --rm sim`` per attempt, unique ``--name``,
-``--skip-build`` evaluator invocation), timeout override, and the final
+``--skip-build`` evaluator invocation), timeout override, live status
+metadata lifecycle (``live_status.json``), and the final
 count check.
 
 Run: python3 test/test_run_eval_resumable.py  (or under pytest)
@@ -68,6 +69,25 @@ class FakeAttemptFn:
             path.write_text(json.dumps(report))
         return rer.AttemptResult(status, exit_code, 1.25, container,
                                   "fake container log tail")
+
+
+class LiveStatusSpy:
+    """Records every live_status payload (and keeps the file in sync)."""
+
+    def __init__(self):
+        self.payloads = []
+        self._original = rer.write_live_status
+
+    def __enter__(self):
+        def spy(report_dir, payload):
+            self.payloads.append(payload)
+            self._original(report_dir, payload)
+
+        rer.write_live_status = spy
+        return self
+
+    def __exit__(self, *exc):
+        rer.write_live_status = self._original
 
 
 class RunEvalResumableTests(unittest.TestCase):
@@ -354,6 +374,22 @@ class RunEvalResumableTests(unittest.TestCase):
         self.assertTrue(gmeta["crash_after_maize_touch"])
         self.assertEqual(gmeta["crash_maize_touched"], "border_plant_00000")
         self.assertIsNone(gmeta["crash_score"])
+        # Mixed timestamp kinds: an epoch ROS launch line must not hide the
+        # last Gazebo wall-clock event before the crash (real template logs
+        # interleave acorn_drive_node/parameter_bridge epoch lines).
+        mixed = (
+            "[gz-1] (2026-12-22 22:13:27.911) [info] RaceEvaluator: first "
+            "/cmd_vel received, timing started\n"
+            "[acorn_drive_node-5] [INFO] [1797977613.927638506] "
+            "[acorn_drive_node]: AcornDifferentialDriver started\n"
+            "[gz-1] (2026-12-22 22:13:33.897) [debug] [ImuSensor.cc:150] IMU\n"
+            "[parameter_bridge-4] [INFO] [1797977613.948367217] bridge\n"
+            "[gz-1] ODE INTERNAL ERROR 1: assertion failed\n")
+        mmeta = rer.parse_crash_metadata(mixed, status="physics_crash")
+        self.assertAlmostEqual(mmeta["crash_elapsed_s"], 5.986, places=3)
+        self.assertEqual(mmeta["crash_wall_time"], "22:13:33.897")
+        self.assertFalse(mmeta["crash_after_maize_touch"])
+        self.assertIsNone(mmeta["crash_score"])
         # score is only taken when the evaluator "finished" line precedes crash
         with_score = text.replace(
             "[1735283409.100] [ERROR] [gz-1]: process has died",
@@ -573,6 +609,88 @@ class RunEvalResumableTests(unittest.TestCase):
                          2220.0)
         self.assertEqual(rer.default_attempt_timeout({"wall_timeout": 500.0}),
                          1500.0)
+
+    # -- live status (dashboard metadata) -------------------------------------
+    def test_write_live_status_replaces_atomically(self):
+        target = self.report_dir / "sub"
+        rer.write_live_status(target, {"status": "idle", "x": 1})
+        path = target / "live_status.json"
+        self.assertTrue(path.is_file())
+        self.assertFalse((target / "live_status.json.tmp").exists())
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")),
+                         {"status": "idle", "x": 1})
+
+    def test_live_status_lifecycle_running_done_idle(self):
+        runs = self.make_runs(2)
+        fake = FakeAttemptFn({
+            1: lambda a: (VALID_REPORT, "ok", 0),
+            2: lambda a: (VALID_REPORT, "ok", 0) if a >= 2
+                         else (None, "error", 1),
+        }, self.report_dir)
+        with LiveStatusSpy() as spy:
+            valid, missing, _, _ = self.run_batch_quiet(
+                runs, attempt_fn=fake, live_status=True)
+        self.assertEqual(valid, [1, 2])
+        self.assertEqual(missing, [])
+        self.assertEqual([p["status"] for p in spy.payloads],
+                         ["running", "done", "running", "running", "done",
+                          "idle"])
+        first = spy.payloads[0]
+        self.assertEqual(first["run"], 1)
+        self.assertEqual(first["attempt"], 1)
+        self.assertEqual(first["total"], 2)
+        self.assertEqual(first["label"], "lab1")
+        self.assertIn("seed", first)
+        self.assertIn("track_length", first)
+        self.assertIn("started_at", first)
+        self.assertEqual(first["seed"], 1)
+        self.assertNotIn("score", first)  # only "done" carries a score
+        attempt_2a1 = spy.payloads[2]
+        self.assertEqual(attempt_2a1["run"], 2)
+        self.assertEqual(attempt_2a1["attempt"], 1)
+        attempt_2a2 = spy.payloads[3]
+        self.assertEqual(attempt_2a2["run"], 2)
+        self.assertEqual(attempt_2a2["attempt"], 2)
+        self.assertEqual(attempt_2a2["label"], "lab2")
+        final = json.loads(
+            (self.report_dir / "live_status.json").read_text(encoding="utf-8"))
+        self.assertEqual(final["status"], "idle")
+        self.assertEqual(final["total"], 2)
+
+    def test_live_status_done_carries_score(self):
+        runs = self.make_runs(1)
+        fake = FakeAttemptFn(
+            {"default": lambda a: (VALID_REPORT, "ok", 0)}, self.report_dir)
+        with LiveStatusSpy() as spy:
+            self.run_batch_quiet(runs, attempt_fn=fake, live_status=True)
+        self.assertEqual([p["status"] for p in spy.payloads],
+                         ["running", "done", "idle"])
+        done = spy.payloads[1]
+        self.assertEqual(done["score"], 123.0)
+        self.assertEqual(done["run"], 1)
+        self.assertEqual(done["attempt"], 1)
+
+    def test_live_status_failed_when_run_exhausted(self):
+        runs = self.make_runs(1)
+        fake = FakeAttemptFn(
+            {"default": lambda a: (None, "error", 7)}, self.report_dir)
+        with LiveStatusSpy() as spy:
+            valid, missing, _, _ = self.run_batch_quiet(
+                runs, attempt_fn=fake, live_status=True)
+        self.assertEqual(missing, [1])
+        self.assertEqual([p["status"] for p in spy.payloads],
+                         ["running", "running", "running", "failed", "idle"])
+        failed = spy.payloads[3]
+        self.assertEqual(failed["reason"], "run_exhausted")
+        self.assertEqual(failed["attempt"], 3)
+        final = json.loads(
+            (self.report_dir / "live_status.json").read_text(encoding="utf-8"))
+        self.assertEqual(final["status"], "idle")  # batch end overwrites
+
+    def test_dry_run_writes_no_live_status(self):
+        runs = self.make_runs(2)
+        self.run_batch_quiet(runs, dry_run=True, live_status=True)
+        self.assertFalse((self.report_dir / "live_status.json").exists())
 
 
 if __name__ == "__main__":

@@ -78,16 +78,26 @@ Per lidar frame (`ControllerCore.process`):
    `/cmd_vel` until the first lidar clouds arrive and stops publishing motion
    if the lidar stream stalls for over ~0.8 s.
 
-Production racer parameters (`declare_parameter` defaults; run-time
-overrides via `--ros-args -p name:=value`):
+Declared node parameters (`declare_parameter` defaults; run-time overrides
+via `--ros-args -p name:=value`): `max_speed=3.0`, `max_turn_rate=2.5`,
+`steering_filter=0.55`, `path_half_width=0.32`, `max_range=12.0`,
+`stop_distance=0.90`, `slow_distance=3.5`, `sheep_wait_enable=True`,
+`sheep_min_path=85.0`, `sheep_confirm_frames=2`, `sheep_clear_time=0.6`,
+`sheep_min_hold=0.0`, `sheep_min_x=1.2`, `sheep_min_height=0.55`,
+`sheep_trigger_cooldown=8.0`, `sheep_max_y_span=1.35`,
+`recovery_orbit_window=3.0`, `recovery_orbit_radius=1.3`,
+`recovery_stuck_time=1.2`, `recovery_cooldown=0.5`, `recovery_hold_time=9.0`,
+`warmup_clouds=3`, plus the lidar mount values
+`lidar_x/lidar_y/lidar_z/lidar_roll/lidar_pitch/lidar_yaw`.
 
-`max_speed=3.0`, `max_turn_rate=2.5`, `steering_filter=0.55`,
-`path_half_width=0.32`, `max_range=12.0`, `stop_distance=0.90`,
-`slow_distance=3.5`. Curvature-planner constants use `ControllerParams`
-defaults: `plan_k_max=0.35`, `plan_k_step=0.025`, `plan_range_m=10.0`,
+The following constants are fixed `ControllerParams` defaults in `core.py`,
+**not** declared ROS node parameters: they cannot be overridden with
+`--ros-args` (change them in code and rebuild). Curvature-planner constants:
+`plan_k_max=0.35`, `plan_k_step=0.025`, `plan_range_m=10.0`,
 `plan_step_m=0.25`, `plan_first_m=0.5`, `plan_cell_m=0.10`,
 `plan_margin_m=0.02`, `plan_curvature_penalty=0.15`, `plan_balance_weight=0.5`.
-Recovery uses `recovery_hold_time=9.0`, `recovery_hold_time_early=1.5`,
+Recovery uses the declared `recovery_hold_time=9.0` above plus fixed core
+constants `recovery_hold_time_early=1.5`,
 `recovery_early_path=100.0`, `recovery_reverse_speed=1.2`,
 `recovery_reverse_time=1.4`, `recovery_rear_check=True`,
 `recovery_rear_extent_m=0.29`, `recovery_rear_margin_m=0.15`,
@@ -242,14 +252,63 @@ so conclusions use the full matrix, not single runs. Evidence reports are in
 
 ## Development dashboard
 
-`test/dashboard/live_server.py` serves a self-refreshing local dashboard
-(`http://127.0.0.1:8777/`) from saved test reports, curated Racer logs, raw
-lidar captures and headless Edge screenshots; it includes curated validation
-cards, a run table with filters/search, telemetry/trajectory replay, lidar
-perception plots, an interactive run animation player, and a dev-only 30 fps
-Gazebo MJPEG live view on port 8778 (`test/dashboard/mjpeg_hub.py` +
-`live_gazebo.sh`, external `osnabotics_hack_ws:gzlive2` image). It is a
-host-side development tool only and is never launched by the controller.
+Dev-only tooling; never installed, imported or launched by the controller,
+`launch/racer.launch.py`, the evaluator or the simulator.
+
+`python3 src/acorn_racer_swarm/test/dashboard/build_dashboard.py` scans **all**
+report directories under `test/results` (nested `run_NN/run_1.json`, legacy
+flat `run_N.json`, every `eval_run.log` and `eval_attempts.jsonl`, plus the
+legacy `results/logs` archive) and writes `test/dashboard/status.json`.
+`test/dashboard/live_server.py` serves it at `http://127.0.0.1:8777/` and
+rebuilds periodically. Features:
+
+- Template and swarm are strictly separated; per-track tables show every
+  repeat, mean score, penalties, standstill time, score delta to template,
+  sheep contacts and physics-crash attempts side by side. Best-run and
+  penalty aggregates are never combined across controllers.
+- Dev set (`test/configs/dev_set.json`) and control set
+  (`test/configs/control_set.json`) have progress counters and the controller
+  commit per series; validation and ad-hoc series are shown separately.
+- Baseline values (commit, max speed, test count, pinned template commit) are
+  read live from git HEAD, `scripts/racer.py`, `scripts/core.py` and
+  `test/test_core.py`; nothing is hardcoded.
+- Failed attempts (timeout, no report, exit code, physics crash) are shown
+  with reason, original legacy reason if reclassified, crash time/progress
+  (when the log provides it) and full-log path; they are excluded from means.
+  Legacy big-batch crashes in `eval_run.log` are included too. Old pre-runner
+  attempts may lack a retained full log (shown explicitly).
+- Template logs have no per-cycle `cmd=` telemetry, so standstill/trajectory is
+  marked unavailable for template runs instead of invented.
+- Report directories are never deleted; the two removed historical series
+  (`final_validation_after`, `cand_*`) are noted as unavailable.
+- Test knob: `live_server.py --stream on|off|auto` (or
+  `ACORN_DASH_LIVE_STREAM=0|1`). A separate Edge headless screenshot loop is
+  disabled with `ACORN_DASH_SCREENSHOT=0`.
+
+Live spectator stream (optional, off during scored measurements):
+
+1. Build the viewer image once:
+   `docker build -f src/acorn_racer_swarm/test/dashboard/Dockerfile.gzlive2 -t osnabotics_hack_ws:lyrical-gzlive2 .`
+2. Start `test/dashboard/live_gazebo.sh`, which watches for the **already
+   running** evaluation container, copies the generated world SDF out and
+   starts only a read-only Gazebo **GUI client** (`gz sim -g`) in a separate
+   spectator container on the same DDS partition. It never starts a second
+   simulation server, never changes the simulator/evaluator/template, never
+   publishes robot topics and never touches the controller. The GUI-only
+   `/gui/track` message is sent inside that spectator container solely to aim
+   its camera at the robot.
+3. `frame_writer.py` writes received GUI frames to `live/frames/latest.jpg`;
+   `live_server.py` serves multipart MJPEG at `/stream.mjpg`. The overlay shows
+   run/track/controller and idle state; the spectator re-attaches when the
+   evaluation container changes to the next run. Because the runner creates a
+   fresh container per attempt, the stream continues seamlessly across runs
+   and shows a clear idle state when no evaluation container exists.
+4. Run the perturbation test before using the stream in scored runs: the same
+   config must be measured several times with the stream on and off in a
+   measurement pause, comparing real-time factor, lidar rate/counts, points,
+   wall time and hangs. If the stream measurably perturbs results, keep it off
+   for scored runs; if harmless, template and swarm use the same setting and
+   previously valid unstreamed runs remain valid.
 
 ## Rules compliance
 
@@ -257,7 +316,9 @@ host-side development tool only and is never launched by the controller.
 - No ground truth: never reads Gazebo pose/state topics, Gazebo Transport,
   generated track files or evaluator reports at runtime.
 - No hardcoded track geometry, waypoints or seeds.
-- No Gazebo publishing, teleporting, resetting, pushing or network access.
+- Runtime controller does no Gazebo topic publishing, teleporting, resetting,
+  pushing or network access (dev-only dashboard spectator GUI is separate and
+  not launched during scored runs).
 - Dependencies declared in `package.xml`; all nodes started from
   `launch/racer.launch.py`.
 

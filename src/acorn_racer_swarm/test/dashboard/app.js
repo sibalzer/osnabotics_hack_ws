@@ -1,15 +1,38 @@
 (() => {
   const $ = (id) => document.getElementById(id);
-  let lastGen = 0;
-  let allRuns = [];
-  let filterState = { kind: "all", query: "" };
-  let lastTablesKey = "";
-  let gazeboStream = {};
-  let gazeboStreamSrc = "";
+  const SET_KEYS = ["dev", "control", "validation", "other"];
+  const SET_TITLES = {
+    dev: "Dev set",
+    control: "Control set",
+    validation: "Validation set (12-run matrix)",
+    other: "Ad-hoc / practice runs (no suite)",
+  };
+  const GRAPH_TITLES = {
+    leaderboard_swarm: "Leaderboard — swarm (best runs)",
+    leaderboard_template: "Leaderboard — template (best runs)",
+    progress_scatter_swarm: "Throughput — swarm (progress vs elapsed)",
+    progress_scatter_template: "Throughput — template (progress vs elapsed)",
+    penalties_swarm: "Penalties — swarm",
+    penalties_template: "Penalties — template",
+    trajectories: "Trajectory progress — all series",
+    telemetry: "Telemetry — latest swarm run",
+    lidar: "LiDAR — chosen frame",
+  };
 
-  const setText = (id, text) => { const el = $(id); if (el) el.textContent = text; };
+  let lastGen = 0;
+  let lastStatus = null;
+  let allRuns = [];
+  let filterState = { tag: "all", set: "all", result: "all", query: "" };
+  let streamSrc = "";
+  let tableControlsBound = false;
+  const graphEls = {};
+
   const fmt = (n, digits = 1) => (n === null || n === undefined || Number.isNaN(Number(n))) ? "–" : Number(n).toFixed(digits);
   const shortId = (id) => String(id || "").split("/")[0];
+  const mean = (xs) => {
+    const v = xs.filter(x => x !== null && x !== undefined && !Number.isNaN(x));
+    return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+  };
 
   function escapeHtml(s) {
     return String(s ?? "").replace(/[&<>"']/g, ch => ({
@@ -17,11 +40,8 @@
     }[ch]));
   }
 
-  function imgWithCache(id, url) {
-    const el = $(id);
-    if (!el || !url) return;
-    if (el.getAttribute("src") !== url) el.setAttribute("src", url);
-  }
+  const chip = (text, cls = "") => `<span class="chip ${cls}">${escapeHtml(text)}</span>`;
+  const tagChip = (tag) => chip(tag, `tag ${tag === "template" ? "tag-template" : "tag-swarm"}`);
 
   function scoreClass(run) {
     if (run.penalty >= 25 || run.score < 20) return "score-bad";
@@ -51,259 +71,368 @@
     return `<span class="bad">${escapeHtml(contacts.join(", "))}</span><br>${names}`;
   }
 
-  function validationHtml(r) {
-    const ok = r.clean;
-    const badge = ok ? '<span class="badge-ok">✓ clean</span>' : '<span class="badge-warn">penalized</span>';
-    return `<div class="val-card">
-      <div class="val-head">
-        <div>
-          <div class="val-title">${escapeHtml(r.title || "Curated run")}</div>
-          <div class="val-id">${escapeHtml(r.id)}</div>
-        </div>
-        ${badge}
+  // --------------------------------------------------------------------- //
+  // Header: baseline chips (dynamic — read from code + git, never static)
+  // --------------------------------------------------------------------- //
+  function renderBaseline(st) {
+    const b = st.baseline || {};
+    $("baseline-chips").innerHTML = [
+      chip(`commit ${b.commit || "–"} · ${b.commit_date || "–"}`, "chip-commit"),
+      chip(`vmax ${fmt(b.max_speed)} m/s`),
+      chip(b.tests || `${b.tests_count ?? "–"} tests`),
+      chip(`template @ ${b.template_commit || "–"}`),
+      chip("baseline read live from code + git", "chip-soft"),
+    ].join("");
+  }
+
+  // --------------------------------------------------------------------- //
+  // KPI cards (strictly per controller)
+  // --------------------------------------------------------------------- //
+  function kpiCard(tag, st) {
+    const counts = st.counts || {};
+    const byCtrl = counts.runs_by_controller || {};
+    const total = byCtrl[tag] ?? 0;
+    const runs = (st.runs || []).filter(r => r.tag === tag);
+    const clean = runs.filter(r => r.clean).length;
+    const penalized = runs.length - clean;
+    const meanScore = mean(runs.map(r => r.score));
+    const contacts = (counts.contacts || {})[tag] || {};
+    const best = (st.best_run || {})[tag];
+    const bestClean = (st.best_clean_run || {})[tag];
+    const latest = (st.latest_run || {})[tag];
+    const note = (r, extra) => r
+      ? `${escapeHtml(shortId(r.id))}${r.set ? ` · ${escapeHtml(r.set)}` : ""}${extra ? ` · ${escapeHtml(extra)}` : ""}`
+      : "–";
+    const ssTxt = latest && latest.standstill_s != null ? `standstill ${fmt(latest.standstill_s)} s` : "standstill –";
+    const ctrNote = total
+      ? `maize ${contacts.maize_touched ?? 0} (${contacts.maize_damaged ?? 0} damaged) · other ${contacts.other_objects ?? 0} · sheep ${contacts.sheep ?? 0}`
+      : "no runs";
+    return `<div class="kpi-card ${tag === "template" ? "tag-template" : "tag-swarm"}">
+      <div class="kpi-title">${tag.toUpperCase()} <span class="muted">acorn_racer_${tag}</span></div>
+      <div class="kpi-grid">
+        <div class="kpi"><div class="kpi-label">runs</div><div class="kpi-value">${total}</div>
+          <div class="kpi-note">clean ${clean} · penalized ${penalized}</div></div>
+        <div class="kpi"><div class="kpi-label">best</div><div class="kpi-value ${best ? scoreClass(best) : ""}">${best ? fmt(best.score) : "–"}</div>
+          <div class="kpi-note">${note(best)}</div></div>
+        <div class="kpi"><div class="kpi-label">best clean</div><div class="kpi-value">${bestClean ? fmt(bestClean.score) : "–"}</div>
+          <div class="kpi-note">${note(bestClean)}</div></div>
+        <div class="kpi"><div class="kpi-label">latest</div><div class="kpi-value">${latest ? fmt(latest.score) : "–"}</div>
+          <div class="kpi-note">${note(latest, latest ? ssTxt : "")}</div></div>
+        <div class="kpi"><div class="kpi-label">mean score</div><div class="kpi-value">${fmt(meanScore)}</div>
+          <div class="kpi-note">n=${runs.length} (own runs only)</div></div>
+        <div class="kpi"><div class="kpi-label">contacts</div><div class="kpi-value">${total ? (contacts.total ?? 0) : "–"}</div>
+          <div class="kpi-note">${escapeHtml(ctrNote)}</div></div>
       </div>
-      <div class="val-score">${fmt(r.score)} <span>pts</span></div>
-      <div class="val-meta">${fmt(r.progress)} / ${fmt(r.track_length, 0)} m · penalty ${fmt(r.penalty, 0)} · ${fmt(r.elapsed)} s</div>
-      <div class="val-meta">${escapeHtml(configText(r))} · ${r.contact_count} contacts</div>
-      <div class="val-desc">${escapeHtml(r.description || "")}</div>
     </div>`;
   }
 
-  function liveHtml(status) {
-    const live = status.live || {};
-    const logs = live.logs || [];
-    const cards = [];
-    if (logs.length) {
-      logs.forEach(l => {
-        const t = (l.telemetry || []).slice(-1)[0] || {};
-        const dbg = t.dbg || {};
-        const states = [];
-        const rec = Number(dbg.rec || 0) >= 0.5;
-        const shw = Number(dbg.shw || 0) >= 0.5;
-        const shsw = Number(dbg.shsw || 0) >= 0.5;
-        if (rec) states.push('<span class="state rev">REVERSE RECOVERY</span>');
-        if (shw) states.push('<span class="state wait">SHEEP WAIT</span>');
-        else if (shsw) states.push('<span class="state">sheep noticed</span>');
-        if (!states.length) states.push('<span class="state">cruise</span>');
-        const metrics = `v ${fmt(t.v, 2)} m/s · ω ${fmt(t.w, 2)} rad/s · dist ${fmt(dbg.dist, 1)} m · c0 ${fmt(dbg.c0, 1)} m · L/R ${fmt(dbg.L, 2)}/${fmt(dbg.R, 2)} m`;
-        cards.push(`<div class="live-card">
-          <div class="top"><span class="name">${escapeHtml(l.name)}</span><span class="pill">● active</span></div>
-          <div class="meta">${escapeHtml(l.time)} · commands ${l.n_cmd}${l.track_length ? ` · track ${l.track_length} m` : ""} · seed ${l.seed ?? "–"}</div>
-          <div class="meta" style="margin-top:4px">${states.join(" · ")}</div>
-          <div class="meta">${escapeHtml(metrics)}</div>
-        </div>`);
-      });
-    } else {
-      cards.push(`<div class="live-card idle">
-        <div class="top"><span class="name">No active evaluation log</span><span class="pill" style="color:var(--muted);border-color:var(--border);background:rgba(110,118,129,.12)">idle</span></div>
-        <div class="meta">No live evaluation log updated in the last ${live.window_s || 45} s. Start a headless test to see live commands here.</div>
-      </div>`);
-    }
-    const latest = status.latest_log;
-    if (latest) {
-      const f = latest.final;
-      cards.push(`<div class="live-card">
-        <div class="top"><span class="name">Latest finished log · ${escapeHtml(latest.name)}</span><span class="pill">curated</span></div>
-        <div class="meta">${escapeHtml(latest.time)} · commands ${latest.n_cmd}${latest.track_length ? ` · track ${latest.track_length} m` : ""}${f ? ` · score ${fmt(f.score)} · penalty ${fmt(f.penalty, 0)}` : ""}</div>
-        ${latest.collisions && latest.collisions.length ? `<div class="meta">contacts: <span class="warn">${escapeHtml(latest.collisions.slice(0, 4).join(", "))}</span></div>` : '<div class="meta">no contact names logged</div>'}
-      </div>`);
-    }
-    return cards.join("");
+  function renderKPIs(st) {
+    $("kpi-cards").innerHTML = kpiCard("swarm", st) + kpiCard("template", st);
   }
 
-  function render(status) {
-    lastGen = status.generated_at;
-    setText("gen-time", status.generated_label || "");
-    const c = status.counts || {};
-    const contacts = c.contacts || {};
-    const best = status.best_clean_run || status.best_run;
-    const latest = status.latest_run;
-
-    setText("c-best", best ? fmt(best.score) : "–");
-    if (best) {
-      const label = best.title ? `${best.title} · ${best.id}` : best.id;
-      setText("c-best-note", `${label} · ${fmt(best.progress)}/${fmt(best.track_length, 0)} m · penalty ${fmt(best.penalty, 0)}`);
-    } else {
-      setText("c-best-note", "No clean report yet");
+  // --------------------------------------------------------------------- //
+  // Live: the exact single currently-weighted run + spectator stream card
+  // --------------------------------------------------------------------- //
+  function liveRunCard(st) {
+    const live = st.live || {};
+    const wr = live.weighted_run;
+    if (!wr) {
+      return `<div class="live-card idle">
+        <div class="top"><span class="name">No weighted run in progress</span><span class="pill idle">idle</span></div>
+        <div class="meta">The runner writes <code>live_status.json</code> per series while an attempt is being
+          scored; a run appears here while fresh (&lt; ${live.window_s ?? 45} s window).</div>
+      </div>`;
     }
-    setText("c-latest", latest ? fmt(latest.score) : "–");
-    if (latest) {
-      setText("c-latest-note", `${latest.id} · ${fmt(latest.progress)}/${fmt(latest.track_length, 0)} m · penalty ${fmt(latest.penalty, 0)} · ${fmt(latest.elapsed)} s`);
-    } else {
-      setText("c-latest-note", "No reports yet");
+    let elapsed = "–";
+    if (wr.started_at) {
+      const t = Date.parse(wr.started_at);
+      if (!Number.isNaN(t)) elapsed = Math.max(0, Math.round((Date.now() - t) / 1000)) + " s";
     }
-    setText("c-clean", `${c.clean_runs ?? 0} / ${c.runs ?? 0}`);
-    setText("c-clean-note", `${c.penalized_runs ?? 0} penalized · ${c.curated_runs ?? 0} curated evidence runs`);
-    setText("c-contacts", String(contacts.total ?? 0));
-    setText("c-contacts-note", `maize ${contacts.maize_touched ?? 0} (damaged ${contacts.maize_damaged ?? 0}) · other ${contacts.other_objects ?? 0} · sheep ${contacts.sheep ?? 0}`);
-
-    const live = status.live || {};
-    const liveValue = $("c-live");
-    if (liveValue) {
-      liveValue.textContent = live.active ? "RUNNING" : "IDLE";
-      liveValue.classList.toggle("state-good", !!live.active);
-      liveValue.classList.toggle("state-idle", !live.active);
-    }
-    const liveWindow = live.window_s || 45;
-    setText("c-live-note", live.active
-      ? `${(live.logs || []).length} live log stream(s) updated < ${liveWindow} s`
-      : "no fresh evaluation log detected");
-
-    // live panel
-    const liveEl = $("live-status");
-    if (liveEl) liveEl.innerHTML = liveHtml(status);
-    setText("live-meta", live.active ? "live log streaming" : `idle · ${liveWindow} s freshness window`);
-
-    // validation cards
-    const valEl = $("validation-cards");
-    if (valEl) {
-      const rows = status.validation_runs || [];
-      valEl.innerHTML = rows.length ? rows.map(validationHtml).join("")
-        : '<div class="live-card idle"><div class="meta">No curated validation reports retained.</div></div>';
-    }
-
-    // graphs
-    for (const [key, url] of Object.entries(status.graphs || {})) {
-      imgWithCache("img-" + key, url);
-    }
-    if (status.graphs && !status.graphs.lidar) {
-      const el = $("img-lidar");
-      if (el) el.removeAttribute("src");
-    }
-    const lidar = status.lidar || {};
-    if (lidar.graph) imgWithCache("img-lidar", lidar.graph);
-    if (lidar.frame) {
-      const fname = String(lidar.frame).split(/[\\/]/).pop();
-      setText("lidar-meta", `${fname} · chosen ${fmt(lidar.chosen_heading_deg, 1)}° · clear ${fmt(lidar.chosen_clearance, 2)} m · L/R ${fmt(lidar.left, 2)}/${fmt(lidar.right, 2)} m`);
-    } else {
-      setText("lidar-meta", "no capture");
-    }
-
-    if (status.latest_log) {
-      setText("telemetry-log", `${status.latest_log.name} · ${status.latest_log.time} · ${status.latest_log.n_cmd} cmds${status.latest_log.finished ? " · finished" : ""}`);
-    }
-
-    // runs table
-    allRuns = status.runs || status.recent_runs || [];
-    setupTableControls();
-    renderTable();
-
-    // animations
-    setupAnimations(status);
-
-    gazeboStream = status.gazebo_stream || {};
-    updateGazeboStream();
-
-    const errs = status.errors || {};
-    const eb = $("error-banner");
-    if (eb) {
-      const keys = Object.keys(errs);
-      if (keys.length) {
-        eb.textContent = "Graph build notes: " + keys.map(k => `${k}: ${errs[k]}`).join(" | ");
-        eb.classList.remove("hidden");
-      } else {
-        eb.classList.add("hidden");
-      }
-    }
-    const pill = $("live-pill");
-    if (pill) {
-      const age = status.generated_at ? Date.now() / 1000 - status.generated_at : 999;
-      const fresh = age < 30;
-      pill.textContent = !fresh ? "● STALE STATUS"
-        : ((status.live && status.live.active) ? "● LIVE · SIM RUNNING" : "● CONNECTED · IDLE");
-      pill.classList.toggle("stale", !fresh);
-    }
+    return `<div class="live-card running">
+      <div class="top"><span class="name">${escapeHtml(wr.label || wr.series || "weighted run")}</span><span class="pill run">● weighted now</span></div>
+      <div class="meta">run ${wr.run ?? "–"}/${wr.total ?? "–"} · ${tagChip(wr.tag)} @ ${escapeHtml(wr.commit_ref || "–")} · attempt ${wr.attempt ?? "–"}${wr.max_attempts ? `/${wr.max_attempts}` : ""}</div>
+      <div class="meta">seed ${wr.seed ?? "–"} · ${fmt(wr.track_length, 0)} m track · ${fmt(wr.track_width, 1)} m wide · limit ${fmt(wr.time_limit, 0)} s</div>
+      <div class="meta">container ${escapeHtml(wr.container || "–")} · started ${escapeHtml(wr.started_at || "–")} · elapsed ${elapsed}</div>
+      <div class="meta muted">series ${escapeHtml(wr.series || "")}</div>
+    </div>`;
   }
 
-  function updateGazeboStream() {
-    const img = $("img-gazebo_stream");
-    if (!img) return;
-    const empty = $("gazebo-stream-empty");
-    const meta = $("gazebo-stream-meta");
-    const g = gazeboStream || {};
-    const url = g.url || "http://127.0.0.1:8778/stream.mjpg";
-    if (g.exists && g.active) {
-      if (empty) empty.classList.add("hidden");
-      const target = `${url}?t=${g.mtime || Date.now()}`;
-      if (gazeboStreamSrc !== target) {
-        gazeboStreamSrc = target;
-        img.setAttribute("src", target);
-      }
-      if (meta) meta.textContent = `● LIVE MJPEG · ${g.fps || 10} fps · status ${fmt(g.age_s)} s old`;
-    } else {
-      if (empty) empty.classList.remove("hidden");
-      if (gazeboStreamSrc) {
-        gazeboStreamSrc = "";
+  function streamCard(g) {
+    const state = g.state || "idle";
+    const cls = state === "live" ? "run" : (state === "stale" ? "warn" : "idle");
+    const meta = [];
+    if (g.age_s != null) meta.push(`frames ${fmt(g.age_s, 0)} s old`);
+    if (g.frames != null) meta.push(`${g.frames} frames`);
+    if (g.fps != null) meta.push(`${fmt(g.fps, 1)} fps`);
+    meta.push(`stream knob ${g.knob === "off" ? "OFF" : "on"}`);
+    return `<div class="live-card stream-card">
+      <div class="top"><span class="name">Gazebo MJPEG (read-only spectator)</span><span class="pill ${cls}">${escapeHtml(state)}</span></div>
+      <div class="meta">${escapeHtml(meta.join(" · "))}</div>
+      <div class="meta muted">${escapeHtml(g.note || "")}</div>
+      <div class="stream-img-wrap">
+        <img id="mjpeg-img" alt="Gazebo spectator stream (multipart MJPEG)" draggable="false">
+        <div id="mjpeg-empty" class="stream-empty">no signal — start a headless evaluation and run
+          <code>live_gazebo.sh</code> (host-side spectator, attaches to the running container)</div>
+      </div>
+      <div class="meta muted">${escapeHtml(g.url || "")} · snapshot ${escapeHtml(g.snapshot || "")}</div>
+    </div>`;
+  }
+
+  function renderLive(st) {
+    $("live-body").innerHTML = liveRunCard(st) + streamCard(st.gazebo_stream || {});
+    // The <img> points at /stream.mjpg only while frames are live/stale and
+    // the server-side test knob is on; otherwise the placeholder stays.
+    const g = st.gazebo_stream || {};
+    const want = (g.knob === "on" && (g.state === "live" || g.state === "stale"))
+      ? "/stream.mjpg?v=" + Math.floor((st.generated_at || 0) / 10)
+      : "";
+    const img = $("mjpeg-img");
+    const empty = $("mjpeg-empty");
+    if (img) {
+      if (want && want !== streamSrc) {
+        streamSrc = want;
+        img.setAttribute("src", want);
+        if (empty) empty.classList.add("hidden");
+      } else if (!want && streamSrc) {
+        streamSrc = "";
         img.removeAttribute("src");
+        if (empty) empty.classList.remove("hidden");
       }
-      if (meta) meta.textContent = g.exists ? `stream inactive · last status ${fmt(g.age_s)} s old` : "no signal";
     }
   }
 
   // --------------------------------------------------------------------- //
-  // Table filters & search
+  // Suite sections: dev / control / validation / other
   // --------------------------------------------------------------------- //
-  let tableControlsBound = false;
-  function setupTableControls() {
+  function seriesCardHtml(s) {
+    const done = s.done ?? 0;
+    const expected = s.expected ?? s.log_total ?? null;
+    const pct = expected ? Math.min(100, Math.max(0, Math.round(100 * done / expected))) : 0;
+    const labels = {};
+    (s.runs || []).forEach(r => { if (r.label) labels[r.run_index] = r.label; });
+    const labelChips = Object.entries(labels).sort((a, b) => a[0] - b[0]).slice(0, 40)
+      .map(([i, l]) => `<span class="chip-sm" title="run ${i}">${escapeHtml(l)}</span>`).join(" ");
+    let attemptsHtml = "";
+    if (s.n_attempts) {
+      const rows = (s.attempts || []).map(a => `
+        <div class="attempt">
+          <div>run ${a.run ?? "?"}${a.label ? ` <span class="muted">(${escapeHtml(a.label)})</span>` : ""} · attempt ${a.attempt ?? "?"} ·
+            <span class="bad">${escapeHtml(a.reason || "failed")}</span> · exit ${a.exit_code ?? "–"} · ${fmt(a.elapsed_s, 0)} s · ${escapeHtml(a.ts || "")}</div>
+          ${a.container ? `<div class="muted">${escapeHtml(a.container)}</div>` : ""}
+          ${a.reclassified_legacy ? `<div class="muted">legacy record reclassified from <code>${escapeHtml(a.reason_original || "?")}</code> (Gazebo server died)</div>` : ""}
+          ${a.source ? `<div class="muted">source: ${escapeHtml(a.source)}</div>` : ""}
+          ${a.crash ? `<div class="muted">crash: t=${a.crash.crash_elapsed_s == null ? "-" : fmt(a.crash.crash_elapsed_s, 2)} s · progress=${a.crash.crash_progress_m == null ? "-" : fmt(a.crash.crash_progress_m, 1) + " m"} · score=${a.crash.crash_score == null ? "-" : fmt(a.crash.crash_score, 2)} · maize-touch-before=${a.crash.crash_after_maize_touch ? "yes (" + escapeHtml(a.crash.crash_maize_touched || "?") + ")" : "no"}</div>` : ""}
+          ${a.log_path ? `<div class="muted">full log: ${escapeHtml(a.log_path)}</div>` : ""}
+          ${a.log_tail ? `<details><summary>log tail</summary><pre>${escapeHtml(a.log_tail)}</pre></details>` : ""}
+        </div>`).join("");
+      attemptsHtml = `<details class="attempts">
+        <summary><span class="bad">${s.n_attempts} failed attempt${s.n_attempts > 1 ? "s" : ""}</span> — shown, excluded from means</summary>
+        ${rows}</details>`;
+    }
+    const live = s.live || {};
+    let liveHtml = "";
+    if (live.status === "running") {
+      const age = live._mtime ? Math.max(0, Math.round(Date.now() / 1000 - live._mtime)) : null;
+      liveHtml = `<div class="live-badge">● runner active · run ${live.run ?? "–"}/${live.total ?? "–"}${age != null ? ` · updated ${age}s ago` : ""}</div>`;
+    }
+    const logOnly = done === 0 && (s.log_total || 0) >= 1
+      ? `<div class="note">log only — report dir not retained (log has ${s.log_total} runs)</div>`
+      : "";
+    return `<div class="series-card ${s.tag === "template" ? "tag-template" : "tag-swarm"}">
+      <div class="series-head">
+        <span class="series-name">${escapeHtml(s.name)}</span>
+        ${tagChip(s.tag)}
+        <span class="chip commit" title="${escapeHtml(s.commit_note || "controller commit")}">${escapeHtml(s.commit_ref || "–")}</span>
+      </div>
+      <div class="progress"><div class="progress-fill" style="width:${pct}%"></div></div>
+      <div class="series-meta"><span class="bignum">${escapeHtml(s.progress || (done + " run(s)"))}</span> · ${escapeHtml(s.set || "no suite")} · updated ${escapeHtml(new Date((s.mtime || 0) * 1000).toLocaleString())}</div>
+      ${labelChips ? `<div class="label-chips">${labelChips}</div>` : ""}
+      ${liveHtml}${attemptsHtml}${logOnly}
+    </div>`;
+  }
+
+  function repeatScores(d) {
+    const reps = d.repeats || [];
+    if (reps.length) {
+      return reps.map(r => `${r.repeat || ("r" + r.run_index)} ${fmt(r.score)}`).join(" / ");
+    }
+    const scores = (d.scores || []).filter(v => v != null);
+    return scores.length ? scores.map(v => fmt(v)).join(" / ") : "—";
+  }
+
+  function penaltyCell(d) {
+    const pens = (d.penalties || []).filter(v => v != null);
+    if (!pens.length) return "—";
+    const sum = pens.reduce((a, b) => a + b, 0);
+    return `${fmt(d.mean_penalty, 1)} avg (${fmt(sum, 1)} total; ${pens.map(v => fmt(v, 1)).join("/")})`;
+  }
+
+  function cmpRow(base, e) {
+    const t = e.template || {};
+    const sw = e.swarm || {};
+    const runsOf = (d) => (d.runs || []).reduce((a, b) => a + b, 0);
+    const d = e.delta_score;
+    const dCls = d == null ? "" : (d > 0 ? "delta-pos" : (d < 0 ? "delta-neg" : ""));
+    return `<tr>
+      <td>${escapeHtml(base)}</td>
+      <td class="num">${runsOf(t) || "—"}<div class="muted">${repeatScores(t)}</div></td>
+      <td class="num">${fmt(t.mean_score)}</td>
+      <td class="num">${penaltyCell(t)}</td>
+      <td class="num">${t.mean_standstill_s == null ? "—" : fmt(t.mean_standstill_s) + " s"}</td>
+      <td class="num">${runsOf(sw) || "—"}<div class="muted">${repeatScores(sw)}</div></td>
+      <td class="num">${fmt(sw.mean_score)}</td>
+      <td class="num">${penaltyCell(sw)}</td>
+      <td class="num">${sw.mean_standstill_s == null ? "—" : fmt(sw.mean_standstill_s) + " s"}</td>
+      <td class="num ${dCls}">${d == null ? "—" : (d > 0 ? "+" : "") + fmt(d, 2)}</td>
+      <td class="num">${t.crash_attempts ?? 0}${t.sheep_contacts ? ` <span class="muted">sh ${t.sheep_contacts}</span>` : ""}</td>
+      <td class="num">${sw.crash_attempts ?? 0}${sw.sheep_contacts ? ` <span class="muted">sh ${sw.sheep_contacts}</span>` : ""}</td>
+    </tr>`;
+  }
+
+  function renderSet(key, st) {
+    const root = $("set-" + key);
+    const body = root && root.querySelector(".set-body");
+    if (!body) return;
+    const set = (st.sets || {})[key];
+    if (!set) { body.innerHTML = ""; return; }
+    const series = set.series || {};
+    const nSeries = Object.keys(series).length;
+    let html = `<div class="set-head">
+      <h3>${escapeHtml(set.title || SET_TITLES[key] || key)}</h3>
+      <span class="muted">${set.config_file ? escapeHtml(set.config_file) + " · " : ""}${set.expected ? `expected ${set.expected} runs · ` : ""}${nSeries} series</span>
+    </div>
+    <div class="series-grid">${Object.values(series).map(seriesCardHtml).join("") || '<div class="muted">no series</div>'}</div>`;
+    const cmp = set.compare || {};
+    const bases = Object.keys(cmp);
+    if (bases.length) {
+      html += `<h4 class="cmp-head">Track comparison <span class="hsub">template vs swarm per track · means over valid runs · Δ = swarm − template · "–" when one side has no runs</span></h4>
+      <div class="table-wrap"><table class="cmp-table">
+        <thead><tr><th>track</th><th class="num">tmpl runs / repeats</th><th class="num">tmpl mean</th><th class="num">tmpl penalty</th><th class="num">tmpl standstill</th><th class="num">swarm runs / repeats</th><th class="num">swarm mean</th><th class="num">swarm penalty</th><th class="num">swarm standstill</th><th class="num">Δ score</th><th class="num">tmpl crash / sh</th><th class="num">swarm crash / sh</th></tr></thead>
+        <tbody>${bases.map(b => cmpRow(b, cmp[b])).join("")}</tbody>
+      </table></div>`;
+    }
+    if ((set.missing_historical || []).length) {
+      html += `<div class="note warn">Historical series unavailable — report dirs were removed before retention started (kept as a note, never re-scanned):
+        ${set.missing_historical.map(m => `<span class="chip">${escapeHtml(m.name)}</span> <span class="muted">${escapeHtml(m.note || "")}</span>`).join(" · ")}
+      </div>`;
+    }
+    body.innerHTML = html;
+  }
+
+  // --------------------------------------------------------------------- //
+  // Graphs
+  // --------------------------------------------------------------------- //
+  function renderGraphs(st) {
+    const grid = $("graph-grid");
+    if (!grid) return;
+    const graphs = Object.assign({}, st.graphs || {});
+    if (st.lidar && st.lidar.graph) graphs.lidar = st.lidar.graph;
+    const seen = new Set(Object.keys(graphs));
+    for (const [key, entry] of Object.entries(graphEls)) {
+      if (!seen.has(key)) {
+        entry.fig.remove();
+        delete graphEls[key];
+      }
+    }
+    for (const [key, url] of Object.entries(graphs)) {
+      let entry = graphEls[key];
+      if (!entry) {
+        const fig = document.createElement("figure");
+        fig.className = "graph";
+        fig.innerHTML = `<figcaption>${escapeHtml(GRAPH_TITLES[key] || key)}</figcaption><img alt="${escapeHtml(key)}" draggable="false">`;
+        grid.appendChild(fig);
+        entry = { fig, img: fig.querySelector("img") };
+        graphEls[key] = entry;
+      }
+      if (entry.img.getAttribute("src") !== url) entry.img.setAttribute("src", url);
+    }
+    const t = st.telemetry;
+    $("graph-telemetry-meta").textContent = t
+      ? `telemetry: ${escapeHtml(t.name)}/run${t.run_index} · ${escapeHtml(t.time)} · ${t.n_cmd} cmds${t.finished ? " · finished" : ""} · ${escapeHtml(t.controller || "")}`
+      : "";
+  }
+
+  // --------------------------------------------------------------------- //
+  // Runs table: controller / set / standstill columns + filters
+  // --------------------------------------------------------------------- //
+  function setupRunFilters() {
     if (tableControlsBound) return;
     tableControlsBound = true;
-    document.querySelectorAll(".filter-btn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".filter-btn").forEach(b => b.classList.remove("active"));
-        btn.classList.add("active");
-        filterState.kind = btn.dataset.filter || "all";
+    const fill = (sel, pairs) => {
+      sel.innerHTML = pairs.map(([v, l]) => `<option value="${v}">${l}</option>`).join("");
+      sel.addEventListener("change", () => {
+        filterState[sel.id.replace("filter-", "")] = sel.value;
         renderTable();
       });
+    };
+    fill($("filter-tag"), [["all", "all controllers"], ["swarm", "swarm"], ["template", "template"]]);
+    fill($("filter-set"), [["all", "all sets"], ["dev", "dev"], ["control", "control"], ["validation", "validation"], ["other", "ad-hoc / other"]]);
+    fill($("filter-result"), [["all", "all results"], ["clean", "clean only"], ["penalized", "penalized only"]]);
+    $("run-search").addEventListener("input", (e) => {
+      filterState.query = e.target.value.trim().toLowerCase();
+      renderTable();
     });
-    const search = $("run-search");
-    if (search) {
-      search.addEventListener("input", () => {
-        filterState.query = search.value.trim().toLowerCase();
-        renderTable();
-      });
-    }
   }
 
-  function runMatches(r, query) {
-    if (!query) return true;
-    const hay = [r.id, r.title, r.description, r.end_reason, r.seed, r.width,
-      r.touched_maize, r.touched_other, r.touched_sheep, r.time].flat().join(" ").toLowerCase();
-    return hay.includes(query);
+  function rowHtml(r) {
+    const ss = r.standstill_s == null ? "–" : `${fmt(r.standstill_s)} s`;
+    return `<tr class="${r.clean ? "" : "row-pen"}">
+      <td class="run"><div>${escapeHtml(shortId(r.id))}</div><div class="muted">${escapeHtml(r.time || "")}</div></td>
+      <td>${escapeHtml(r.set || "other")}</td>
+      <td>${escapeHtml(r.label || "–")}${r.repeat ? ` <span class="chip-sm">${escapeHtml(r.repeat)}</span>` : ""}</td>
+      <td>${tagChip(r.tag)}</td>
+      <td class="num ${scoreClass(r)}">${fmt(r.score)}</td>
+      <td class="num">${fmt(r.penalty, 0)}</td>
+      <td class="num">${fmt(r.progress)} / ${fmt(r.track_length, 0)} m<div class="muted">${escapeHtml(r.end_reason || "")}</div></td>
+      <td class="num">${ss}</td>
+      <td class="num">${fmt(r.avg_speed, 2)}</td>
+      <td class="num">${fmt(r.elapsed)} s<div class="muted">limit ${fmt(r.time_limit, 0)} s</div></td>
+      <td>${contactsHtml(r)}</td>
+      <td><span class="muted">${escapeHtml(configText(r))}</span></td>
+    </tr>`;
   }
 
   function renderTable() {
-    const tbody = $("run-table");
-    if (!tbody) return;
-    const sorted = allRuns.slice().sort((a, b) => String(b.time).localeCompare(String(a.time)));
-    const filtered = sorted.filter(r => {
-      if (filterState.kind === "clean" && !r.clean) return false;
-      if (filterState.kind === "penalized" && r.clean) return false;
-      if (filterState.kind === "curated" && !r.curated) return false;
-      return runMatches(r, filterState.query);
-    });
-    setText("table-count", `${filtered.length} / ${sorted.length} reports`);
-    const wrap = tbody.closest(".table-wrap");
+    const host = $("run-table");
+    if (!host) return;
+    const wrap = $("run-table-wrap");
     const scrollTop = wrap ? wrap.scrollTop : 0;
-    const rows = filtered.map(r => {
-      const cfg = configText(r);
-      const titleAttr = r.title ? `${r.title} — ` : "";
-      return `<tr class="${r.curated ? "row-curated" : ""} ${r.clean ? "" : "row-pen"}">
-        <td class="run">${escapeHtml(shortId(r.id))}${r.curated ? ' <span class="chip-sm good">curated</span>' : ""}<div class="muted">${escapeHtml(titleAttr)}${escapeHtml(r.time)}</div></td>
-        <td class="num ${scoreClass(r)}">${fmt(r.score)}</td>
-        <td class="num">${fmt(r.progress)} / ${fmt(r.track_length, 0)} m<div class="muted">${escapeHtml(r.end_reason)}</div></td>
-        <td class="num">${fmt(r.penalty, 0)}</td>
-        <td class="num">${fmt(r.avg_speed, 2)} m/s</td>
-        <td class="num">${fmt(r.elapsed)} s<div class="muted">limit ${fmt(r.time_limit, 0)} s</div></td>
-        <td>${contactsHtml(r)}</td>
-        <td><span class="muted">${escapeHtml(cfg)}</span></td>
-      </tr>`;
-    }).join("");
-    tbody.innerHTML = rows || '<tr><td colspan="8" class="muted">No reports match the current filter.</td></tr>';
+    const sorted = allRuns.slice().sort((a, b) => String(b.time || "").localeCompare(String(a.time || "")));
+    const q = filterState.query;
+    const filtered = sorted.filter(r => {
+      if (filterState.tag !== "all" && r.tag !== filterState.tag) return false;
+      if (filterState.set !== "all" && (r.set || "other") !== filterState.set) return false;
+      if (filterState.result === "clean" && !r.clean) return false;
+      if (filterState.result === "penalized" && r.clean) return false;
+      if (q) {
+        const hay = [r.id, r.series, r.label, r.base_label, r.set, r.tag, r.seed,
+          r.end_reason, r.time, ...(r.touched_maize || []), ...(r.touched_other || []),
+          ...(r.touched_sheep || [])].flat().join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    $("table-count").textContent = `${filtered.length} / ${sorted.length} runs`;
+    host.innerHTML = `<table class="runs-table">
+      <thead><tr>
+        <th>run</th><th>set</th><th>label</th><th>controller</th><th class="num">score</th>
+        <th class="num">penalty</th><th class="num">progress</th><th class="num">standstill</th>
+        <th class="num">v̄</th><th class="num">elapsed</th><th>contacts</th><th>config</th>
+      </tr></thead>
+      <tbody>${filtered.map(rowHtml).join("") || '<tr><td colspan="12" class="muted">No runs match the current filter.</td></tr>'}</tbody>
+    </table>`;
     if (wrap) wrap.scrollTop = scrollTop;
   }
 
+  function renderRuns(st) {
+    allRuns = st.runs || [];
+    setupRunFilters();
+    renderTable();
+  }
+
   // --------------------------------------------------------------------- //
-  // Animated trajectory replay
+  // Animated trajectory replay (swarm logs carry per-cycle poses; template
+  // logs do not — those entries are listed with an explicit "no trajectory")
   // --------------------------------------------------------------------- //
   const anim = {
     runs: [], idx: 0, pos: 0, playing: true, speed: 1,
@@ -343,9 +472,9 @@
 
   function setupAnimations(status) {
     setupAnimControls();
-    const list = (status.animations || []).filter(a => a && a.points && a.points.length);
+    const list = status.animations || [];
     const prevName = anim.runs[anim.idx] ? anim.runs[anim.idx].name : null;
-    const signature = list.map(a => `${a.name}:${a.points.length}`).join("|");
+    const signature = list.map(a => `${a.name}:${(a.points || []).length}:${!!a.trajectory_available}`).join("|");
     if (!list.length) {
       anim.runs = [];
       anim.signature = "";
@@ -367,13 +496,13 @@
         sel.innerHTML = list.map((a, i) => {
           const sc = a.score != null ? ` · score ${fmt(a.score)}` : "";
           const pen = a.penalty > 0 ? ` · -${fmt(a.penalty, 0)}` : "";
-          return `<option value="${i}">${escapeHtml(a.name + sc + pen)}</option>`;
+          const no = a.trajectory_available ? "" : " · (no trajectory)";
+          return `<option value="${i}">${escapeHtml(a.name + sc + pen + no)}</option>`;
         }).join("");
         sel.value = String(anim.idx);
       }
       if (keep < 0) anim.pos = 0;
     } else {
-      // Keep playback position stable across refreshes if selected name still valid.
       anim.runs = list;
       if (sel && parseInt(sel.value, 10) !== anim.idx) anim.idx = parseInt(sel.value, 10) || 0;
       anim.idx = Math.min(anim.idx, list.length - 1);
@@ -382,12 +511,11 @@
     const cur = anim.runs[anim.idx];
     if (meta && cur) {
       const score = cur.score != null ? ` · score ${fmt(cur.score)}` : "";
-      meta.textContent = `${cur.name} · ${cur.time}${score}`;
+      const no = cur.trajectory_available ? "" : " · NO TRAJECTORY (template log format)";
+      meta.textContent = `${cur.name} · ${cur.time}${score}${no}`;
     }
     drawAnim();
-    if (!anim.raf) {
-      anim.raf = requestAnimationFrame(animTick);
-    }
+    if (!anim.raf) anim.raf = requestAnimationFrame(animTick);
   }
 
   function speedColor(v) {
@@ -496,22 +624,25 @@
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     const cur = anim.runs[anim.idx];
-    const cache = getAnimCache(cur);
-    if (!cur || !cache) {
+    if (!cur || !cur.trajectory_available || !cur.points || !cur.points.length) {
       ctx.fillStyle = "#0d1117";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.fillStyle = "#8b949e";
       ctx.font = "16px Segoe UI, sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText("No trajectory animation data", canvas.width / 2, canvas.height / 2);
+      ctx.fillText("No trajectory to replay", canvas.width / 2, canvas.height / 2 - 12);
+      ctx.fillText(String((cur && cur.no_trajectory_reason) || "log has no per-cycle cmd=(v,w) pose=(x,y,yaw) lines"), canvas.width / 2, canvas.height / 2 + 14);
+      const bar = $("animation-progress");
+      if (bar) bar.textContent = cur ? `${cur.name} · no trajectory (${(cur.n_cmd || 0)} cmds logged)` : "";
       return;
     }
+    const cache = getAnimCache(cur);
+    if (!cache) return;
     const W = cache.W, H = cache.H;
     const pts = cur.points;
     const sp = cache.screenPts;
     ctx.drawImage(cache.layer, 0, 0);
 
-    // traversed trail colored by speed
     const pos = Math.max(0, Math.min(anim.pos, pts.length - 1));
     const idx = Math.floor(pos);
     const frac = pos - idx;
@@ -534,7 +665,6 @@
       ctx.stroke();
     }
 
-    // robot marker at interpolated pose
     const a = pts[idx];
     const c = pts[Math.min(idx + 1, pts.length - 1)];
     const aS = sp[idx], cS = sp[Math.min(idx + 1, pts.length - 1)];
@@ -557,12 +687,10 @@
     ctx.lineTo(X - dx * side - px * wing, Y - dy * side - py * wing);
     ctx.closePath();
     ctx.fill(); ctx.stroke();
-    // heading ray
     ctx.strokeStyle = "rgba(45, 212, 191, 0.55)";
     ctx.lineWidth = 1.3;
     ctx.beginPath(); ctx.moveTo(X, Y); ctx.lineTo(X + dx * 34, Y + dy * 34); ctx.stroke();
 
-    // HUD panel
     const flags = a[5] | 0;
     const stateLabel = (flags & 2) ? "REVERSE RECOVERY" : ((flags & 1) ? "SHEEP WAIT" : ((flags & 4) ? "sheep noticed" : "cruise"));
     const stateColor = (flags & 2) ? "#f85149" : ((flags & 1) ? "#bc8cff" : "#2dd4bf");
@@ -585,7 +713,6 @@
     ctx.fillStyle = "#8b949e";
     ctx.fillText(`c0 ${a[6].toFixed(1)} m · L ${a[7].toFixed(1)} m · R ${a[8].toFixed(1)} m`, 28, 105);
 
-    // progress bar
     const progress = pts.length > 1 ? pos / (pts.length - 1) : 0;
     ctx.fillStyle = "rgba(48, 54, 61, 0.9)";
     ctx.fillRect(16, H - 20, W - 32, 5);
@@ -608,6 +735,7 @@
     const el = $("animation-progress");
     if (!cur || !el) return;
     const pts = cur.points;
+    if (!pts || !pts.length) return;
     const pos = Math.max(0, Math.min(anim.pos, pts.length - 1));
     const idx = Math.floor(pos);
     const p = pts[idx];
@@ -622,14 +750,11 @@
     const dt = Math.min(0.1, Math.max(0, (ts - anim.lastTs) / 1000));
     anim.lastTs = ts;
     const cur = anim.runs[anim.idx];
-    if (cur) {
+    if (cur && cur.trajectory_available && cur.points && cur.points.length > 1) {
       const n = cur.points.length;
-      if (anim.playing && n > 1) {
+      if (anim.playing) {
         anim.pos += dt * anim.speed * (1000 / anim.STEP_MS);
-        if (anim.pos >= n - 1) {
-          // loop smoothly; brief reset at end
-          anim.pos = anim.pos % (n - 1);
-        }
+        if (anim.pos >= n - 1) anim.pos = anim.pos % (n - 1);
       }
       drawAnim();
       updateAnimDom();
@@ -638,8 +763,42 @@
   }
 
   // --------------------------------------------------------------------- //
-  // Refresh loop
+  // Render root + refresh loop
   // --------------------------------------------------------------------- //
+  function render(status) {
+    lastGen = status.generated_at;
+    lastStatus = status;
+    $("gen-time").textContent = "generated " + (status.generated_label || "");
+    const age = status.generated_at ? Date.now() / 1000 - status.generated_at : 999;
+    const fresh = age < 30;
+    const wr = status.live && status.live.weighted_run;
+    const pill = $("live-pill");
+    if (pill) {
+      pill.textContent = !fresh ? "● STALE STATUS"
+        : (wr ? "● LIVE · RUN WEIGHTED" : "● CONNECTED · IDLE");
+      pill.classList.toggle("stale", !fresh);
+    }
+    renderBaseline(status);
+    renderKPIs(status);
+    renderLive(status);
+    for (const key of SET_KEYS) renderSet(key, status);
+    renderGraphs(status);
+    renderRuns(status);
+    setupAnimations(status);
+    const errs = status.errors || {};
+    const eb = $("error-banner");
+    const keys = Object.keys(errs);
+    if (keys.length) {
+      eb.textContent = "Graph build notes: " + keys.map(k => `${k}: ${errs[k]}`).join(" | ");
+      eb.classList.remove("hidden");
+    } else {
+      eb.classList.add("hidden");
+    }
+    $("footer-meta").textContent =
+      `${status.package || ""} · results ${status.results_root || ""} · baseline commit ${((status.baseline || {}).commit || "–")} ` +
+      `(dynamic: code + git) · spectator stream is read-only — it never starts a second simulator`;
+  }
+
   async function refresh() {
     try {
       const res = await fetch("status.json?_=" + Date.now(), { cache: "no-store" });
@@ -665,5 +824,9 @@
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) refresh();
   });
-  window.__acornDashboard = { refresh, getLastGen: () => lastGen };
+  window.__acornDashboard = {
+    refresh,
+    getLastGen: () => lastGen,
+    getStatus: () => lastStatus,
+  };
 })();

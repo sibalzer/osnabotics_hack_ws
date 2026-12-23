@@ -3,9 +3,27 @@
 
 Dev-only script. Launches no simulation; it only reads run reports, Racer logs
 and raw sensor captures and writes artifacts under test/dashboard/.
+
+In addition to the static dashboard it serves the spectator MJPEG frames that
+``live/frames/latest.jpg`` holds (written by test/dashboard/frame_writer.py
+inside the read-only gzlive2 spectator container started by
+test/dashboard/live_gazebo.sh):
+
+  /stream.mjpg    multipart/x-mixed-replace MJPEG for <img>
+  /snapshot.jpg   single latest frame (image/jpeg)
+
+Stream test knob: ``--stream on|off|auto`` or ACORN_DASH_LIVE_STREAM=0|1.
+  on    always stream (204 while no frames exist)
+  off   always answer /stream.mjpg with 204
+  auto  stream only while the frame state is live/stale, 204 while idle
+Default is the env var (ACORN_DASH_LIVE_STREAM, "1" = on), else "on".
+
+ACORN_DASH_SCREENSHOT=0 disables the periodic Edge headless screenshot.
 """
 from __future__ import annotations
 
+import argparse
+import hashlib
 import os
 import subprocess
 import sys
@@ -32,6 +50,9 @@ EDGE_CANDIDATES = [
 SHOT = HERE / "screenshots" / "dashboard_latest.png"
 EDGE_PROFILE = Path(tempfile.gettempdir()) / "acorn_dash_edge_profile"
 
+LATEST = build_dashboard.FRAMES_DIR / "latest.jpg"
+STREAM_MODE = "on"  # set in main() before the server starts
+
 
 def log(msg: str) -> None:
     print(time.strftime("%H:%M:%S"), msg, flush=True)
@@ -49,6 +70,87 @@ class QuietHandler(SimpleHTTPRequestHandler):
         # only log errors to keep the log file small during long test runs
         if str(args[-1] if args else "")[:1] in ("4", "5"):
             log("http " + fmt % args)
+
+    # -- MJPEG endpoints --------------------------------------------------
+    def _frame_key(self) -> tuple | None:
+        """(mtime_ns, size, sha1) of the latest frame, or None."""
+        try:
+            st = LATEST.stat()
+        except OSError:
+            return None
+        try:
+            data = LATEST.read_bytes()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size, hashlib.sha1(data).hexdigest())
+
+    def _stream_state(self) -> str:
+        try:
+            return build_dashboard._stream_state().get("state", "idle")
+        except Exception:
+            return "idle"
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path in ("/stream.mjpg", "/stream"):
+            self._handle_stream()
+            return
+        if path in ("/snapshot.jpg", "/frame.jpg"):
+            self._handle_snapshot()
+            return
+        super().do_GET()
+
+    def _handle_stream(self):
+        if STREAM_MODE == "off":
+            self.send_response(204)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        self.end_headers()
+        last_key = None
+        try:
+            while True:
+                if STREAM_MODE == "auto" and self._stream_state() in ("idle", "disabled"):
+                    break  # idle: close the connection; the browser shows the placeholder
+                key = self._frame_key()
+                if key is not None and key != last_key:
+                    try:
+                        frame = LATEST.read_bytes()
+                    except OSError:
+                        frame = None
+                    if frame:
+                        try:
+                            self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n")
+                            self.wfile.write(
+                                f"Content-Length: {len(frame)}\r\n\r\n".encode())
+                            self.wfile.write(frame + b"\r\n")
+                            self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError, OSError):
+                            break
+                        last_key = key
+                time.sleep(0.2)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+    def _handle_snapshot(self):
+        try:
+            frame = LATEST.read_bytes()
+        except OSError:
+            self.send_response(404)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.end_headers()
+        try:
+            self.wfile.write(frame)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
 
 
 def _edge_exe() -> Path | None:
@@ -70,7 +172,7 @@ def capture_screenshot() -> bool:
         str(edge), "--headless=new", "--disable-gpu", "--hide-scrollbars",
         "--no-first-run", "--disable-extensions",
         f"--user-data-dir={EDGE_PROFILE}",
-        f"--window-size=1600,6200", "--force-device-scale-factor=1",
+        f"--window-size=1600,7200", "--force-device-scale-factor=1",
         "--run-all-compositor-stages-before-draw",
         "--virtual-time-budget=5000",
         f"--screenshot={SHOT}", url,
@@ -86,17 +188,25 @@ def capture_screenshot() -> bool:
     return False
 
 
+def _stream_line(st: dict) -> str:
+    c = st["counts"]
+    by_ctrl = c.get("runs_by_controller", {})
+    best_s = (st.get("best_run", {}).get("swarm") or {}).get("score")
+    wr = st.get("live", {}).get("weighted_run")
+    stream = st.get("gazebo_stream", {}).get("state")
+    return (f"built: runs={c['runs']} swarm={by_ctrl.get('swarm')} "
+            f"template={by_ctrl.get('template')} clean={c['clean_runs']} "
+            f"penalized={c['penalized_runs']} failed_attempts={c['failed_attempts']} "
+            f"best_swarm={best_s} weighted={wr.get('label') if wr else '-'} "
+            f"stream={stream} anim={len(st.get('animations', []))} "
+            f"errors={len(st.get('errors', {}))}")
+
+
 def updater() -> None:
     while True:
         try:
             st = build_dashboard.build()
-            c = st["counts"]
-            gz = int(bool(st.get("gazebo_stream", {}).get("active")))
-            log(f"built: runs={c['runs']} clean={c['clean_runs']} logs={c['logs']} "
-                f"live={len(st.get('live', {}).get('logs', []))} gz={gz} "
-                f"best={c['best_score']} latest={c['latest_score']} "
-                f"anim={len(st.get('animations', []))} "
-                f"errors={len(st.get('errors', {}))}")
+            log(_stream_line(st))
         except Exception:
             log("build failed:\n" + traceback.format_exc())
         time.sleep(UPDATE_SECONDS)
@@ -116,19 +226,41 @@ def screenshot_loop() -> None:
         time.sleep(2.0)
 
 
-def main() -> int:
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description=__doc__,
+                                    formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--stream", choices=("on", "off", "auto"), default=None,
+                        help="MJPEG stream test knob (default: ACORN_DASH_LIVE_STREAM "
+                             "env var, else on)")
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    global STREAM_MODE
+    args = parse_args(argv)
+    env = os.environ.get("ACORN_DASH_LIVE_STREAM", "1").strip()
+    STREAM_MODE = args.stream or ("off" if env == "0" else ("auto" if env == "auto" else "on"))
+    os.environ["ACORN_DASH_LIVE_STREAM"] = "0" if STREAM_MODE == "off" else "1"
+
     build_dashboard.ASSETS.mkdir(parents=True, exist_ok=True)
     build_dashboard.SCREENSHOTS.mkdir(parents=True, exist_ok=True)
+    build_dashboard.FRAMES_DIR.mkdir(parents=True, exist_ok=True)
     try:
         st = build_dashboard.build()
-        log(f"initial build runs={st['counts']['runs']} logs={st['counts']['logs']}")
+        log(f"initial build: {_stream_line(st)}")
     except Exception:
         log("initial build failed:\n" + traceback.format_exc())
     threading.Thread(target=updater, name="dashboard-updater", daemon=True).start()
-    threading.Thread(target=screenshot_loop, name="dashboard-screenshot", daemon=True).start()
+    if os.environ.get("ACORN_DASH_SCREENSHOT", "1").strip() != "0":
+        threading.Thread(target=screenshot_loop, name="dashboard-screenshot",
+                         daemon=True).start()
+    else:
+        log("screenshot loop disabled (ACORN_DASH_SCREENSHOT=0)")
     handler = partial(QuietHandler, directory=str(HERE))
     httpd = ThreadingHTTPServer(("127.0.0.1", PORT), handler)
-    log(f"serving {HERE} at http://127.0.0.1:{PORT}/ (refresh every {UPDATE_SECONDS:.0f}s)")
+    httpd.daemon_threads = True
+    log(f"serving {HERE} at http://127.0.0.1:{PORT}/ "
+        f"(refresh every {UPDATE_SECONDS:.0f}s, stream knob={STREAM_MODE})")
     try:
         httpd.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:

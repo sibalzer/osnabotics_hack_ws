@@ -1,15 +1,24 @@
 #!/usr/bin/env python3
-"""Dev-only MJPEG relay for live Gazebo frames.
+"""LEGACY — kept for reference only (the old in-container MJPEG relay).
 
-Runs inside the ``osnabotics_hack_ws:gzlive2`` container: spawns ffmpeg X11
-capture from the Xvfb screen, parses JPEG frames and serves:
-  - /stream.mjpg   multipart/x-mixed-replace live stream (for <img>)
-  - /snapshot.jpg  latest frame
-  - /            tiny status page
+Replaced: the dashboard now streams the host-side way — frame_writer.py
+(in the gzlive2 spectator container) writes live/frames/latest.jpg and the
+host's live_server.py serves /stream.mjpg as true multipart MJPEG.  The
+frame parser (FFD8/FFD9) and multipart writer here were ported into those
+two files.  Do not use for the live viewer.
 
-Writes an info file every ~0.5 s so build_dashboard.py can show LIVE/IDLE.
-It never touches the controller or simulator topics.
+Original docstring below.
 """
+# Dev-only MJPEG relay for live Gazebo frames.
+#
+# Runs inside the ``osnabotics_hack_ws:gzlive2`` container: spawns ffmpeg X11
+# capture from the Xvfb screen, parses JPEG frames and serves:
+#   - /stream.mjpg   multipart/x-mixed-replace live stream (for <img>)
+#   - /snapshot.jpg  latest frame
+#   - /            tiny status page
+#
+# Writes an info file every ~0.5 s so build_dashboard.py can show LIVE/IDLE.
+# It never touches the controller or simulator topics.
 from __future__ import annotations
 
 import argparse

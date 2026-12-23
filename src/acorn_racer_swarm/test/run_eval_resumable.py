@@ -94,6 +94,32 @@ LOG_TAIL_CHARS = 2000
 DEFAULT_MAX_ATTEMPTS = 3
 ATTEMPT_TIMEOUT_FLOOR_S = 1500.0
 ATTEMPT_TIMEOUT_MARGIN_S = 300.0
+LIVE_STATUS_FILE = "live_status.json"
+
+
+def git_head_short(workspace):
+    """Short commit of the workspace HEAD (for dashboard metadata), or None."""
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--short=7", "HEAD"],
+            cwd=str(workspace), capture_output=True, text=True, timeout=10)
+        return out.stdout.strip() or None
+    except Exception:
+        return None
+
+
+def write_live_status(report_dir, payload):
+    """Atomically write <report-dir>/live_status.json (dashboard live metadata).
+
+    The dashboard reads the newest file whose mtime is fresh; the payload is
+    ``{"status": "running"|"done"|"failed"|"idle", ...}`` (see the test
+    suite).  Dry runs never call this.
+    """
+    path = Path(report_dir) / LIVE_STATUS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(LIVE_STATUS_FILE + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
 
 
 class AttemptResult:
@@ -321,15 +347,23 @@ def parse_crash_metadata(log_text, status=None):
             if start:
                 break
     last_ts = None
+    last_by_kind = {}
     for line in head:
         ts = _line_timestamp(line)
         if ts:
             last_ts = ts
-    if start and last_ts and start[0] == last_ts[0]:
+            last_by_kind[ts[0]] = ts
+    # ROS launch prefixes (e.g. acorn_drive_node start) can carry epoch
+    # timestamps after the Gazebo evaluator's wall-clock "timing started"
+    # line. Compare only timestamps of the same kind instead of letting an
+    # unrelated epoch line erase the last Gazebo event before the crash.
+    ref_ts = last_by_kind.get(start[0]) if start else None
+    if start and ref_ts and start[0] == ref_ts[0]:
         meta["crash_elapsed_s"] = round(
-            max(0.0, last_ts[1] - start[1]), 3)
-    if last_ts:
-        meta["crash_wall_time"] = _format_timestamp(*last_ts)
+            max(0.0, ref_ts[1] - start[1]), 3)
+    wall_ts = ref_ts or last_ts
+    if wall_ts:
+        meta["crash_wall_time"] = _format_timestamp(*wall_ts)
 
     progress = None
     for line in head:
@@ -458,13 +492,40 @@ def record_failed_attempt(attempts_log, run, label, attempt, result, reason,
         fh.write(json.dumps(entry) + "\n")
 
 
+def _live_payload(runs, index, run, label, attempt_no,
+                 max_attempts, name, package, commit_ref, status, **extra):
+    return {
+        "status": status,
+        "run": index,
+        "total": len(runs),
+        "label": label,
+        "controller": package,
+        "commit_ref": commit_ref,
+        "attempt": attempt_no,
+        "max_attempts": max_attempts,
+        "container": name,
+        "seed": run.get("seed"),
+        "track_length": run.get("track_length"),
+        "track_width": run.get("track_width"),
+        "time_limit": run.get("time_limit"),
+        "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        **extra,
+    }
+
+
 def run_batch(runs, report_dir, *, package, workspace, compose_file,
               project_name, max_attempts=DEFAULT_MAX_ATTEMPTS, timeout=None,
-              retry_delay=0.0, dry_run=False, attempt_fn=None):
+              retry_delay=0.0, dry_run=False, attempt_fn=None,
+              live_status=False, commit_ref=None):
     """Evaluate all runs sequentially; skip existing valid reports.
 
     Returns ``(valid, missing, planned, interrupted)`` where ``planned``
     holds the docker commands that ``--dry-run`` would have executed.
+
+    With ``live_status=True`` a ``live_status.json`` metadata file is kept
+    fresh in the report dir for the dashboard (running per attempt, done with
+    score, failed when a run exhausts its attempts or the batch is
+    interrupted, idle at batch end).  Dry runs write nothing.
     """
     if attempt_fn is None:
         attempt_fn = run_docker_attempt
@@ -511,6 +572,12 @@ def run_batch(runs, report_dir, *, package, workspace, compose_file,
                 cmd = build_docker_command(
                     compose_file, project_name, name, package,
                     cfg_container, run_dir_container)
+                if live_status:
+                    write_live_status(report_dir, _live_payload(
+                        runs, index, run, label, attempt_no,
+                        max_attempts, name, package, commit_ref, "running",
+                        started_at=datetime.now(timezone.utc).isoformat(
+                            timespec="seconds")))
                 result = attempt_fn(
                     cmd, attempt_timeout, name, index=index,
                     attempt=attempt_no, report_dir=report_dir,
@@ -520,6 +587,17 @@ def run_batch(runs, report_dir, *, package, workspace, compose_file,
                     print(f"[run {index:02d}] OK on attempt {attempt_no}/"
                           f"{max_attempts} ({result.elapsed_s}s; "
                           f"container {name})", flush=True)
+                    if live_status:
+                        score = None
+                        try:
+                            score = json.loads(
+                                report.read_text(encoding="utf-8")).get("score")
+                        except (OSError, json.JSONDecodeError):
+                            score = None
+                        write_live_status(report_dir, _live_payload(
+                            runs, index, run, label, attempt_no,
+                            max_attempts, name, package, commit_ref, "done",
+                            score=score))
                     break
                 if result.status == "timeout":
                     reason = "timeout"
@@ -549,10 +627,37 @@ def run_batch(runs, report_dir, *, package, workspace, compose_file,
                 print(f"[run {index:02d}] still missing/invalid after "
                       f"{attempt_no} attempts; retried on next invocation",
                       flush=True)
+                if live_status:
+                    write_live_status(report_dir, _live_payload(
+                        runs, index, run, label, attempt_no,
+                        max_attempts, name, package, commit_ref, "failed",
+                        reason="run_exhausted"))
+        if live_status and not dry_run:
+            write_live_status(report_dir, {
+                "status": "idle",
+                "total": len(runs),
+                "controller": package,
+                "commit_ref": commit_ref,
+                "updated_at": datetime.now(timezone.utc).isoformat(
+                    timespec="seconds"),
+            })
     except KeyboardInterrupt:
         interrupted = True
         print("\ninterrupted; progress kept in the report dirs "
               "(re-run the same command to resume)", flush=True)
+        if live_status:
+            try:
+                write_live_status(report_dir, {
+                    "status": "failed",
+                    "reason": "interrupted",
+                    "total": len(runs),
+                    "controller": package,
+                    "commit_ref": commit_ref,
+                    "updated_at": datetime.now(timezone.utc).isoformat(
+                        timespec="seconds"),
+                })
+            except OSError:
+                pass
     final_valid = [i for i in range(1, len(runs) + 1)
                    if valid_run_report(report_dir, i) is not None]
     missing = [i for i in range(1, len(runs) + 1) if i not in final_valid]
@@ -587,6 +692,9 @@ def parse_args(argv):
                         help="Seconds to wait between attempts (default 10)")
     parser.add_argument("--dry-run", action="store_true",
                         help="Print planned docker commands without executing")
+    parser.add_argument("--live-status", action="store_true",
+                        help="Keep a live_status.json per attempt in the report "
+                             "dir (dashboard live metadata; dry runs write nothing)")
     return parser.parse_args(argv)
 
 
@@ -610,13 +718,16 @@ def main(argv=None):
     runs = load_runs(args.config)
     project_name = args.project_name or re.sub(
         r"[^A-Za-z0-9_-]", "_", compose_file.parent.name)
+    commit_ref = git_head_short(workspace) if args.live_status else None
     print(f"resumable dev eval: package={args.package} runs={len(runs)} "
-          f"report_dir={report_dir} dry_run={args.dry_run}", flush=True)
+          f"report_dir={report_dir} dry_run={args.dry_run} "
+          f"live_status={args.live_status} commit_ref={commit_ref}", flush=True)
     valid, missing, _planned, interrupted = run_batch(
         runs, report_dir, package=args.package, workspace=workspace,
         compose_file=compose_file, project_name=project_name,
         max_attempts=args.max_attempts, timeout=args.timeout,
-        retry_delay=args.retry_delay, dry_run=args.dry_run)
+        retry_delay=args.retry_delay, dry_run=args.dry_run,
+        live_status=args.live_status, commit_ref=commit_ref)
     if interrupted:
         return 130
     return 0 if not missing else 1

@@ -1,0 +1,21 @@
+# syntax=docker/dockerfile:1
+# Read-only spectator image for the dashboard's live Gazebo viewer.
+#
+# Base = the full hackathon image (Ubuntu 26.04 + ROS 2 Lyrical + Gazebo),
+# plus Xvfb + ffmpeg for the MJPEG frame writer (frame_writer.py).
+#
+# Build (context can be any directory, e.g. the dashboard dir):
+#   docker build -f src/acorn_racer_swarm/test/dashboard/Dockerfile.gzlive2 \
+#       -t osnabotics_hack_ws:lyrical-gzlive2 .
+#
+# Used ONLY by test/dashboard/live_gazebo.sh as a spectator container that
+# joins the DDS partition of an *already running* evaluation container
+# (same GZ_PARTITION / ROS_DOMAIN_ID, host network). It renders that
+# evaluation's world in a second GUI window and never starts the simulator
+# under test, never publishes robot/control topics, and never modifies the
+# workspace.
+FROM osnabotics_hack_ws:lyrical
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends xvfb ffmpeg \
+ && rm -rf /var/lib/apt/lists/*

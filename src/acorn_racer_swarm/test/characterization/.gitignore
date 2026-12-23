@@ -1,0 +1,3 @@
+# Temp harness (materialised via make_harness.py from git show d3aeda6).
+# Bit-exact by construction; re-materialise, never edit.
+temp/

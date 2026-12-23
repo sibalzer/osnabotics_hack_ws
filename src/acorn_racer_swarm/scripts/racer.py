@@ -10,6 +10,7 @@ import numpy as np
 import rclpy
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
@@ -86,12 +87,66 @@ class SwarmRacer(Node):
 
         self._cloud_count = 0
         self._warmup_clouds = int(self.declare_parameter("warmup_clouds", 3).value)
-        self.timer = self.create_timer(0.05, self._publish_command)
+        # Diagnostic counters: make silent drops/parse errors visible.
+        #   received      - total _cloud_callback invocations
+        #   converted     - clouds that reached controller.process()
+        #   parse_errors  - read_points_numpy raised
+        #   dropped       - valid decode but empty/malformed point array
+        self._received = 0
+        self._converted = 0
+        self._parse_errors = 0
+        self._dropped = 0
+        # Wall-clock (time.monotonic) bookkeeping.  With use_sim_time=True the
+        # node's ROS clock only advances when /clock messages arrive, so any
+        # timing that must work even when /clock is absent/frozen (publish
+        # loop, log throttling, startup watchdog) uses monotonic instead.
+        self._ready_wall = time.monotonic()
+        self._last_publish_wall = None
+        self._warmup_wall = None  # set when the warmup gate opens
+        self._cloud_start_timeout_s = float(
+            self.declare_parameter("cloud_start_timeout_s", 10.0).value
+        )
+        self._status_log_interval_s = float(
+            self.declare_parameter("status_log_interval_s", 5.0).value
+        )
+        self._error_log_interval_s = float(
+            self.declare_parameter("error_log_interval_s", 0.5).value
+        )
+        self._throttle_wall = {}
+        # The publish/brake loop runs on a steady (wall-clock) timer, NOT on
+        # the node's sim clock: a Gazebo that publishes sensors before /clock
+        # ticks (or never) would leave a sim-time timer frozen, so no
+        # /cmd_vel would ever be published (observed 2026-12-23: single cmd
+        # line at dist=0.0, then silence while clouds/odom flowed).
+        self.timer = self._create_steady_timer(0.05, self._publish_command)
         self.get_logger().info(
             "Swarm racer ready (speed<=%.2f m/s, lidar range %.1f m, filter %.2f, sheep_wait=%s)"
             % (self.params.max_speed, self.params.max_range,
                self.params.steering_filter, self.params.sheep_wait_enable)
         )
+
+    def _create_steady_timer(self, period: float, callback):
+        """Create a timer that ticks on steady (wall) time.
+
+        The node runs with ``use_sim_time=True``, so timers created with the
+        default node clock follow the (possibly absent or frozen) ``/clock``
+        topic and may never fire.  ROS 2 Lyrical's
+        ``Node.create_timer(timer_period_sec, callback, callback_group=None,
+        clock=None, autostart=True)`` takes an explicit ``rclpy.clock.Clock``;
+        passing a steady-time clock keeps the 20 Hz publish loop, the
+        stale-brake and the startup status log running in real time.  The
+        controller's rule time still comes from the lidar message stamp.
+        """
+        steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
+        return self.create_timer(period, callback, clock=steady_clock)
+
+    def _throttled(self, key: str, interval_s: float) -> bool:
+        """Wall-clock rate limiter; True at most once per interval."""
+        wall = time.monotonic()
+        if wall - self._throttle_wall.get(key, 0.0) < interval_s:
+            return False
+        self._throttle_wall[key] = wall
+        return True
 
     def _odom_callback(self, msg: Odometry) -> None:
         q = msg.pose.pose.orientation
@@ -114,34 +169,78 @@ class SwarmRacer(Node):
         _ = msg
 
     def _cloud_callback(self, msg: PointCloud2) -> None:
+        self._received += 1
         try:
             pts = point_cloud2.read_points_numpy(
                 msg, field_names=("x", "y", "z"), skip_nans=False
             )
-        except Exception:
+        except Exception as exc:
+            # Never swallow decode failures silently: count them and log the
+            # first ones (throttled on wall clock so a bad stream cannot
+            # flood the log).
+            self._parse_errors += 1
+            if self._throttled("parse_error", self._error_log_interval_s):
+                self.get_logger().warning(
+                    "cloud decode failed: %s: %s (parse_errors=%d/%d)"
+                    % (type(exc).__name__, exc,
+                       self._parse_errors, self._received)
+                )
             return
         if pts is None or pts.size == 0:
+            self._dropped += 1
             return
         now = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         if now <= 0.0:
+            # Stamp is the controller's time base; fall back to the node
+            # clock only for a (malformed) zero/missing stamp.  Note this
+            # branch needs a working sim clock by construction and is
+            # expected to be hit at most a few times per run.
             now = self.get_clock().now().nanoseconds * 1e-9
         self.last_cloud_time = now
         self._last_cloud_wall = time.monotonic()
         sensor_points = np.asarray(pts, dtype=np.float64)
         if sensor_points.ndim != 2 or sensor_points.shape[1] < 3:
+            self._dropped += 1
             return
         sensor_points = sensor_points[:, :3]
         self.controller.process(
             sensor_points, now, pose=self.pose, path_distance=self.path_distance
         )
+        self._converted += 1
         self._cloud_count += 1
         if self._cloud_count >= self._warmup_clouds:
+            if not self._have_cloud:
+                self._warmup_wall = time.monotonic()
             self._have_cloud = True
+        self._publish_stall_check()
         self._maybe_log()
+
+    def _publish_stall_check(self) -> None:
+        """Safety net: if clouds flow but /cmd_vel stopped, say so.
+
+        Catches the failure mode where the publish timer itself never fires
+        (e.g. a steady-timer API that silently fell back to the sim clock):
+        clouds keep arriving, warmup opens, yet nothing is published.
+        """
+        if not self._have_cloud or self._warmup_wall is None:
+            return
+        last = self._last_publish_wall if self._last_publish_wall is not None \
+            else self._warmup_wall
+        stalled = time.monotonic() - last
+        if stalled > 2.0 * self._stale_limit and self._throttled(
+            "publish_stall", self._status_log_interval_s
+        ):
+            self.get_logger().warning(
+                "publish loop stalled: no /cmd_vel for %.1f s wall since "
+                "warmup (received=%d converted=%d parse_errors=%d dropped=%d)"
+                % (stalled, self._received, self._converted,
+                   self._parse_errors, self._dropped)
+            )
 
     def _publish_command(self) -> None:
         if not self._have_cloud:
             # Avoid starting the evaluator's clock before sensor data arrives.
+            self._startup_status()
             return
         twist = Twist()
         if self._last_cloud_wall is None or (
@@ -149,19 +248,38 @@ class SwarmRacer(Node):
         ):
             # Sensor stream stalled: brake rather than coast on a stale command.
             self.cmd_pub.publish(twist)
+            self._last_publish_wall = time.monotonic()
             return
         v, w = self.controller.last_command
         twist.linear.x = float(v)
         twist.angular.z = float(w)
         self.cmd_pub.publish(twist)
+        self._last_publish_wall = time.monotonic()
+
+    def _startup_status(self) -> None:
+        """Wall-clock startup watchdog (diagnostic only; no restart).
+
+        After the node is ready but before warmup, a run that would have
+        hung silently (absent /clock) now leaves a throttled warning that
+        states exactly which stage is stuck: zero callbacks at all means the
+        subscription/DDS layer never delivered a cloud; parse_errors/dropped
+        counters mean clouds arrive but are unusable.
+        """
+        elapsed = time.monotonic() - self._ready_wall
+        if elapsed < self._cloud_start_timeout_s:
+            return
+        if self._throttled("startup_status", self._status_log_interval_s):
+            self.get_logger().warning(
+                "startup watch: no valid cloud after %.1f s wall "
+                "(received=%d converted=%d parse_errors=%d dropped=%d); "
+                "waiting, no /cmd_vel before warmup"
+                % (elapsed, self._received, self._converted,
+                   self._parse_errors, self._dropped)
+            )
 
     def _maybe_log(self) -> None:
-        now = self.get_clock().now().nanoseconds * 1e-9
-        if not hasattr(self, "_last_log"):
-            self._last_log = now - 10.0
-        if now - self._last_log < 1.0:
+        if not self._throttled("cmd_log", 1.0):
             return
-        self._last_log = now
         v, w = self.controller.last_command
         d = self.controller.last_debug
         self.get_logger().info(

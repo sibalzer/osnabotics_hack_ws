@@ -1,0 +1,175 @@
+{
+ "fixtures": [
+  {
+   "file": "fixtures/run_01_950.json",
+   "source_log": "D:\\osnabotics\\christmas_2026\\osnabotics_hack_ws\\src\\acorn_racer_swarm\\test\\results\\round1_terrain_dev\\logs\\run_01_attempt_1_20261223T105237922Z.log",
+   "track_length_m": 950.0,
+   "track_width_m": 0.9,
+   "seed": 990001,
+   "n_samples": 153,
+   "duration_s": 204.3,
+   "max_rn": 24,
+   "dist_end_m": 124.9,
+   "pose_end": [
+    17.52,
+    -1.86,
+    2.5
+   ]
+  },
+  {
+   "file": "fixtures/run_02_950.json",
+   "source_log": "D:\\osnabotics\\christmas_2026\\osnabotics_hack_ws\\src\\acorn_racer_swarm\\test\\results\\round1_terrain_dev\\logs\\run_02_attempt_1_20261223T105747646Z.log",
+   "track_length_m": 950.0,
+   "track_width_m": 0.9,
+   "seed": 990001,
+   "n_samples": 139,
+   "duration_s": 204.0,
+   "max_rn": 15,
+   "dist_end_m": 215.0,
+   "pose_end": [
+    36.03,
+    14.42,
+    -1.87
+   ]
+  },
+  {
+   "file": "fixtures/run_03_950.json",
+   "source_log": "D:\\osnabotics\\christmas_2026\\osnabotics_hack_ws\\src\\acorn_racer_swarm\\test\\results\\round1_terrain_dev\\logs\\run_03_attempt_1_20261223T110305606Z.log",
+   "track_length_m": 950.0,
+   "track_width_m": 0.9,
+   "seed": 990001,
+   "n_samples": 152,
+   "duration_s": 206.1,
+   "max_rn": 13,
+   "dist_end_m": 196.3,
+   "pose_end": [
+    57.64,
+    46.92,
+    1.1
+   ]
+  },
+  {
+   "file": "fixtures/run_10_980.json",
+   "source_log": "D:\\osnabotics\\christmas_2026\\osnabotics_hack_ws\\src\\acorn_racer_swarm\\test\\results\\round1_terrain_dev\\logs\\run_10_attempt_1_20261223T114906437Z.log",
+   "track_length_m": 980.0,
+   "track_width_m": 1.75,
+   "seed": 990004,
+   "n_samples": 163,
+   "duration_s": 187.9,
+   "max_rn": 6,
+   "dist_end_m": 283.9,
+   "pose_end": [
+    66.89,
+    8.51,
+    -2.01
+   ]
+  },
+  {
+   "file": "fixtures/run_11_980.json",
+   "source_log": "D:\\osnabotics\\christmas_2026\\osnabotics_hack_ws\\src\\acorn_racer_swarm\\test\\results\\round1_terrain_dev\\logs\\run_11_attempt_1_20261223T115351017Z.log",
+   "track_length_m": 980.0,
+   "track_width_m": 1.75,
+   "seed": 990004,
+   "n_samples": 164,
+   "duration_s": 187.7,
+   "max_rn": 8,
+   "dist_end_m": 258.0,
+   "pose_end": [
+    48.74,
+    -68.69,
+    -1.88
+   ]
+  },
+  {
+   "file": "fixtures/run_12_980.json",
+   "source_log": "D:\\osnabotics\\christmas_2026\\osnabotics_hack_ws\\src\\acorn_racer_swarm\\test\\results\\round1_terrain_dev\\logs\\run_12_attempt_1_20261223T115841026Z.log",
+   "track_length_m": 980.0,
+   "track_width_m": 1.75,
+   "seed": 990004,
+   "n_samples": 164,
+   "duration_s": 187.7,
+   "max_rn": 4,
+   "dist_end_m": 377.7,
+   "pose_end": [
+    9.83,
+    -42.61,
+    -1.67
+   ]
+  },
+  {
+   "file": "fixtures/posetrail_run_01_950.json",
+   "source_log": "run_01_attempt_1_20261223T150027738Z.log",
+   "track_length_m": 950.0,
+   "track_width_m": 0.9,
+   "seed": 990001,
+   "n_samples": 153,
+   "duration_s": 200.3,
+   "max_rn": 18,
+   "dist_end_m": 112.3,
+   "pose_end": [
+    65.62,
+    -7.66,
+    -1.11
+   ]
+  },
+  {
+   "file": "fixtures/posetrail_run_02_950.json",
+   "source_log": "run_02_attempt_1_20261223T150537691Z.log",
+   "track_length_m": 950.0,
+   "track_width_m": 0.9,
+   "seed": 990001,
+   "n_samples": 161,
+   "duration_s": 203.8,
+   "max_rn": 30,
+   "dist_end_m": 116.5,
+   "pose_end": [
+    21.95,
+    -5.62,
+    1.94
+   ]
+  },
+  {
+   "file": "fixtures/posetrail_run_04_980.json",
+   "source_log": "run_04_attempt_1_20261223T151552346Z.log",
+   "track_length_m": 980.0,
+   "track_width_m": 1.75,
+   "seed": 990004,
+   "n_samples": 159,
+   "duration_s": 187.6,
+   "max_rn": 3,
+   "dist_end_m": 473.6,
+   "pose_end": [
+    112.21,
+    -445.56,
+    -1.33
+   ]
+  },
+  {
+   "file": "fixtures/ss_curve_k386_w09.json",
+   "kind": "scene",
+   "kappa_max": 0.3799,
+   "width_m": 0.9
+  },
+  {
+   "file": "fixtures/s_curve_k386.json",
+   "kind": "scene",
+   "kappa_max": 0.3799,
+   "width_m": 1.0
+  },
+  {
+   "file": "fixtures/dead_end_free10.json",
+   "kind": "scene",
+   "free_target_m": 1.0,
+   "width_m": 0.9,
+   "length_m": 14.0
+  },
+  {
+   "file": "fixtures/dead_end_free05.json",
+   "kind": "scene",
+   "free_target_m": 0.5,
+   "width_m": 0.9,
+   "length_m": 14.0
+  }
+ ],
+ "note": "Diagnostic test fixtures for the umkehr/return-on-known-forward-path regression (Paket B). Real recorded data / deterministic scenes only. Never feed to the controller as track data or seed."
+}

@@ -59,6 +59,10 @@ class ControllerParams:
     stale_timeout: float = 0.6
     # --- curvature dynamic-window corridor planner (lidar + odometry only) ---
     plan_k_max: float = 0.35
+    # Candidate (uturn regression, own branch): corridor speed up to which
+    # the arc planner may explore curvatures beyond plan_k_max while the
+    # robot crawls (up to plan_slow_speed / max_turn_rate).
+    plan_slow_speed: float = 1.5
     plan_k_step: float = 0.025
     plan_range_m: float = 10.0
     plan_step_m: float = 0.25
@@ -497,6 +501,7 @@ def side_distances(
 def plan_corridor_arcs(
     obstacles: np.ndarray,
     params: ControllerParams,
+    k_cap: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Score constant-curvature forward arcs by collision-free travel.
 
@@ -506,6 +511,12 @@ def plan_corridor_arcs(
     The arc that stays free longest (with a small preference for straighter
     curvatures and for bending away from the nearer side) is the corridor
     direction to follow.
+
+    ``k_cap`` (candidate, uturn regression): when given, the curvature grid
+    is extended symmetrically to ``min(k_cap, plan_slow_speed /
+    max_turn_rate)`` -- at crawling speed tighter bends are executable than
+    at top speed.  At ``k_cap=None`` (or <= plan_k_max) the grid is exactly
+    the default one.
     """
     p = params
     cell = p.plan_cell_m
@@ -538,8 +549,13 @@ def plan_corridor_arcs(
                 inflated[xs0 + dx:xs1 + dx, ys0 + dy:ys1 + dy] |= \
                     occ[xs0:xs1, ys0:ys1]
 
+    if k_cap is None:
+        cap = p.plan_k_max
+    else:
+        cap = min(float(k_cap), p.plan_slow_speed / p.max_turn_rate)
+    n_k = int(math.floor(cap / p.plan_k_step + 1e-9))
     curvatures = np.arange(
-        -p.plan_k_max, p.plan_k_max + 1e-9, p.plan_k_step)
+        -n_k * p.plan_k_step, n_k * p.plan_k_step + 1e-9, p.plan_k_step)
     steps = np.arange(p.plan_first_m, p.plan_range_m + 1e-9, p.plan_step_m)
     kk = curvatures[:, None]
     angle = kk * steps[None, :]
@@ -826,6 +842,29 @@ class ControllerCore:
         # Moved to behavior.py (bit-exact extraction).
         return behavior._fallback(self, now)
 
+    def _adaptive_k_cap(self, now: float) -> float | None:
+        """Low-speed adaptive curvature cap for the corridor planner.
+
+        Measured odometry speed is the chord of the position history kept
+        for the orbit check (window ``recovery_orbit_window``).  While the
+        robot crawls (speed <= plan_slow_speed) the corridor arc planner may
+        explore curvatures up to plan_slow_speed / max_turn_rate; above that
+        speed the default cap (plan_k_max) applies.  Returns the cap, or
+        None to keep the default (no usable speed sample yet).
+        """
+        h = self._pos_hist
+        if len(h) < 2:
+            return None
+        t0, x0, y0 = h[0]
+        t1, x1, y1 = h[-1]
+        span = t1 - t0
+        if span < 0.2:
+            return None
+        speed = math.hypot(x1 - x0, y1 - y0) / span
+        if speed <= self.params.plan_slow_speed:
+            return self.params.plan_slow_speed / self.params.max_turn_rate
+        return None
+
     def _command_from_obstacles(
         self, obstacles: np.ndarray, now: float
     ) -> tuple[float, float]:
@@ -842,7 +881,8 @@ class ControllerCore:
             }
             return self.last_command
 
-        curvatures, free, scores = plan_corridor_arcs(obstacles, p)
+        k_cap = self._adaptive_k_cap(now)
+        curvatures, free, scores = plan_corridor_arcs(obstacles, p, k_cap=k_cap)
         best_idx = int(np.argmax(scores))
         best_kappa = float(curvatures[best_idx])
         best_free = float(free[best_idx])
@@ -850,7 +890,8 @@ class ControllerCore:
         blend = p.steering_filter if p.steering_filter > 0.0 else 1.0
         blend = min(max(float(blend), 0.0), 1.0)
         kappa = blend * best_kappa + (1.0 - blend) * self.prev_kappa
-        kappa = float(np.clip(kappa, -p.plan_k_max, p.plan_k_max))
+        k_lim = k_cap if k_cap is not None else p.plan_k_max
+        kappa = float(np.clip(kappa, -k_lim, k_lim))
 
         # Longitudinal speed from free travel along the chosen corridor arc.
         if best_free <= p.stop_distance:
@@ -870,6 +911,7 @@ class ControllerCore:
             "k": round(best_kappa, 3), "kc": round(kappa, 3),
             "bk": round(math.degrees(best_kappa * p.lookahead_m), 1),
             "free": round(best_free, 2),
+            "kcap": round(k_lim, 4),
         }
 
         if v_clear <= 0.05:

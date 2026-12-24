@@ -1,0 +1,1 @@
+{"name": "s_curve_k386", "kind": "sine-corridor", "width_m": 1.0, "length_m": 56.25054967655848, "kappa_max": 0.3799, "note": "Deterministic synthetic curve scene (pure function of parameters, no seed, no track data). Kappa fixture is the measured polygon max of the built centreline. Diagnostic test data only; never feed to the controller as track geometry."}

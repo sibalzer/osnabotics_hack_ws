@@ -2,14 +2,20 @@
 """Part-A characterization runner.
 
 Pins the behaviour of the pinned d3aeda6 controller (see COVERAGE.md) and
-runs the three bit-exact checks against it:
+runs the six bit-exact checks -- every tool once in PINNED mode (replay of
+the d3aeda6 harness core) and once in --LIVE mode (replay of the current
+worktree core, i.e. the refactored code):
 
   v1       replay_reference.py     issued (v, w) commands, 4 captures
   v2       replay_reference_v2.py  per frame: commands + last_debug (keys,
                                    order, float bits) + flags + regime pair
   synthetic synthetic_scenarios.py 10 deterministic gap-covering scenarios
 
-Fast mode (ACORN_CHAR_FAST=1) skips the three replays (~150 s total) and
+The live checks are the guard against a broken refactor: pinned mode alone
+would stay green even if behavior.py/core.py regressed, because it only
+replays the pinned harness code.
+
+Fast mode (ACORN_CHAR_FAST=1) skips the six replays (~240 s total) and
 only verifies the pins, references and tool files.  The replays run as
 subprocesses with the single-threaded determinism env, exactly like the
 tools are run standalone.
@@ -168,9 +174,10 @@ class CharacterizationTests(unittest.TestCase):
             ref.get("generated", {}).get("tool"),
             "test/characterization/synthetic_scenarios.py")
 
-    # -- the three bit-exact checks (skipped in fast mode) -------------------
+    # -- the six bit-exact checks: pinned + live (skipped in fast mode) ----
 
-    def _run_tool(self, tool: str, timeout: int = 900):
+    def _run_tool(self, tool: str, extra_args: tuple = (),
+                  timeout: int = 900):
         env = dict(os.environ)
         for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
                     "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
@@ -178,7 +185,7 @@ class CharacterizationTests(unittest.TestCase):
             env.setdefault(key, "1")
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         proc = subprocess.run(
-            [sys.executable, str(_HERE / tool)],
+            [sys.executable, str(_HERE / tool), *extra_args],
             cwd=str(_HERE), env=env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         tail = (proc.stdout or "").strip().splitlines()
@@ -207,6 +214,33 @@ class CharacterizationTests(unittest.TestCase):
         if _FAST:
             self.skipTest("ACORN_CHAR_FAST=1: skipping the scenario replay")
         out = self._run_tool("synthetic_scenarios.py")
+        self.assertIn("PASS: %d/%d scenario frames bit-exact"
+                      % (TOTAL_SYN, TOTAL_SYN), out)
+
+    # -- the live checks: current worktree core vs the same references -----
+    # (the guard that keeps this suite red if the refactor regresses)
+
+    def test_v1_check_commands_live(self):
+        if _FAST:
+            self.skipTest(
+                "ACORN_CHAR_FAST=1: skipping the v1 live command replay")
+        out = self._run_tool("replay_reference.py", ("--live",))
+        self.assertIn("PASS: %d/%d commands bit-exact" % (TOTAL_V1, TOTAL_V1),
+                      out)
+
+    def test_v2_check_commands_debug_regime_live(self):
+        if _FAST:
+            self.skipTest(
+                "ACORN_CHAR_FAST=1: skipping the v2 live per-frame replay")
+        out = self._run_tool("replay_reference_v2.py", ("--live",))
+        self.assertIn("PASS: %d/%d frames bit-exact" % (TOTAL_V2, TOTAL_V2),
+                      out)
+
+    def test_synthetic_check_scenarios_live(self):
+        if _FAST:
+            self.skipTest(
+                "ACORN_CHAR_FAST=1: skipping the scenario live replay")
+        out = self._run_tool("synthetic_scenarios.py", ("--live",))
         self.assertIn("PASS: %d/%d scenario frames bit-exact"
                       % (TOTAL_SYN, TOTAL_SYN), out)
 

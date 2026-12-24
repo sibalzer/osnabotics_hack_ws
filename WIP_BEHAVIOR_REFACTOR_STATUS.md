@@ -16,6 +16,8 @@ nicht zum Refactor):
 | `cd26d96` (B1) | `scripts/behavior.py` (reine Extraktion, Core noch unangetastet) | 1 Datei, 681 Zeilen, mode 100755 |
 | `bd5cb2d` (B2) | `core.py`-Umstellung + `CMakeLists.txt` | `core.py` 1398→895 Zeilen (+36/−538), `CMakeLists.txt` +1 |
 | `…` (B3) | `runtime_compare.py` (Laufzeit-Nachweis) + dieses Dokument | 158 + Doc |
+| `…` (R1) | Runner prüft zusätzlich v1/v2/synthetic mit `--live` gegen den aktuellen Arbeitsstand (Guard gegen kaputten Umbau); v1-Tool bekommt `--live` | `test_characterization.py`, `replay_reference.py`, dieses Dokument |
+| `…` (R2) | `make_harness.py`: `temp/` vor der Lock-Datei anlegen (Fresh-Clone-Fix) | `make_harness.py` |
 
 ## Design (entschieden, implementiert — wie geplant, eine Abweichung)
 
@@ -124,8 +126,16 @@ Pins Commit + Blob-SHAs + Manifest-Rehash in `test_characterization.py`).
    gegen den gepinnten Code abgestimmt — Float-Arithmetik auf
    `t = i*0.1`-Doubles entscheidet Grenzframes, z. B. S3 zweiter Reverse
    Frame 121 via 0.5-s-Cooldown-Gate).
-5. **Runner** `test_characterization.py`: **7/7 OK** (full 143.9 s;
-   `ACORN_CHAR_FAST=1` überspringt die drei Replays, ~0.1 s).
+5. **Runner** `test_characterization.py`: **10/10 OK** (full ~240 s:
+   3 Pinned-Replays + 3 `--live`-Replays gegen den aktuellen Arbeitsstand;
+   `ACORN_CHAR_FAST=1` überspringt alle sechs, ~0.1 s). Die Live-Checks
+   sind der Guard gegen einen kaputten Umbau: Pinned-Mode allein bliebe
+   auch bei Regression in `behavior.py`/`core.py` grün (er replayert nur
+   den gepinnten Harness-Code). Nachgewiesen mit einer absichtlichen
+   Einzeilen-Mutation (`escape_spin_time * 1.01`): Pinned-Checks grün,
+   synthetic `--live` CHECK rot (S5-Spin-Expiry), nach exakter
+   Rücksetzung wieder 10/10 grün — Rot-/Grün-Logs:
+   `behavior_gapfix`.
 6. **Legacy-Suite grün, ohne eine Teständerung**:
    `test_core` 46/46 · `test_racer_node` OK · `test_debug_viz` OK
    (1 Skip: `clouds_900.npz` nicht im Test-Verzeichnis — umgebungsbedingt)
@@ -152,7 +162,8 @@ Pins Commit + Blob-SHAs + Manifest-Rehash in `test_characterization.py`).
    Gesamt-Median ist das Kriterium und es ist erfüllt (0.996).
 
 Reproduzierbar mit (aus `src/acorn_racer_swarm/test/characterization/`):
-`python3 test_characterization.py` (full) bzw. die drei Tools direkt,
+`python3 test_characterization.py` (full) bzw. die drei Tools direkt
+(jeweils mit und ohne `--live`),
 `python3 runtime_compare.py` für die Laufzeit.
 
 ## Bekannte Lücken / Risiken

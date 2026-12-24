@@ -60,6 +60,10 @@ Usage (plain python3 + numpy, no ROS, no Gazebo):
 
     # optional: alternative capture directory:
     python3 test/characterization/replay_reference.py --captures-dir DIR
+
+    # live check: replay the WORKTREE core (the refactored code) instead of
+    # the pinned harness core; the issued commands must still be bit-exact
+    python3 test/characterization/replay_reference.py --live
 """
 
 from __future__ import annotations
@@ -402,8 +406,15 @@ def run_write(captures_dir: str | None = None, say=print) -> int:
     return 0
 
 
-def run_check(captures_dir: str | None = None, say=print) -> tuple[bool, str]:
-    """Direct check: replay everything and demand bit-exact equality."""
+def run_check(captures_dir: str | None = None, say=print,
+              live: bool = False) -> tuple[bool, str]:
+    """Direct check: replay everything and demand bit-exact equality.
+
+    Pinned mode (default): replays the d3aeda6 harness core.
+    Live mode (--live): replays the WORKTREE core; the issued commands
+    must still match the reference bit-for-bit (the command-level
+    refactor proof; v2 --live is the full per-frame proof).
+    """
     lines: list[str] = []
 
     def say2(s: str, **_kw) -> None:
@@ -415,10 +426,18 @@ def run_check(captures_dir: str | None = None, say=print) -> tuple[bool, str]:
     except FileNotFoundError as exc:
         return False, str(exc)
     try:
-        mount, params = extract_node_config(_CORE)
+        if live:
+            import replay_reference_v2 as _V2  # lazy: v2 imports this module
+            core = _V2._load_live_core()
+            mount, params = _V2._extract_live_config(core)
+            core_desc = "live worktree core"
+        else:
+            core = _CORE
+            mount, params = extract_node_config(core)
+            core_desc = "pinned d3aeda6 harness core"
     except ValueError as exc:
         return False, "config extraction failed: %s" % exc
-    say2("characterization reference: CHECK")
+    say2("characterization reference: CHECK (%s)" % core_desc)
     say2("  captures dir : %s" % cdir)
     say2("  threads      : %s" % " ".join(
         "%s=%s" % (k, os.environ[k]) for k in _THREAD_ENV))
@@ -428,7 +447,7 @@ def run_check(captures_dir: str | None = None, say=print) -> tuple[bool, str]:
         say2("  python3 %s --write-reference" % (_HERE / "replay_reference.py"))
         return False, "\n".join(lines)
     t0 = time.perf_counter()
-    commands, per_capture, warn = replay(cdir, _CORE, mount, params, say=say2)
+    commands, per_capture, warn = replay(cdir, core, mount, params, say=say2)
     wall = time.perf_counter() - t0
     ref = json.loads(REFERENCE.read_text())
     problems: list[str] = []
@@ -490,7 +509,7 @@ def main(argv=None) -> int:
         capdir = None
     if "--write-reference" in argv:
         return run_write(capdir)
-    ok, _report = run_check(capdir)
+    ok, _report = run_check(capdir, live="--live" in argv)
     return 0 if ok else 1
 
 

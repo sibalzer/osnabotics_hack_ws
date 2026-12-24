@@ -18,6 +18,68 @@ Import contract: this module works both as a top-level module next to
 ``core.py`` (``import behavior`` from ``scripts/``) and as a package
 module (``from . import behavior``); it therefore imports nothing from
 ``core`` -- only stdlib and numpy.
+
+Stage-1 transition helpers (regime-transition consolidation, candidate A):
+:func:`_start_reverse`, :func:`_abort_recovery` and :func:`_window_expiry`
+consolidate the copied reverse-start, recovery-abort and window-expiry
+transitions behind the unchanged :func:`behavior_step` seam.  The
+consolidation is bit-identical: the public seam, the regime chain and its
+first-owner rule, the per-frame debug key set and insertion order, the
+``(entry, issuing)`` pairs, the pinned parameter form and the trace hook
+are unchanged, and reverse-run plus the turning-escape cancel keep their
+separate branches by design.  Every state attribute below keeps its
+existing name and stays hosted on ``ControllerCore``; the helpers are
+duck-typed over the controller (no properties, aliases or wrapper
+containers).
+
+Ownership / state table (all hosted on ``ControllerCore``; the behaviour
+layer is the reader/writer of each):
+
+    Attribute                  Purpose
+    -------------------------  -------------------------------------------
+    ``last_command``           command issued this frame (every path)
+    ``last_behavior_path``     trace hook: the ``(entry, issuing)`` regime
+                               pair, or ``None`` on NO_CLOUD frames
+    ``last_debug``            per-frame debug dict: the planner rebuilds
+                               it each frame, the behaviour layer appends
+                               its keys in the pinned per-frame order
+    ``params``                 pinned ``ControllerParams`` (read-only)
+    ``ground_coeff``           fitted ground plane (sheep wait)
+    ``last_free``              planner free distance this frame (sheep
+                               release gate)
+    ``last_update_time``       last frame timestamp (NO_CLOUD fallback)
+    ``_sheep_streak``          consecutive frames the crossing body
+                               triggered
+    ``_sheep_waiting``         whether the sheep wait is latched
+    ``_sheep_wait_start``      wait latch timestamp
+    ``_sheep_clear_start``     cluster-absence release timer start
+    ``_sheep_noticed``         latched-wait counter (debug)
+    ``_sheep_cooldown_until``  trigger cooldown after a timeout release
+    ``_zero_since``            zero-speed timestamp: when the robot last
+                               stood still (stuck detection; cleared by
+                               reverse runs and by transitions)
+    ``_recovery_until``        deadline of the active reverse window
+    ``_recovery_hold_until``   deadline of the active hold
+    ``_recovery_hold_done``    whether the hold has finished (stuck limit
+                               and the AB4 gate)
+    ``_recovery_cooldown_until``  recovery cooldown gate (a gate, not a
+                               regime)
+    ``_recovery_count``        reverse-start counter (debug ``rn``)
+    ``_pos_hist``              odometry position history (orbit chord
+                               test; cleared by reverse starts and window
+                               expiries)
+    ``_yaw_hist``              odometry yaw history (multi-scale orbit
+                               test; cleared like ``_pos_hist``)
+    ``_rb_streak``             aborted-reverse streak feeding the spin
+                               escape
+    ``_escape_until``          deadline of the active spin-escape window
+    ``_escape_omega``          spin rate the escape commands
+    ``_escape_count``          consecutive escape counter (alternates the
+                               spin direction past the cap)
+    ``prev_heading`` / ``prev_kappa`` /
+    ``filtered_omega`` / ``_omega_initialized``
+                               steering continuity state, re-zeroed by
+                               transitions that must start clean
 """
 
 from __future__ import annotations
@@ -197,6 +259,153 @@ def _maybe_start_escape(
     c.filtered_omega = 0.0
     c._omega_initialized = False
     return True
+
+
+# ---------------------------------------------------------------------------
+# Regime-transition helpers (Stage-1 consolidation; the chain contract,
+# the first-owner rule and the per-frame debug key order live on
+# behavior_step)
+# ---------------------------------------------------------------------------
+
+def _start_reverse(
+    c: Any,
+    now: float,
+    budget: float,
+    p: Any,
+    issuing: str,
+) -> tuple[float, float]:
+    """Open a fresh reverse window: the shared reverse-start bookkeeping.
+
+    The three reverse starts (hold-end, orbit/stuck, stuck-after-hold)
+    are line-identical transitions -- open the window for the rear-checked
+    budget, re-arm the recovery cooldown past its end, increment the
+    reverse counter, clear the zero-speed timestamp and the odometry
+    histories, and issue ``(-p.recovery_reverse_speed, 0.0)`` -- only the
+    ``(entry, issuing)`` trace label differs, so the caller passes it.
+    Returns the issued command.
+
+    reverse-run (continuing an already-open reverse window) is
+    deliberately NOT routed through here: it clamps the existing deadline
+    instead of opening a fresh window, does not increment the reverse
+    counter or re-arm the cooldown, and keeps the zero-speed timestamp and
+    the movement histories.  It stays its own branch in
+    :func:`behavior_step`.
+    """
+    c._recovery_until = now + budget
+    c._rb_streak = 0
+    c._escape_count = 0
+    c._recovery_cooldown_until = c._recovery_until + p.recovery_cooldown
+    c._recovery_count += 1
+    c._zero_since = None
+    c._pos_hist.clear()
+    c._yaw_hist.clear()
+    c.last_command = (-p.recovery_reverse_speed, 0.0)
+    c.last_debug["rec"] = 1
+    c.last_debug["rn"] = c._recovery_count
+    c.last_behavior_path = ("REVERSE", issuing)
+    return c.last_command
+
+
+def _abort_recovery(
+    c: Any,
+    obstacles: np.ndarray,
+    now: float,
+    p: Any,
+    *,
+    spin_issuing: str,
+    abort_issuing: str,
+    clear_reverse_window: bool = False,
+    clear_zero_since: bool = False,
+    clear_movement_histories: bool = False,
+    clear_hold_done: bool = False,
+    hold_debug: int | None = None,
+) -> tuple[float, float]:
+    """Abort the active recovery cycle: the shared recovery-abort core.
+
+    The four abort sites share one branch shape -- write the per-frame
+    abort debug keys (``rec``, then the optional ``rhold`` clear, then
+    ``rb``, then ``esc`` when the spin arms), attempt the spin escape via
+    :func:`_maybe_start_escape`, and either claim the frame with the spin
+    or hand back a zero command re-armed on the recovery cooldown -- but
+    each site carries its own leading state operations.  The keyword
+    flags name them explicitly so the consolidation cannot silently align
+    one variant with another:
+
+    ======  =============================  ==============================
+    Variant  Starting regime                Explicit operations
+    ======  =============================  ==============================
+    AB1     active REVERSE window          ``clear_reverse_window``
+                                            (the reverse deadline),
+                                            ``clear_zero_since``,
+                                            ``clear_movement_histories``
+    AB2     hold just ended, budget        ``clear_zero_since``,
+            exhausted                      ``clear_hold_done``,
+                                           ``hold_debug=0`` (clears the
+                                           hold debug value, which sits
+                                           between ``rec`` and ``rb`` in
+                                           the per-frame insertion order)
+    AB3     orbit/stuck in DRIVE, budget   none beyond the shared abort
+            exhausted                      core
+    AB4     stuck, hold already done,     ``clear_hold_done``
+            budget exhausted
+    ======  =============================  ==============================
+
+    Classification (Stage-1 product decision, repeated in
+    ``test/test_behavior_transitions.py``): AB1, AB2 and AB4 are
+    deliberate behaviour and must not be normalized casually; AB3 is
+    classified unclear/artifact and is LEFT UNCHANGED in Stage 1 -- any
+    cleanup is a later-stage decision with its own proof.  The explicit
+    operations are plain field stores/clears that read no other field, so
+    their order relative to one another is unobservable; they all run
+    before the shared core, as at every call site.  Returns the command
+    the abort issues (the spin or the zero command).
+    """
+    if clear_reverse_window:
+        c._recovery_until = None
+    if clear_zero_since:
+        c._zero_since = None
+    if clear_movement_histories:
+        c._pos_hist.clear()
+        c._yaw_hist.clear()
+    if clear_hold_done:
+        c._recovery_hold_done = False
+    c.last_debug["rec"] = 0
+    if hold_debug is not None:
+        c.last_debug["rhold"] = hold_debug
+    c.last_debug["rb"] = 1
+    if _maybe_start_escape(c, obstacles, now, p):
+        c.last_command = (0.0, c._escape_omega)
+        c.last_debug["esc"] = 1
+        c.last_behavior_path = ("SPIN", spin_issuing)
+        return c.last_command
+    c._recovery_cooldown_until = now + p.recovery_cooldown
+    c.last_command = (0.0, 0.0)
+    c.last_behavior_path = ("DRIVE", abort_issuing)
+    return c.last_command
+
+
+def _window_expiry(c: Any, now: float, p: Any) -> None:
+    """Clear the shared window-expiry state; the pure expiries' common core.
+
+    Used ONLY by the two pure window expiries in :func:`behavior_step`:
+    the spin-escape window's expiry (which first clears the escape
+    window's own fields -- deadline, spin rate, aborted-reverse streak,
+    hold state -- and writes ``esc = 0`` after this call) and the reverse
+    window's expiry (which first clears its own deadline and writes no
+    debug key of its own).  Both then fall through to the rest of the
+    chain; neither expiry claims the frame.  The turning-escape CANCEL
+    branch is deliberately NOT an expiry and does not use this helper:
+    it returns the planner command and leaves the movement histories and
+    the angular state untouched.
+    """
+    c._recovery_cooldown_until = now + p.recovery_cooldown
+    c._zero_since = None
+    c._pos_hist.clear()
+    c._yaw_hist.clear()
+    c.prev_heading = 0.0
+    c.prev_kappa = 0.0
+    c.filtered_omega = 0.0
+    c._omega_initialized = False
 
 
 # ---------------------------------------------------------------------------
@@ -418,9 +627,54 @@ def behavior_step(
 ) -> tuple[float, float]:
     """Run the behaviour layer for one frame and return its command.
 
-    Called from ``ControllerCore.process()`` after the planner; sets
-    ``c.last_behavior_path`` (the ``(entry, issuing)`` regime pair, or
-    ``None`` on NO_CLOUD frames via :func:`_fallback`).
+    Called from ``ControllerCore.process()`` after the planner; returns
+    the frame's command and sets ``c.last_behavior_path`` (the
+    ``(entry, issuing)`` regime pair, or ``None`` on NO_CLOUD frames via
+    :func:`_fallback`).
+
+    Chain contract (reserved guard positions): the frame walks the
+    regimes below in this fixed order, and the FIRST branch that claims
+    the frame decides the command and the regime pair (first-owner
+    rule) -- every claiming branch returns immediately, so no later
+    branch ever runs after a claim:
+
+    1.  SHEEP_WAIT -- a crossing body blocks the corridor (claims).
+    2.  SPIN -- an active spin-escape window: hold the spin, or cancel it
+        back to the planner command on a forward gap (both claim); an
+        expired spin window clears its state via :func:`_window_expiry`
+        and falls through.
+    3.  REVERSE -- an active reverse window: reverse-run clamps the
+        deadline, a rear-clearance abort goes to AB1 (both claim); an
+        expired reverse window clears its state via
+        :func:`_window_expiry` and falls through.
+    4.  HOLD -- the blocked-hold: hold (claims), cancel on a forward
+        gap (falls through; the tail reports ``hold_cancel``), or once
+        the hold has ended a rear abort goes to AB2 or the hold-end
+        reverse start opens (both claim).
+    5.  REVERSE -- the orbit/stuck start: a rear abort goes to AB3 or a
+        reverse start opens (both claim).
+    6.  HOLD -- stuck with the hold not yet done: enter the hold
+        (claims).
+    7.  REVERSE -- stuck with the hold already done: a rear abort goes
+        to AB4 or a reverse start opens (both claim).
+    8.  DRIVE -- the tail hands the planner command back (claims).
+
+    The Stage-1 transition helpers :func:`_start_reverse`,
+    :func:`_abort_recovery` and :func:`_window_expiry` hold the
+    start-identical, abort-identical and expiry-identical state
+    transitions; reverse-run and the turning-escape cancel keep their own
+    branches on purpose.  Extension recipe for a new regime: insert its
+    claiming branch at the chain position where its regime takes
+    ownership, write its per-frame debug keys in the order its
+    characterizations pin, reuse a transition helper when the transition
+    shape is identical, and add a seam-level characterization in
+    ``test/test_behavior_transitions.py``.
+
+    Debug-key contract: the planner rebuilds ``c.last_debug`` every
+    frame; the behaviour layer appends its keys without rewriting or
+    removing a planner key, and writes each of its keys at most once per
+    frame -- the per-frame key set and INSERTION ORDER are pinned by the
+    characterizations and must not drift.
     """
     p = c.params
     hold_cancelled = False
@@ -473,38 +727,23 @@ def behavior_step(
             c._escape_until = None
             c._escape_omega = 0.0
             c._rb_streak = 0
-            c._zero_since = None
             c._recovery_hold_until = None
             c._recovery_hold_done = False
-            c._recovery_cooldown_until = now + p.recovery_cooldown
-            c._pos_hist.clear()
-            c._yaw_hist.clear()
-            c.prev_heading = 0.0
-            c.prev_kappa = 0.0
-            c.filtered_omega = 0.0
-            c._omega_initialized = False
+            _window_expiry(c, now, p)
             c.last_debug["esc"] = 0
         if c._recovery_until is not None:
             if now < c._recovery_until:
                 budget = _reverse_budget(c, obstacles, p)
                 if budget <= 0.0:
                     # Rear lidar sees an obstacle inside the safe reverse
-                    # margin: abort rather than back into it.
-                    c._recovery_until = None
-                    c._zero_since = None
-                    c._pos_hist.clear()
-                    c._yaw_hist.clear()
-                    c.last_debug["rec"] = 0
-                    c.last_debug["rb"] = 1
-                    if _maybe_start_escape(c, obstacles, now, p):
-                        c.last_command = (0.0, c._escape_omega)
-                        c.last_debug["esc"] = 1
-                        c.last_behavior_path = ("SPIN", "abort_ab1_spin")
-                        return c.last_command
-                    c._recovery_cooldown_until = now + p.recovery_cooldown
-                    c.last_command = (0.0, 0.0)
-                    c.last_behavior_path = ("DRIVE", "abort_ab1")
-                    return c.last_command
+                    # margin: abort rather than back into it (AB1).
+                    return _abort_recovery(
+                        c, obstacles, now, p,
+                        spin_issuing="abort_ab1_spin",
+                        abort_issuing="abort_ab1",
+                        clear_reverse_window=True,
+                        clear_zero_since=True,
+                        clear_movement_histories=True)
                 c._recovery_until = min(c._recovery_until, now + budget)
                 c._rb_streak = 0
                 c._escape_count = 0
@@ -514,14 +753,7 @@ def behavior_step(
                 c.last_behavior_path = ("REVERSE", "reverse_run")
                 return c.last_command
             c._recovery_until = None
-            c._recovery_cooldown_until = now + p.recovery_cooldown
-            c._zero_since = None
-            c._pos_hist.clear()
-            c._yaw_hist.clear()
-            c.prev_heading = 0.0
-            c.prev_kappa = 0.0
-            c.filtered_omega = 0.0
-            c._omega_initialized = False
+            _window_expiry(c, now, p)
         # A blocked corridor may clear by itself (crossing sheep, moving
         # obstacle). Before backing out, hold still for several seconds;
         # cancel the hold as soon as a forward gap opens.
@@ -542,33 +774,15 @@ def behavior_step(
                 c._recovery_hold_done = True
                 budget = _reverse_budget(c, obstacles, p)
                 if budget <= 0.0:
-                    c._recovery_hold_done = False
-                    c._zero_since = None
-                    c.last_debug["rec"] = 0
-                    c.last_debug["rhold"] = 0
-                    c.last_debug["rb"] = 1
-                    if _maybe_start_escape(c, obstacles, now, p):
-                        c.last_command = (0.0, c._escape_omega)
-                        c.last_debug["esc"] = 1
-                        c.last_behavior_path = ("SPIN", "abort_ab2_spin")
-                        return c.last_command
-                    c._recovery_cooldown_until = now + p.recovery_cooldown
-                    c.last_command = (0.0, 0.0)
-                    c.last_behavior_path = ("DRIVE", "abort_ab2")
-                    return c.last_command
-                c._recovery_until = now + budget
-                c._rb_streak = 0
-                c._escape_count = 0
-                c._recovery_cooldown_until = c._recovery_until + p.recovery_cooldown
-                c._recovery_count += 1
-                c._zero_since = None
-                c._pos_hist.clear()
-                c._yaw_hist.clear()
-                c.last_command = (-p.recovery_reverse_speed, 0.0)
-                c.last_debug["rec"] = 1
-                c.last_debug["rn"] = c._recovery_count
-                c.last_behavior_path = ("REVERSE", "reverse_start_holdend")
-                return c.last_command
+                    return _abort_recovery(
+                        c, obstacles, now, p,
+                        spin_issuing="abort_ab2_spin",
+                        abort_issuing="abort_ab2",
+                        clear_zero_since=True,
+                        clear_hold_done=True,
+                        hold_debug=0)
+                return _start_reverse(
+                    c, now, budget, p, "reverse_start_holdend")
         # Orbit / trapped-in-place detection using odometry only: moving
         # at speed but not getting anywhere for a few seconds means we
         # are circling a hazard or stuck on a wall.
@@ -619,30 +833,12 @@ def behavior_step(
         if orbit_stuck and now >= c._recovery_cooldown_until:
             budget = _reverse_budget(c, obstacles, p)
             if budget <= 0.0:
-                c.last_debug["rec"] = 0
-                c.last_debug["rb"] = 1
-                if _maybe_start_escape(c, obstacles, now, p):
-                    c.last_command = (0.0, c._escape_omega)
-                    c.last_debug["esc"] = 1
-                    c.last_behavior_path = ("SPIN", "abort_ab3_spin")
-                    return c.last_command
-                c._recovery_cooldown_until = now + p.recovery_cooldown
-                c.last_command = (0.0, 0.0)
-                c.last_behavior_path = ("DRIVE", "abort_ab3")
-                return c.last_command
-            c._recovery_until = now + budget
-            c._rb_streak = 0
-            c._escape_count = 0
-            c._recovery_cooldown_until = c._recovery_until + p.recovery_cooldown
-            c._recovery_count += 1
-            c._zero_since = None
-            c._pos_hist.clear()
-            c._yaw_hist.clear()
-            c.last_command = (-p.recovery_reverse_speed, 0.0)
-            c.last_debug["rec"] = 1
-            c.last_debug["rn"] = c._recovery_count
-            c.last_behavior_path = ("REVERSE", "reverse_start_orbit")
-            return c.last_command
+                return _abort_recovery(
+                    c, obstacles, now, p,
+                    spin_issuing="abort_ab3_spin",
+                    abort_issuing="abort_ab3")
+            return _start_reverse(
+                c, now, budget, p, "reverse_start_orbit")
         if stuck and now >= c._recovery_cooldown_until and not c._recovery_hold_done:
             hold_s = (p.recovery_hold_time_early
                       if path_distance < p.recovery_early_path
@@ -656,31 +852,13 @@ def behavior_step(
         if stuck and now >= c._recovery_cooldown_until and c._recovery_hold_done:
             budget = _reverse_budget(c, obstacles, p)
             if budget <= 0.0:
-                c._recovery_hold_done = False
-                c.last_debug["rec"] = 0
-                c.last_debug["rb"] = 1
-                if _maybe_start_escape(c, obstacles, now, p):
-                    c.last_command = (0.0, c._escape_omega)
-                    c.last_debug["esc"] = 1
-                    c.last_behavior_path = ("SPIN", "abort_ab4_spin")
-                    return c.last_command
-                c._recovery_cooldown_until = now + p.recovery_cooldown
-                c.last_command = (0.0, 0.0)
-                c.last_behavior_path = ("DRIVE", "abort_ab4")
-                return c.last_command
-            c._recovery_until = now + budget
-            c._rb_streak = 0
-            c._escape_count = 0
-            c._recovery_cooldown_until = c._recovery_until + p.recovery_cooldown
-            c._recovery_count += 1
-            c._zero_since = None
-            c._pos_hist.clear()
-            c._yaw_hist.clear()
-            c.last_command = (-p.recovery_reverse_speed, 0.0)
-            c.last_debug["rec"] = 1
-            c.last_debug["rn"] = c._recovery_count
-            c.last_behavior_path = ("REVERSE", "reverse_start_stuck")
-            return c.last_command
+                return _abort_recovery(
+                    c, obstacles, now, p,
+                    spin_issuing="abort_ab4_spin",
+                    abort_issuing="abort_ab4",
+                    clear_hold_done=True)
+            return _start_reverse(
+                c, now, budget, p, "reverse_start_stuck")
     c.last_debug["rec"] = 0
     if hold_cancelled:
         c.last_behavior_path = ("DRIVE", "hold_cancel")

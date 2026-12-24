@@ -155,6 +155,24 @@ class ControllerParams:
     # below the smallest measured slope misfit (0.09 m on real stall
     # frames). Beyond it, the local envelope takes over.
     local_ground_planar_tol: float = 0.08
+    # Object-underside guard (see estimate_local_ground): a supported
+    # cell's lowest return is trusted as its GROUND reference only while
+    # it is not clearly above the provisional surrounding-ground envelope
+    # (finite-neighbour fill, 3x3 median) at its anchor; the flag threshold
+    # is max(0.05, 0.25 * this) + 2 * local 3x3 median |residual|.  When
+    # every ray in a cell hits an object underside (crossing sheep
+    # 0.34-0.80 m, hay bale, maize wall) the cell min is the underside,
+    # ~0.34+ m above the surrounding ground: trusted, it becomes the local
+    # "ground" and the surface band then suppresses the object's own
+    # returns as terrain and the 3x3-median fill lifts the envelope under
+    # multi-cell objects, so the body drops out of the 0.30 m obstacle
+    # band and of the 0.55 m sheep band (round-1 run_07 collision).
+    # 0.20 m is ~50x the flat noise floor and below the smallest real
+    # object underside; <= 0.20 the threshold floor stays the fixed 0.05 m,
+    # and smooth terrain (Hang planes fit exactly, Kuppe/Senke
+    # crests/dips sit within the neighbour median to <0.20 m) is never
+    # flagged, so the terrain suppression behaviour is unchanged.
+    local_ground_object_bottom_tol: float = 0.20
 
 
 def rotation_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
@@ -248,6 +266,7 @@ def estimate_local_ground(
     min_support_cells: int = 16,
     support_points: int = 2,
     n_fill: int = 128,
+    object_bottom_tol: float = 0.20,
 ) -> dict | None:
     """Build a local 2.5D ground envelope from the lidar cloud (robot frame).
 
@@ -259,6 +278,24 @@ def estimate_local_ground(
     ``z = g + gx (x - mx) + gy (y - my)``, which is exact on any plane, so
     rolling terrain (mounds, dips, sustained slopes) is measured against the
     true local surface instead of a single 9 m plane.
+
+    Cells whose lowest return is an OBJECT UNDERSIDE (clearly above the
+    value the surrounding ground predicts, see ``object_bottom_tol``) are
+    excluded from the ground reference: the fill extrapolates the
+    surrounding ground across them, and :func:`local_ground_heights`
+    reports their returns at true local height instead of suppressing the
+    body against the underside.  The test: a provisional envelope is built
+    from all supported cells (finite-neighbour fill, 3x3 median), and each
+    supported cell's minimum is compared against that envelope at its own
+    anchor point; the cell is flagged when the residual exceeds a
+    roughness-adaptive band (floor ``max(0.05, 0.25 * object_bottom_tol)``
+    m, widened by twice the 3x3 median |residual| of the neighbourhood, so
+    steep rolling terrain keeps a wide band while an object face on
+    locally smooth ground is caught, including the interior of a
+    multi-cell footprint).  It catches a crossing sheep whose footprint
+    cells have no ground returns (underside 0.34-0.80 m), hay bales and
+    maize walls; terrain suppression is unchanged.  ``ground_ok`` in the
+    returned dict marks the trusted cells.
 
     Returns ``None`` when fewer than ``min_support_cells`` cells hold at
     least ``support_points`` returns; the caller then keeps the plane path.
@@ -297,41 +334,98 @@ def estimate_local_ground(
     n_support = int(support.sum())
     if n_support < min_support_cells:
         return None
-    # Jacobi fill: unsupported cells take the average of their supported
-    # neighbours, iterated until the fill has propagated across the window.
-    filled = gmin.copy()
-    for _ in range(n_fill):
-        nb = np.pad(filled, 1, mode="edge")
-        avg = (nb[1:-1, 2:] + nb[1:-1, :-2] + nb[2:, 1:-1] + nb[:-2, 1:-1]) / 4.0
-        filled = np.where(support, gmin, avg)
-    # Median 3x3 smoothing suppresses single-cell dips and spikes.
-    w = np.lib.stride_tricks.sliding_window_view(
-        np.pad(filled, 1, mode="edge"), (3, 3))
-    filled = np.median(w, axis=(-2, -1))
-    finite_cells = np.isfinite(filled)
-    if finite_cells.any() and not finite_cells.all():
-        filled = np.where(finite_cells, filled, filled[finite_cells].min())
-    # Unsupported cells anchor at their centre.
+    # A cell's lowest return is its GROUND reference only while it is
+    # consistent with the surrounding, robustly smoothed ground envelope.
+    # The preliminary envelope (all supported cells, median 3x3) suppresses
+    # small object patches; comparing each cell minimum at its anchor
+    # against that envelope identifies object-underside cells (crossing
+    # sheep, bales, walls).  Steep rolling terrain has a broad residual
+    # spread; the local roughness raises the seed threshold there, so normal
+    # ground is not flagged while an object face sitting on locally smooth
+    # ground is.  Flagged cells are excluded from the final fill so their
+    # ground is extrapolated from the surrounding surface and the body's
+    # returns keep their true local height.
     cx_c = x0 + (np.arange(nx) + 0.5) * cell_size
     cy_c = y0 + (np.arange(ny) + 0.5) * cell_size
-    mx = np.where(support, mx, cx_c[None, :])
-    my = np.where(support, my, cy_c[:, None])
-    # Gradients (central differences, one-sided at borders).
-    gx = np.zeros_like(filled)
-    gy = np.zeros_like(filled)
-    if nx > 2:
-        gx[:, 1:-1] = (filled[:, 2:] - filled[:, :-2]) / (2.0 * cell_size)
-    if nx > 1:
-        gx[:, 0] = (filled[:, 1] - filled[:, 0]) / cell_size
-        gx[:, -1] = (filled[:, -1] - filled[:, -2]) / cell_size
-    if ny > 2:
-        gy[1:-1, :] = (filled[2:, :] - filled[:-2, :]) / (2.0 * cell_size)
-    if ny > 1:
-        gy[0, :] = (filled[1, :] - filled[0, :]) / cell_size
-        gy[-1, :] = (filled[-1, :] - filled[-2, :]) / cell_size
+
+    def _surface(supp_mask):
+        filled = gmin.copy()
+        known = supp_mask & np.isfinite(filled)
+        for _ in range(n_fill):
+            if known.all():
+                break
+            nb = np.pad(filled, 1, mode="edge")
+            kb = np.pad(known, 1, mode="edge")
+            total = np.zeros_like(filled)
+            count = np.zeros((ny, nx), dtype=np.int32)
+            for vals, ms in (
+                    (nb[1:-1, 2:], kb[1:-1, 2:]),
+                    (nb[1:-1, :-2], kb[1:-1, :-2]),
+                    (nb[2:, 1:-1], kb[2:, 1:-1]),
+                    (nb[:-2, 1:-1], kb[:-2, 1:-1])):
+                total += np.where(ms, vals, 0.0)
+                count += ms
+            grow = ~known & (count > 0)
+            if not grow.any():
+                break
+            filled = np.where(grow, total / np.maximum(count, 1), filled)
+            known |= grow
+        w = np.lib.stride_tricks.sliding_window_view(
+            np.pad(filled, 1, mode="edge"), (3, 3))
+        filled = np.median(w, axis=(-2, -1))
+        finite_cells = np.isfinite(filled)
+        if finite_cells.any() and not finite_cells.all():
+            filled = np.where(finite_cells, filled,
+                              filled[finite_cells].min())
+        gx = np.zeros_like(filled)
+        gy = np.zeros_like(filled)
+        if nx > 2:
+            gx[:, 1:-1] = (filled[:, 2:] - filled[:, :-2]) / (2.0 * cell_size)
+        if nx > 1:
+            gx[:, 0] = (filled[:, 1] - filled[:, 0]) / cell_size
+            gx[:, -1] = (filled[:, -1] - filled[:, -2]) / cell_size
+        if ny > 2:
+            gy[1:-1, :] = (filled[2:, :] - filled[:-2, :]) / (2.0 * cell_size)
+        if ny > 1:
+            gy[0, :] = (filled[1, :] - filled[0, :]) / cell_size
+            gy[-1, :] = (filled[-1, :] - filled[-2, :]) / cell_size
+        return filled, gx, gy
+
+    g0, gx0, gy0 = _surface(support)
+    anchor_dx = mx - cx_c[None, :]
+    anchor_dy = my - cy_c[:, None]
+    pred_anchor = g0 + gx0 * anchor_dx + gy0 * anchor_dy
+    use = support & np.isfinite(gmin) & np.isfinite(pred_anchor)
+    resid = np.full((ny, nx), np.nan)
+    resid[use] = gmin[use] - pred_anchor[use]
+    absr = np.where(use, np.abs(resid), np.nan)
+    win = np.lib.stride_tricks.sliding_window_view(
+        np.pad(absr, 1, mode="constant", constant_values=np.nan), (3, 3))
+    win = np.sort(win.reshape(ny, nx, 9), axis=-1)
+    count = np.isfinite(win).sum(axis=-1)
+    idx = np.clip((count - 1) // 2, 0, 8)
+    rough = np.take_along_axis(win, idx[..., None], axis=-1)[..., 0]
+    rough = np.where(count > 0, rough, 0.0)
+    flagged = np.zeros((ny, nx), dtype=bool)
+    if object_bottom_tol > 0.0:
+        # Floor ~ 0.05 m: below the smallest sampled object underside
+        # (0.24-0.48 m measured).  On smooth hills the 2x-roughness term
+        # (local 3x3 median |residual| ~0.07 m) lifts the effective
+        # threshold above the sensor residual, so normal ground is never
+        # flagged; under an object face on locally smooth ground it stays
+        # tight.  Steep rolling-terrain minima are rejected by the same
+        # roughness term.
+        seed_floor = max(0.05, 0.25 * object_bottom_tol)
+        flagged = use & (resid > seed_floor + 2.0 * rough)
+    support_eff = support & ~flagged
+    filled, gx, gy = _surface(support_eff)
+    # Unsupported / flagged cells anchor at their centre.
+    mx = np.where(support_eff, mx, cx_c[None, :])
+    my = np.where(support_eff, my, cy_c[:, None])
     return dict(x0=x0, y0=y0, nx=nx, ny=ny, cell=cell_size, g=filled,
                 gmin=gmin, cnt=cnt, mx=mx, my=my, gx=gx, gy=gy,
-                min_pts=support_points, n_support=n_support)
+                min_pts=support_points, n_support=n_support,
+                ground_ok=~flagged)
 
 
 def local_ground_heights(
@@ -345,8 +439,13 @@ def local_ground_heights(
     A return within ``surface_band`` above the lowest return of its own
     supported cell is terrain surface (slope top / roughness): its height is
     reported relative to that cell's lowest return, so it stays below the
-    ``min_height`` obstacle band. Isolated returns (sheep, maize, bales,
-    posts, cliff faces) are reported at their true local height.
+    ``min_height`` obstacle band.  The band is applied only to cells whose
+    lowest return passed the object-bottom consistency test
+    (``gnd["ground_ok"]``): when the cell min is an object underside
+    (crossing sheep, bale, maize wall) the returns are reported against the
+    surrounding-ground envelope instead, at their true local height.
+    Isolated returns (sheep, maize, bales, posts, cliff faces) are reported
+    at their true local height.
     """
     finite = np.isfinite(points).all(axis=1)
     x, y, z = points[:, 0], points[:, 1], points[:, 2]
@@ -361,7 +460,10 @@ def local_ground_heights(
     h = np.where(finite, z - gz, 0.0)
     own_min = gnd["gmin"][iy, ix]
     supported = (gnd["cnt"][iy, ix] >= gnd["min_pts"]) & np.isfinite(own_min)
-    surf = supported & finite & (z <= own_min + surface_band)
+    ok = gnd.get("ground_ok")
+    if ok is None:  # models built before the object-bottom test: no change
+        ok = np.ones_like(supported)
+    surf = supported & ok[iy, ix] & finite & (z <= own_min + surface_band)
     return np.where(surf, z - own_min, h)
 
 
@@ -774,6 +876,7 @@ class ControllerCore:
                     min_support_cells=p.local_ground_min_support_cells,
                     support_points=p.local_ground_support_points,
                     n_fill=p.local_ground_fill_iters,
+                    object_bottom_tol=p.local_ground_object_bottom_tol,
                 )
                 if gnd is not None:
                     ground_heights = local_ground_heights(

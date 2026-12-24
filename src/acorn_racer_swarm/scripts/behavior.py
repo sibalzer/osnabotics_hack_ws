@@ -141,6 +141,52 @@ def _multi_scale_orbit(c: Any, now: float) -> bool:
     return abs(chord - expected_chord) <= p.recovery_orbit_yaw_chord_tol * arc
 
 
+def _creep_orbit(c: Any, now: float) -> bool:
+    """Creep-orbit test for the 0.08 < v <= 0.3 gap band (odom only).
+
+    Fires when the robot is wedged: commanded forward in the band but
+    with almost no net progress over the window (tiny chord, with or
+    without rotation), so the existing bounded reverse handles it.
+    Otherwise it catches circles the fast orbit rules (v > 0.3) miss:
+    over the window the robot must stay within a small chord of its
+    start (no net progress), rotate its heading by a sustained same-sign
+    angle (excludes a slow straight creep), and actually be moving
+    (excludes odom noise while nearly stopped). A wide legitimate curve
+    leaves a large chord and is excluded.
+    """
+    p = c.params
+    h = c._yaw_hist
+    while h and now - h[0][0] > p.recovery_creep_window:
+        h.pop(0)
+    if len(h) < 3:
+        return False
+    t0, _yaw0, x0, y0 = h[0]
+    span = now - t0
+    if span < p.recovery_creep_window - 0.15:
+        return False
+    chord = math.hypot(h[-1][2] - x0, h[-1][3] - y0)
+    if chord <= p.recovery_creep_wedge_chord:
+        # Wedged: commanded forward but not progressing at all; below
+        # the minimum chord of a really progressing crawl in the band
+        # (window x band-floor), so normal slow driving never triggers.
+        return True
+    incs: list[float] = []
+    arc = 0.0
+    for i in range(1, len(h)):
+        d = h[i][1] - h[i - 1][1]
+        incs.append(d - 2.0 * math.pi * math.floor(d / (2.0 * math.pi) + 0.5))
+        arc += math.hypot(h[i][2] - h[i - 1][2], h[i][3] - h[i - 1][3])
+    if arc < p.recovery_creep_min_arc:
+        return False
+    dyaw = math.fsum(incs)
+    if abs(dyaw) < p.recovery_creep_min_yaw:
+        return False
+    for d in incs:
+        if d * dyaw < -0.02:
+            return False
+    return chord <= p.recovery_creep_max_chord
+
+
 def _maybe_start_escape(
     c: Any, obstacles: np.ndarray, now: float, p: Any
 ) -> bool:
@@ -161,6 +207,13 @@ def _maybe_start_escape(
     """
     c._rb_streak += 1
     if not (p.escape_enable and c._rb_streak >= p.escape_after_rb):
+        return False
+    if c._escape_count * p.escape_spin_time >= p.escape_max_spin_time:
+        # The episode's spin budget is spent: a hopeless dead end must
+        # not keep alternating in-place rotations forever. No further
+        # spin is started; the caller falls back to the bounded static
+        # hold/retry cycle. The count (and thus the budget) resets
+        # whenever the robot drives forward again or starts a reverse.
         return False
     left, right = rotational_clearances(obstacles, p)
     if c._escape_count >= p.escape_max_repeats:
@@ -587,6 +640,18 @@ def behavior_step(
                 and _multi_scale_orbit(c, now)):
             orbit_stuck = True
             c.last_debug["roy"] = 1
+        if (not orbit_stuck
+                and p.recovery_creep_enable
+                and pose_xy is not None
+                and p.recovery_zero_speed < command[0]
+                <= p.recovery_creep_max_speed
+                and _creep_orbit(c, now)):
+            # The band between the stuck rule (v <= zero_speed) and the
+            # fast orbit rules (v > 0.3): a small forward command with
+            # no net progress and a sustained heading rotation is
+            # circling a hazard, not slow driving.
+            orbit_stuck = True
+            c.last_debug["rcr"] = 1
         stuck = False
         if command[0] <= p.recovery_zero_speed:
             if c._zero_since is None:

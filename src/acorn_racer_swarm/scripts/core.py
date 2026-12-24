@@ -114,6 +114,27 @@ class ControllerParams:
     recovery_orbit_yaw_max_radius: float = 4.0
     recovery_orbit_yaw_min_speed: float = 0.5
     recovery_orbit_yaw_chord_tol: float = 0.15
+    # --- creep-orbit detector: closes the 0.08 < v <= 0.3 gap between the
+    #     stuck rule (v <= recovery_zero_speed) and the fast orbit rules
+    #     (v > 0.3). While the planner keeps a small forward command, the
+    #     robot must neither make net progress nor drive straight: over the
+    #     window it stays within a small chord of its start, rotates its
+    #     heading by a sustained same-sign angle, and is actually moving.
+    #     A slow straight creep (no yaw sweep) or a wide legitimate curve
+    #     (large chord) is excluded. Odom only; no ground truth is used.
+    recovery_creep_enable: bool = True
+    recovery_creep_max_speed: float = 0.3
+    recovery_creep_window: float = 16.0
+    recovery_creep_max_chord: float = 2.0
+    recovery_creep_min_yaw: float = 0.6
+    recovery_creep_min_arc: float = 0.6
+    # Wedged crawl: commanded forward in the band, but odometry progress is
+    # almost nil (with or without rotation): the robot is pressed against
+    # the blockage, not crawling out of it. A crawl that really is
+    # progressing covers at least window x band-floor = 16 s x 0.08 m/s =
+    # 1.28 m of chord in the band, so this threshold stays below that and
+    # never false-positives on normal slow driving.
+    recovery_creep_wedge_chord: float = 1.0
     # --- in-place spin escape after repeated front+rear blocked holds ---
     # A static dead end (corridor blocked ahead AND lidar obstacle behind the
     # safe reverse margin) deadlocks the hold -> abort loop. After
@@ -130,6 +151,13 @@ class ControllerParams:
     # side, which would repeat the identical spin forever. The counter
     # resets whenever the robot drives forward again or starts a reverse.
     escape_max_repeats: int = 3
+    # Cap the total in-place spin time per deadlock episode: after this many
+    # seconds of consecutive bounded spins (the robot never drove forward or
+    # reversed between them) the dead end is clearly hopeless for orientation
+    # alone, so no further spin is started and the episode degrades to the
+    # existing bounded static hold/retry cycle instead of an endless
+    # alternating spin.
+    escape_max_spin_time: float = 20.0
     # --- local 2.5D ground model (sensor cloud only). On hilly terrain a
     #     single 9 m plane misfits the surface by metres and turns the
     #     terrain itself into a phantom obstacle floor; the per-cell

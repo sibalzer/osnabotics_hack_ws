@@ -37,6 +37,14 @@ class SwarmRacer(Node):
             pitch=float(self.declare_parameter("lidar_pitch", 0.3490658504).value),
             yaw=float(self.declare_parameter("lidar_yaw", 0.0).value),
         )
+        # Leaf-release stillstand resolution: default OFF and
+        # constructor-only (no ControllerParams field; the
+        # characterization structure gate pins the dataclass asdict).
+        # Candidate measurement copy: default ON so the scored run exercises
+        # the reviewed LeafReleaseSupervisor (implementation default off
+        # stays bit-identical); switch remains the same ROS parameter.
+        self.leaf_release_enable = bool(
+            self.declare_parameter("leaf_release_enable", True).value)
         self.params = core.ControllerParams(
             max_speed=float(self.declare_parameter("max_speed", 3.0).value),
             max_turn_rate=float(self.declare_parameter("max_turn_rate", 2.5).value),
@@ -66,7 +74,9 @@ class SwarmRacer(Node):
             recovery_cooldown=float(self.declare_parameter("recovery_cooldown", 0.5).value),
             recovery_hold_time=float(self.declare_parameter("recovery_hold_time", 9.0).value),
         )
-        self.controller = core.ControllerCore(self.mount, self.params)
+        self.controller = core.ControllerCore(
+            self.mount, self.params,
+            leaf_release_enable=self.leaf_release_enable)
 
         # RViz debug visualization (dev only; OFF in every scored run).
         # When OFF no module is imported, no publisher is created and no
@@ -435,8 +445,15 @@ class SwarmRacer(Node):
             return
         v, w = self.controller.last_command
         d = self.controller.last_debug
+        if self.leaf_release_enable:
+            lr = (" lr=%s lrf=%s lrt=%s lrp=%s lrr=%s"
+                   % (d.get("lr", "-"), d.get("lrf", "-"),
+                      d.get("lrt", "-"), d.get("lrp", "-"),
+                      d.get("lrr", "-")))
+        else:
+            lr = ""
         self.get_logger().info(
-            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg n=%s L=%s R=%s k=%s kc=%s free=%s v=%s w=%s gs=%s shw=%s shsw=%s shc=%s shb=%s rec=%s rn=%s rhold=%s rb=%s rc=%s roy=%s esc=%s escx=%s shd=%s dist=%.1f"
+            ("cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg n=%s L=%s R=%s k=%s kc=%s free=%s v=%s w=%s gs=%s shw=%s shsw=%s shc=%s shb=%s rec=%s rn=%s rhold=%s rb=%s rc=%s roy=%s esc=%s escx=%s shd=%s" + lr + " dist=%.1f")
             % (v, w, self.pose[0], self.pose[1], self.pose[2],
                d.get("n", "-"), d.get("L", "-"), d.get("R", "-"),
                d.get("k", "-"), d.get("kc", "-"), d.get("free", "-"),

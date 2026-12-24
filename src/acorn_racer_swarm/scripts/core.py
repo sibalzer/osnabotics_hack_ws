@@ -409,14 +409,20 @@ def extract_obstacles(
     min_height: float = 0.30,
     max_height: float = 3.0,
     ground_heights: np.ndarray | None = None,
+    return_heights: bool = False,
 ) -> np.ndarray:
     """Return obstacle points (x, y) in the robot frame above local ground.
 
     ``ground_heights`` (per-point height above the local ground model) is
     used verbatim when given; otherwise the height is measured against the
-    fitted plane, or against z = 0 when no plane was fitted.
+    fitted plane, or against z = 0 when no plane was fitted. With
+    ``return_heights`` the per-point height is returned alongside the
+    (x, y) points (leaf-release classifier input); the default keeps the
+    historical single-array return.
     """
     if points.size == 0:
+        if return_heights:
+            return np.empty((0, 2)), np.empty(0)
         return np.empty((0, 2))
     x = points[:, 0]
     y = points[:, 1]
@@ -435,7 +441,11 @@ def extract_obstacles(
         & (height <= max_height)
     )
     if not np.any(mask):
+        if return_heights:
+            return np.empty((0, 2)), np.empty(0)
         return np.empty((0, 2))
+    if return_heights:
+        return np.column_stack((x[mask], y[mask])), height[mask]
     return np.column_stack((x[mask], y[mask]))
 
 
@@ -494,26 +504,16 @@ def side_distances(
     return left, right
 
 
-def plan_corridor_arcs(
+def _plan_corridor_raster_inflated(
     obstacles: np.ndarray,
     params: ControllerParams,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Score constant-curvature forward arcs by collision-free travel.
-
-    Returns ``(curvatures, free_lengths, scores)``. Obstacle points are
-    rasterised and inflated by the robot clearance radius; each candidate arc
-    is followed from the robot origin until it first enters an inflated cell.
-    The arc that stays free longest (with a small preference for straighter
-    curvatures and for bending away from the nearer side) is the corridor
-    direction to follow.
-    """
-    p = params
-    cell = p.plan_cell_m
-    x_min = -1.0
-    y_lim = 8.0
-    x_max = p.plan_range_m + 1.0
-    nx = int(math.ceil((x_max - x_min) / cell)) + 1
-    ny = int(math.ceil((2.0 * y_lim) / cell)) + 1
+    cell: float,
+    x_min: float,
+    y_lim: float,
+    nx: int,
+    ny: int,
+) -> np.ndarray:
+    """Rasterise obstacle points and inflate by the clearance radius."""
     occ = np.zeros((nx, ny), dtype=bool)
     ox = obstacles[:, 0]
     oy = obstacles[:, 1]
@@ -522,7 +522,7 @@ def plan_corridor_arcs(
     ok = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
     occ[ix[ok], iy[ok]] = True
 
-    radius = p.path_half_width + p.plan_margin_m
+    radius = params.path_half_width + params.plan_margin_m
     rc = int(math.ceil(radius / cell))
     limit = (radius / cell) ** 2 + 1e-9
     inflated = np.zeros_like(occ)
@@ -537,6 +537,30 @@ def plan_corridor_arcs(
             if xs0 < xs1 and ys0 < ys1:
                 inflated[xs0 + dx:xs1 + dx, ys0 + dy:ys1 + dy] |= \
                     occ[xs0:xs1, ys0:ys1]
+    return inflated
+
+
+def _plan_corridor_arc_score(
+    inflated: np.ndarray,
+    probe_inflated: np.ndarray,
+    params: ControllerParams,
+    leaf_inflated: np.ndarray | None = None,
+    leaf_cost_weight: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Score the candidate arcs.
+
+    The collision-free length is measured against ``inflated`` (the hard
+    obstacle set); the lateral balance probes see ``probe_inflated``
+    (hard + optional soft set). When ``leaf_inflated`` is given, the score
+    is reduced by ``leaf_cost_weight * leaf_hit_fraction`` per arc.
+    """
+    p = params
+    cell = p.plan_cell_m
+    x_min = -1.0
+    y_lim = 8.0
+    x_max = p.plan_range_m + 1.0
+    nx = int(math.ceil((x_max - x_min) / cell)) + 1
+    ny = int(math.ceil((2.0 * y_lim) / cell)) + 1
 
     curvatures = np.arange(
         -p.plan_k_max, p.plan_k_max + 1e-9, p.plan_k_step)
@@ -579,16 +603,18 @@ def plan_corridor_arcs(
             ly = cy + off * cos_t
             gx_l = np.floor((lx - x_min) / cell).astype(np.int64)
             gy_l = np.floor((ly + y_lim) / cell).astype(np.int64)
-            in_l = (gx_l >= 0) & (gx_l < nx) & (gy_l >= 0) & (gy_l < ny)
-            hl = inflated[np.clip(gx_l, 0, nx - 1), np.clip(gy_l, 0, ny - 1)] \
+            in_l = (gx_l >= 0) & (gx_l < nx) & (gy_l < ny)
+            hl = probe_inflated[np.clip(gx_l, 0, nx - 1),
+                                 np.clip(gy_l, 0, ny - 1)] \
                 & in_l
             dl_cells = np.where(hl & (dl_cells > search_cells), t, dl_cells)
             rx = cx + off * sin_t
             ry = cy - off * cos_t
             gx_r = np.floor((rx - x_min) / cell).astype(np.int64)
             gy_r = np.floor((ry + y_lim) / cell).astype(np.int64)
-            in_r = (gx_r >= 0) & (gx_r < nx) & (gy_r >= 0) & (gy_r < ny)
-            hr = inflated[np.clip(gx_r, 0, nx - 1), np.clip(gy_r, 0, ny - 1)] \
+            in_r = (gx_r >= 0) & (gx_r < nx) & (gy_r < ny)
+            hr = probe_inflated[np.clip(gx_r, 0, nx - 1),
+                                 np.clip(gy_r, 0, ny - 1)] \
                 & in_r
             dr_cells = np.where(hr & (dr_cells > search_cells), t, dr_cells)
         dl = np.where(dl_cells > search_cells, search_cells * cell,
@@ -609,7 +635,52 @@ def plan_corridor_arcs(
         - p.plan_curvature_penalty * np.abs(curvatures)
         + p.plan_balance_weight * balance
     )
+    if leaf_inflated is not None:
+        leaf_hit = leaf_inflated[gx, gy] & inside
+        scores = scores - leaf_cost_weight * leaf_hit.mean(axis=1)
     return curvatures, free, scores
+
+
+def plan_corridor_arcs(
+    obstacles: np.ndarray,
+    params: ControllerParams,
+    *,
+    soft_obstacles: np.ndarray | None = None,
+    leaf_cost_weight: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Score constant-curvature forward arcs by collision-free travel.
+
+    Returns ``(curvatures, free_lengths, scores)``. Obstacle points are
+    rasterised and inflated by the robot clearance radius; each candidate arc
+    is followed from the robot origin until it first enters an inflated cell.
+    The arc that stays free longest (with a small preference for straighter
+    curvatures and for bending away from the nearer side) is the corridor
+    direction to follow.
+
+    ``soft_obstacles`` (default None: bit-exact hard-only behaviour) marks
+    passable foliage for the leaf release: the free length is measured
+    against the hard points only, the lateral balance probes see the
+    combined hard+soft set, and the score is reduced by
+    ``leaf_cost_weight * leaf_hit_fraction`` per arc.
+    """
+    p = params
+    cell = p.plan_cell_m
+    x_min = -1.0
+    y_lim = 8.0
+    x_max = p.plan_range_m + 1.0
+    nx = int(math.ceil((x_max - x_min) / cell)) + 1
+    ny = int(math.ceil((2.0 * y_lim) / cell)) + 1
+    inflated = _plan_corridor_raster_inflated(
+        obstacles, p, cell, x_min, y_lim, nx, ny)
+    if soft_obstacles is None or soft_obstacles.size == 0 \
+            or leaf_cost_weight <= 0.0:
+        return _plan_corridor_arc_score(inflated, inflated, p)
+    leaf_inflated = _plan_corridor_raster_inflated(
+        soft_obstacles, p, cell, x_min, y_lim, nx, ny)
+    combined = inflated | leaf_inflated
+    return _plan_corridor_arc_score(
+        inflated, combined, p,
+        leaf_inflated=leaf_inflated, leaf_cost_weight=leaf_cost_weight)
 
 
 class ControllerCore:
@@ -619,6 +690,9 @@ class ControllerCore:
         self,
         mount: LidarMount | None = None,
         params: ControllerParams | None = None,
+        *,
+        leaf_release_enable: bool = False,
+        leaf_release_config: "object | None" = None,
     ):
         self.mount = mount or LidarMount()
         self.params = params or ControllerParams()
@@ -653,6 +727,43 @@ class ControllerCore:
         # Inert trace hook (see behavior.behavior_step): None on NO_CLOUD
         # frames, else the frame's (entry, issuing) regime pair.
         self.last_behavior_path = None
+        # Leaf-release stillstand resolution (SWE-Plan A): default OFF,
+        # constructor-only flag (no ControllerParams field; the
+        # characterization structure gate pins the dataclass asdict). When
+        # on, the supervisor + the planner plan-injection live here; the
+        # stall gate and the command override are in behavior.
+        self._leaf_release_enable = bool(leaf_release_enable)
+        self._leaf_release_config = None
+        self._leaf_sup = None
+        self._lr_leaf_mask: np.ndarray | None = None
+        if self._leaf_release_enable:
+            import leaf_release
+
+            self._leaf_release_config = (
+                leaf_release_config or leaf_release.LeafReleaseConfig())
+
+            def _leaf_plan(obstacles, leaf_points):
+                # Contract: (obstacles, leaf_points_or_None) ->
+                # (best_kappa, best_free); None evaluates the hard-only
+                # corridor (leaves never blocking).
+                if self._lr_leaf_mask is not None:
+                    hard = obstacles[~self._lr_leaf_mask]
+                else:
+                    hard = obstacles
+                if leaf_points is None or leaf_points.size == 0:
+                    arc = plan_corridor_arcs(hard, self.params)
+                else:
+                    arc = plan_corridor_arcs(
+                        hard, self.params,
+                        soft_obstacles=leaf_points,
+                        leaf_cost_weight=self._leaf_release_config
+                        .leaf_cost_weight)
+                curv, free, scores = arc
+                i = int(np.argmax(scores))
+                return float(curv[i]), float(free[i])
+
+            self._leaf_sup = leaf_release.LeafReleaseSupervisor(
+                config=self._leaf_release_config, plan=_leaf_plan)
 
     def reset(self) -> None:
         self.ground_coeff = None
@@ -683,6 +794,9 @@ class ControllerCore:
         self._escape_until = None
         self._escape_omega = 0.0
         self._escape_count = 0
+        self._lr_leaf_mask = None
+        if self._leaf_sup is not None:
+            self._leaf_sup.reset()
         self.last_behavior_path = None
 
     def _rear_clearance(self, obstacles: np.ndarray, p: ControllerParams) -> float:
@@ -725,10 +839,14 @@ class ControllerCore:
             if len(pose) >= 3:
                 pose_yaw = float(pose[2])
         if sensor_points is None or sensor_points.size == 0:
+            if self._leaf_sup is not None:
+                self._leaf_sup.reset()
             return self._fallback(now)
 
         robot_pts = transform_lidar_points(sensor_points, self.mount)
         if robot_pts.size == 0:
+            if self._leaf_sup is not None:
+                self._leaf_sup.reset()
             return self._fallback(now)
 
         coeff = estimate_ground_plane(
@@ -781,14 +899,26 @@ class ControllerCore:
         self.local_ground_cells = (
             int(gnd["n_support"]) if gnd is not None else 0)
 
-        obstacles = extract_obstacles(
-            robot_pts,
-            self.ground_coeff,
-            max_range=p.max_range,
-            min_height=p.min_height,
-            max_height=p.max_height,
-            ground_heights=ground_heights,
-        )
+        if self._leaf_release_enable:
+            obstacles, obs_heights = extract_obstacles(
+                robot_pts,
+                self.ground_coeff,
+                max_range=p.max_range,
+                min_height=p.min_height,
+                max_height=p.max_height,
+                ground_heights=ground_heights,
+                return_heights=True,
+            )
+        else:
+            obstacles = extract_obstacles(
+                robot_pts,
+                self.ground_coeff,
+                max_range=p.max_range,
+                min_height=p.min_height,
+                max_height=p.max_height,
+                ground_heights=ground_heights,
+            )
+            obs_heights = None
         command = self._command_from_obstacles(obstacles, now)
         # Keep the local-model telemetry across the planner's debug rebuild.
         self.last_debug["lgs"] = self.local_ground_cells
@@ -797,7 +927,8 @@ class ControllerCore:
         # it also sets the inert c.last_behavior_path trace hook.
         return behavior.behavior_step(
             self, command, obstacles, robot_pts, ground_heights,
-            now, pose_xy, pose_yaw, path_distance)
+            now, pose_xy, pose_yaw, path_distance,
+            obs_heights=obs_heights)
 
     def _find_sheep_clusters(
         self,

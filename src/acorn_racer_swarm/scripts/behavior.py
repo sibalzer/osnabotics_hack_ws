@@ -397,6 +397,106 @@ def _planner_issuing(c: Any, obstacles: np.ndarray) -> str:
     return "planner_drive"
 
 
+def _leaf_release_step(
+    c: Any,
+    command: tuple[float, float],
+    obstacles: np.ndarray,
+    obs_heights: np.ndarray | None,
+    now: float,
+    pose_xy: tuple[float, float] | None,
+    path_distance: float,
+) -> tuple[float, float] | None:
+    """Leaf-release stillstand resolution (SWE-Plan A), flag-gated.
+
+    Returns the command to issue, or None to let the normal behaviour
+    layer (recovery machinery + planner tail) run. While the stall gate
+    is off (planner moving or no obstacles) the supervisor is frozen and
+    stale lr* debug keys are dropped, so free driving with the flag on
+    stays bit-exact to flag off and key-clean.
+    """
+    p = c.params
+    if not (command[0] <= p.recovery_zero_speed and obstacles.size > 0):
+        # Gate off: the planner drives again (or nothing blocks) - an
+        # in-flight charge/release is stale and must not keep its timer
+        # (fresh 2-3 s delay on the next stall); the failed latch is
+        # pose-relative and survives.
+        c._leaf_sup.park()
+        for key in ("lr", "lrn", "lrs", "lrf", "lrt", "lrp", "lrr"):
+            c.last_debug.pop(key, None)
+        return None
+    import leaf_release
+
+    cfg = c._leaf_release_config
+    heights = obs_heights
+    if heights is None or heights.shape[0] != obstacles.shape[0]:
+        heights = np.zeros(obstacles.shape[0])
+    cls = leaf_release.classify_obstacles(obstacles, heights, p, cfg)
+    c._lr_leaf_mask = cls.leaf_mask
+    dec = c._leaf_sup.update(
+        now=now,
+        planner_command=command,
+        baseline_free=float(c.last_debug.get("free", 0.0)),
+        obstacles=obstacles,
+        hard_obstacles=obstacles[cls.hard_mask],
+        leaf_obstacles=obstacles[cls.leaf_mask],
+        pose_xy=pose_xy,
+        path_distance=path_distance,
+        sheep_waiting=bool(c.last_debug.get("shw", 0)),
+        sheep_trigger=int(c.last_debug.get("shc", 0))
+        + int(c.last_debug.get("shb", 0)),
+        escape_active=c._escape_until is not None,
+        reverse_active=c._recovery_until is not None,
+        params=p,
+    )
+    c.last_debug.update(dec.debug)
+    if c.last_debug.pop("_lr_entered", False):
+        # Release start: the charge delay counted only the leaf stall;
+        # clear the recovery bookkeeping so a pending 9 s hold / reverse
+        # budget cannot swallow the release.
+        c._recovery_until = None
+        c._recovery_hold_until = None
+        c._recovery_hold_done = False
+        c._rb_streak = 0
+        c._zero_since = None
+        c._pos_hist.clear()
+        c._yaw_hist.clear()
+    if dec.retreat:
+        # Retreat transition: the existing bounded reverse/escape policy
+        # takes the wheel; with a blocked rear the spin escape (or the
+        # abort) decides, exactly like the recovery aborts.
+        budget = _reverse_budget(c, obstacles, p)
+        if budget > 0.0:
+            c._recovery_until = now + budget
+            c._rb_streak = 0
+            c._escape_count = 0
+            c._recovery_cooldown_until = c._recovery_until + \
+                p.recovery_cooldown
+            c._recovery_count += 1
+            c._zero_since = None
+            c._pos_hist.clear()
+            c._yaw_hist.clear()
+            c.last_debug["rec"] = 1
+            c.last_debug["rn"] = c._recovery_count
+            c.last_behavior_path = ("LEAF_RELEASE", "retreat_reverse")
+            return (-p.recovery_reverse_speed, 0.0)
+        c.last_debug["rec"] = 0
+        c.last_debug["rb"] = 1
+        if _maybe_start_escape(c, obstacles, now, p):
+            c.last_command = (0.0, c._escape_omega)
+            c.last_debug["esc"] = 1
+            c.last_behavior_path = ("SPIN", "lr_retreat_spin")
+        else:
+            c._recovery_cooldown_until = now + p.recovery_cooldown
+            c.last_command = (0.0, 0.0)
+            c.last_behavior_path = ("DRIVE", "lr_retreat_abort")
+        return c.last_command
+    if dec.active:
+        c.last_command = dec.command
+        c.last_behavior_path = ("LEAF_RELEASE", "release_drive")
+        return dec.command
+    return None
+
+
 def behavior_step(
     c: Any,
     command: tuple[float, float],
@@ -407,6 +507,7 @@ def behavior_step(
     pose_xy: tuple[float, float] | None,
     pose_yaw: float | None,
     path_distance: float,
+    obs_heights: np.ndarray | None = None,
 ) -> tuple[float, float]:
     """Run the behaviour layer for one frame and return its command.
 
@@ -430,9 +531,23 @@ def behavior_step(
         # and trigger the spin escape one cycle early on resume.
         c._rb_streak = 0
         c.last_debug["rec"] = 0
+        if c._leaf_sup is not None:
+            # Fresh delay after the crossing body clears: reset the
+            # supervisor and drop the leaf-release keys so the wait
+            # frame shows neither release state nor lr* residue.
+            c._leaf_sup.reset()
+            c._lr_leaf_mask = None
+            for key in ("lr", "lrn", "lrs", "lrf", "lrt", "lrp", "lrr"):
+                c.last_debug.pop(key, None)
         c.last_behavior_path = ("SHEEP_WAIT", "sheep_wait")
         return c.last_command
     c.last_debug.setdefault("shw", 0)
+    if c._leaf_release_enable:
+        lr_cmd = _leaf_release_step(
+            c, command, obstacles, obs_heights, now, pose_xy,
+            path_distance)
+        if lr_cmd is not None:
+            return lr_cmd
     if p.recovery_enable:
         # Bounded in-place spin escape (see _maybe_start_escape). While
         # the spin window is active hold the spin command unless the

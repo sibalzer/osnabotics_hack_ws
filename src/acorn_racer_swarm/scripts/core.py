@@ -13,6 +13,15 @@ from dataclasses import dataclass
 
 import numpy as np
 
+try:
+    from . import behavior  # type: ignore
+except ImportError:
+    import behavior  # type: ignore
+
+# Moved to behavior.py (bit-exact extraction); re-exported so the public
+# API stays unchanged without a circular import.
+rotational_clearances = behavior.rotational_clearances
+
 
 @dataclass
 class LidarMount:
@@ -485,35 +494,6 @@ def side_distances(
     return left, right
 
 
-def rotational_clearances(
-    obstacles: np.ndarray,
-    params: ControllerParams,
-) -> tuple[float, float]:
-    """Nearest obstacle distance on the full left/right in-place spin sectors.
-
-    Each side spans ``side_angle_deg``..180 deg (rear included) without the
-    ``x > 0.10`` forward gate of :func:`side_distances`: the bounded spin
-    sweeps its nose through the 101-180 deg rear sector, so an obstacle at
-    e.g. 105 deg / 1 m must influence the sweep-side choice. The
-    direct-rear corridor (x <= -0.08, |y| <= rear half width) is common to
-    both sweep directions -- it is exactly what the rear reverse check
-    handles -- and is excluded from both minima so a rear wall does not bias
-    the choice.
-    """
-    if obstacles.size == 0:
-        return params.max_range, params.max_range
-    ox = obstacles[:, 0]
-    oy = obstacles[:, 1]
-    dist = np.hypot(ox, oy)
-    ang = np.degrees(np.arctan2(oy, ox))
-    rear_band = (ox <= -0.08) & (np.abs(oy) <= params.recovery_rear_half_width_m)
-    left_mask = (ang >= params.side_angle_deg) & ~rear_band
-    right_mask = (ang <= -params.side_angle_deg) & ~rear_band
-    left = float(dist[left_mask].min()) if np.any(left_mask) else params.max_range
-    right = float(dist[right_mask].min()) if np.any(right_mask) else params.max_range
-    return left, right
-
-
 def plan_corridor_arcs(
     obstacles: np.ndarray,
     params: ControllerParams,
@@ -670,6 +650,9 @@ class ControllerCore:
         self._escape_until: float | None = None
         self._escape_omega = 0.0
         self._escape_count = 0
+        # Inert trace hook (see behavior.behavior_step): None on NO_CLOUD
+        # frames, else the frame's (entry, issuing) regime pair.
+        self.last_behavior_path = None
 
     def reset(self) -> None:
         self.ground_coeff = None
@@ -700,135 +683,25 @@ class ControllerCore:
         self._escape_until = None
         self._escape_omega = 0.0
         self._escape_count = 0
+        self.last_behavior_path = None
 
     def _rear_clearance(self, obstacles: np.ndarray, p: ControllerParams) -> float:
-        """Nearest lidar obstacle distance straight behind in the body band."""
-        if not p.recovery_rear_check or obstacles.size == 0:
-            return float("inf")
-        if obstacles.ndim != 2 or obstacles.shape[1] < 2:
-            return float("inf")
-        x = obstacles[:, 0]
-        y = obstacles[:, 1]
-        limit = (p.recovery_reverse_speed * p.recovery_reverse_time
-                 + p.recovery_rear_extent_m + p.recovery_rear_margin_m)
-        mask = ((x >= -limit) & (x <= -0.08)
-                & (np.abs(y) <= p.recovery_rear_half_width_m))
-        if not np.any(mask):
-            return float("inf")
-        return float(np.min(-x[mask]))
+        # Moved to behavior.py (bit-exact extraction).
+        return behavior._rear_clearance(self, obstacles, p)
 
     def _reverse_budget(self, obstacles: np.ndarray, p: ControllerParams) -> float:
-        """Safe reverse duration before a seen rear obstacle or full 1.4 s."""
-        if not p.recovery_rear_check:
-            return p.recovery_reverse_time
-        clearance = self._rear_clearance(obstacles, p)
-        if not math.isfinite(clearance):
-            return p.recovery_reverse_time
-        self.last_debug["rc"] = round(clearance, 2)
-        allowed = clearance - p.recovery_rear_extent_m - p.recovery_rear_margin_m
-        if allowed < p.recovery_rear_min_move_m:
-            return 0.0
-        return min(p.recovery_reverse_time, allowed / p.recovery_reverse_speed)
+        # Moved to behavior.py (bit-exact extraction).
+        return behavior._reverse_budget(self, obstacles, p)
 
     def _multi_scale_orbit(self, now: float) -> bool:
-        """Full-speed orbit test on an odometry yaw window (~6 s).
-
-        Catches circles with radius ~1.2-4.0 m that the 3 s chord test misses:
-        the yaw must sweep >= ~2.4 rad without flipping direction, the implied
-        radius must lie in the band, and endpoint chord must match a circular
-        arc of the same sweep. Odom only; no ground truth is used.
-        """
-        p = self.params
-        h = self._yaw_hist
-        while h and now - h[0][0] > p.recovery_orbit_yaw_window:
-            h.pop(0)
-        if len(h) < 3:
-            return False
-        t0, _yaw0, x0, y0 = h[0]
-        span = now - t0
-        if span < p.recovery_orbit_yaw_window - 0.15:
-            return False
-        incs: list[float] = []
-        arc = 0.0
-        for i in range(1, len(h)):
-            d = h[i][1] - h[i - 1][1]
-            incs.append(d - 2.0 * math.pi * math.floor(d / (2.0 * math.pi) + 0.5))
-            arc += math.hypot(h[i][2] - h[i - 1][2], h[i][3] - h[i - 1][3])
-        dyaw = math.fsum(incs)
-        if abs(dyaw) < p.recovery_orbit_yaw_min:
-            return False
-        for d in incs:
-            if d * dyaw < -0.02:
-                return False
-        if arc < p.recovery_orbit_yaw_min_speed * span:
-            return False
-        phi = abs(dyaw) / (len(h) - 1)
-        radius = arc / abs(dyaw)
-        if phi > 1e-6:
-            radius /= 2.0 * math.sin(phi / 2.0) / phi
-        if not (p.recovery_orbit_yaw_min_radius - 1e-9
-                <= radius <= p.recovery_orbit_yaw_max_radius + 1e-9):
-            return False
-        expected_chord = arc * 2.0 * abs(math.sin(dyaw / 2.0)) / abs(dyaw)
-        chord = math.hypot(h[-1][2] - x0, h[-1][3] - y0)
-        return abs(chord - expected_chord) <= p.recovery_orbit_yaw_chord_tol * arc
+        # Moved to behavior.py (bit-exact extraction).
+        return behavior._multi_scale_orbit(self, now)
 
     def _maybe_start_escape(
         self, obstacles: np.ndarray, now: float, p: ControllerParams
     ) -> bool:
-        """Count one aborted front+rear block cycle; spin toward the freer side.
-
-        After ``p.escape_after_rb`` consecutive blocked holds whose reverse was
-        aborted by the rear lidar check, command a bounded in-place spin
-        (zero linear, angular toward the side with the larger clearance) for
-        ``p.escape_spin_time`` seconds. The sweep side is chosen from the full
-        15-180 deg side sectors (:func:`rotational_clearances`), so rear-sector
-        obstacles at 101-180 deg count instead of being ignored. After
-        ``p.escape_max_repeats`` consecutive spins (a true hard deadlock where
-        no orientation wins) the direction alternates every cycle instead of
-        repeating the identical freer-side spin forever. Odometry histories
-        and heading memory are cleared so the retry starts clean. Returns True
-        when an escape was started; the caller must command
-        ``(0.0, self._escape_omega)``.
-        """
-        self._rb_streak += 1
-        if not (p.escape_enable and self._rb_streak >= p.escape_after_rb):
-            return False
-        left, right = rotational_clearances(obstacles, p)
-        if self._escape_count >= p.escape_max_repeats:
-            # True hard deadlock: no orientation keeps winning, so alternate
-            # the spin direction every cycle instead of chasing the same
-            # freer side forever.
-            omega = (p.escape_spin_rate
-                     if (self._escape_count & 1) == 0
-                     else -p.escape_spin_rate)
-        else:
-            diff = left - right
-            if diff > 1e-6:
-                omega = p.escape_spin_rate        # more room left: spin left
-            elif diff < -1e-6:
-                omega = -p.escape_spin_rate       # more room right: spin right
-            else:
-                # Symmetric dead end: alternate the spin direction so we
-                # never repeat an identical spin forever.
-                omega = (p.escape_spin_rate
-                         if (self._escape_count & 1) == 0
-                         else -p.escape_spin_rate)
-        self._escape_count += 1
-        self._escape_omega = float(np.clip(
-            omega, -p.max_turn_rate, p.max_turn_rate))
-        self._escape_until = now + p.escape_spin_time
-        self._zero_since = None
-        self._recovery_hold_until = None
-        self._recovery_hold_done = False
-        self._recovery_cooldown_until = self._escape_until + p.recovery_cooldown
-        self._pos_hist.clear()
-        self._yaw_hist.clear()
-        self.prev_heading = 0.0
-        self.prev_kappa = 0.0
-        self.filtered_omega = 0.0
-        self._omega_initialized = False
-        return True
+        # Moved to behavior.py (bit-exact extraction).
+        return behavior._maybe_start_escape(self, obstacles, now, p)
 
     def process(
         self,
@@ -919,247 +792,12 @@ class ControllerCore:
         command = self._command_from_obstacles(obstacles, now)
         # Keep the local-model telemetry across the planner's debug rebuild.
         self.last_debug["lgs"] = self.local_ground_cells
-        if p.sheep_wait_enable and self._update_sheep_wait(
-            robot_pts, self.ground_coeff, now, float(path_distance),
-            ground_heights=ground_heights
-        ):
-            # A crossing sheep blocks the corridor: wait until the body clears
-            # the lane (or timeout); keep heading memory so we can resume.
-            self.last_command = (0.0, 0.0)
-            self.last_debug["shw"] = 1
-            self._zero_since = None
-            # The stop is for a crossing body, not a front+rear dead end:
-            # drop the aborted-reverse streak so it cannot survive the wait
-            # and trigger the spin escape one cycle early on resume.
-            self._rb_streak = 0
-            self.last_debug["rec"] = 0
-            return self.last_command
-        self.last_debug.setdefault("shw", 0)
-        if p.recovery_enable:
-            # Bounded in-place spin escape (see _maybe_start_escape). While
-            # the spin window is active hold the spin command unless the
-            # planner just found a forward gap this frame (planner-gated
-            # abort); afterwards the cleared histories and zeroed hold/reverse
-            # state make the hold/reverse cycle retry instead of the deadlock.
-            if self._escape_until is not None:
-                if now < self._escape_until:
-                    if command[0] > p.recovery_zero_speed:
-                        # The corridor is traversable again: cancel the spin
-                        # immediately and hand the forward command back.
-                        self._escape_until = None
-                        self._escape_omega = 0.0
-                        self._rb_streak = 0
-                        self._escape_count = 0
-                        self._zero_since = None
-                        self._recovery_hold_until = None
-                        self._recovery_hold_done = False
-                        self._recovery_cooldown_until = now + p.recovery_cooldown
-                        self.last_debug["rec"] = 0
-                        self.last_debug["esc"] = 0
-                        self.last_debug["escx"] = 1
-                        return command
-                    self.last_command = (0.0, self._escape_omega)
-                    self.last_debug["rec"] = 0
-                    self.last_debug["esc"] = 1
-                    return self.last_command
-                self._escape_until = None
-                self._escape_omega = 0.0
-                self._rb_streak = 0
-                self._zero_since = None
-                self._recovery_hold_until = None
-                self._recovery_hold_done = False
-                self._recovery_cooldown_until = now + p.recovery_cooldown
-                self._pos_hist.clear()
-                self._yaw_hist.clear()
-                self.prev_heading = 0.0
-                self.prev_kappa = 0.0
-                self.filtered_omega = 0.0
-                self._omega_initialized = False
-                self.last_debug["esc"] = 0
-            if self._recovery_until is not None:
-                if now < self._recovery_until:
-                    budget = self._reverse_budget(obstacles, p)
-                    if budget <= 0.0:
-                        # Rear lidar sees an obstacle inside the safe reverse
-                        # margin: abort rather than back into it.
-                        self._recovery_until = None
-                        self._zero_since = None
-                        self._pos_hist.clear()
-                        self._yaw_hist.clear()
-                        self.last_debug["rec"] = 0
-                        self.last_debug["rb"] = 1
-                        if self._maybe_start_escape(obstacles, now, p):
-                            self.last_command = (0.0, self._escape_omega)
-                            self.last_debug["esc"] = 1
-                            return self.last_command
-                        self._recovery_cooldown_until = now + p.recovery_cooldown
-                        self.last_command = (0.0, 0.0)
-                        return self.last_command
-                    self._recovery_until = min(self._recovery_until, now + budget)
-                    self._rb_streak = 0
-                    self._escape_count = 0
-                    self.last_command = (-p.recovery_reverse_speed, 0.0)
-                    self.last_debug["rec"] = 1
-                    self.last_debug["rn"] = self._recovery_count
-                    return self.last_command
-                self._recovery_until = None
-                self._recovery_cooldown_until = now + p.recovery_cooldown
-                self._zero_since = None
-                self._pos_hist.clear()
-                self._yaw_hist.clear()
-                self.prev_heading = 0.0
-                self.prev_kappa = 0.0
-                self.filtered_omega = 0.0
-                self._omega_initialized = False
-            # A blocked corridor may clear by itself (crossing sheep, moving
-            # obstacle). Before backing out, hold still for several seconds;
-            # cancel the hold as soon as a forward gap opens.
-            if self._recovery_hold_until is not None:
-                if command[0] > p.recovery_zero_speed:
-                    self._recovery_hold_until = None
-                    self._recovery_hold_done = False
-                    self._rb_streak = 0
-                elif now < self._recovery_hold_until:
-                    self.last_command = (0.0, 0.0)
-                    self.last_debug["rec"] = 0
-                    self.last_debug["rhold"] = 1
-                    return self.last_command
-                else:
-                    self._recovery_hold_until = None
-                    self._recovery_hold_done = True
-                    budget = self._reverse_budget(obstacles, p)
-                    if budget <= 0.0:
-                        self._recovery_hold_done = False
-                        self._zero_since = None
-                        self.last_debug["rec"] = 0
-                        self.last_debug["rhold"] = 0
-                        self.last_debug["rb"] = 1
-                        if self._maybe_start_escape(obstacles, now, p):
-                            self.last_command = (0.0, self._escape_omega)
-                            self.last_debug["esc"] = 1
-                            return self.last_command
-                        self._recovery_cooldown_until = now + p.recovery_cooldown
-                        self.last_command = (0.0, 0.0)
-                        return self.last_command
-                    self._recovery_until = now + budget
-                    self._rb_streak = 0
-                    self._escape_count = 0
-                    self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
-                    self._recovery_count += 1
-                    self._zero_since = None
-                    self._pos_hist.clear()
-                    self._yaw_hist.clear()
-                    self.last_command = (-p.recovery_reverse_speed, 0.0)
-                    self.last_debug["rec"] = 1
-                    self.last_debug["rn"] = self._recovery_count
-                    return self.last_command
-            # Orbit / trapped-in-place detection using odometry only: moving
-            # at speed but not getting anywhere for a few seconds means we
-            # are circling a hazard or stuck on a wall.
-            orbit_stuck = False
-            if pose_xy is not None:
-                self._pos_hist.append((now, pose_xy[0], pose_xy[1]))
-                if pose_yaw is not None:
-                    self._yaw_hist.append(
-                        (now, pose_yaw, pose_xy[0], pose_xy[1]))
-                while (self._pos_hist
-                       and now - self._pos_hist[0][0] > p.recovery_orbit_window):
-                    self._pos_hist.pop(0)
-                if self._pos_hist:
-                    t0, x0, y0 = self._pos_hist[0]
-                    if (now - t0 >= p.recovery_orbit_window - 0.15
-                            and math.hypot(pose_xy[0] - x0, pose_xy[1] - y0)
-                            <= p.recovery_orbit_radius
-                            and command[0] > 0.3):
-                        orbit_stuck = True
-            if (p.recovery_orbit_yaw_enable
-                    and pose_xy is not None
-                    and command[0] > 0.3
-                    and not orbit_stuck
-                    and self._multi_scale_orbit(now)):
-                orbit_stuck = True
-                self.last_debug["roy"] = 1
-            stuck = False
-            if command[0] <= p.recovery_zero_speed:
-                if self._zero_since is None:
-                    self._zero_since = now
-                else:
-                    # Once one hold+reverse cycle proved the gap is a static
-                    # dead end, repeat reverse cycles promptly to back out.
-                    limit = 0.35 if self._recovery_hold_done else p.recovery_stuck_time
-                    if now - self._zero_since >= limit:
-                        stuck = True
-            else:
-                self._zero_since = None
-                self._recovery_hold_done = False
-                if not orbit_stuck:
-                    # The planner found a forward gap: the blocked-hold /
-                    # aborted-reverse bookkeeping is stale. While orbiting a
-                    # hazard the forward command stays high even though the
-                    # robot makes no progress, so let the streak and the
-                    # escape counter accumulate there instead.
-                    self._rb_streak = 0
-                    self._escape_count = 0
-            if orbit_stuck and now >= self._recovery_cooldown_until:
-                budget = self._reverse_budget(obstacles, p)
-                if budget <= 0.0:
-                    self.last_debug["rec"] = 0
-                    self.last_debug["rb"] = 1
-                    if self._maybe_start_escape(obstacles, now, p):
-                        self.last_command = (0.0, self._escape_omega)
-                        self.last_debug["esc"] = 1
-                        return self.last_command
-                    self._recovery_cooldown_until = now + p.recovery_cooldown
-                    self.last_command = (0.0, 0.0)
-                    return self.last_command
-                self._recovery_until = now + budget
-                self._rb_streak = 0
-                self._escape_count = 0
-                self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
-                self._recovery_count += 1
-                self._zero_since = None
-                self._pos_hist.clear()
-                self._yaw_hist.clear()
-                self.last_command = (-p.recovery_reverse_speed, 0.0)
-                self.last_debug["rec"] = 1
-                self.last_debug["rn"] = self._recovery_count
-                return self.last_command
-            if stuck and now >= self._recovery_cooldown_until and not self._recovery_hold_done:
-                hold_s = (p.recovery_hold_time_early
-                          if path_distance < p.recovery_early_path
-                          else p.recovery_hold_time)
-                self._recovery_hold_until = now + hold_s
-                self.last_command = (0.0, 0.0)
-                self.last_debug["rec"] = 0
-                self.last_debug["rhold"] = 1
-                return self.last_command
-            if stuck and now >= self._recovery_cooldown_until and self._recovery_hold_done:
-                budget = self._reverse_budget(obstacles, p)
-                if budget <= 0.0:
-                    self._recovery_hold_done = False
-                    self.last_debug["rec"] = 0
-                    self.last_debug["rb"] = 1
-                    if self._maybe_start_escape(obstacles, now, p):
-                        self.last_command = (0.0, self._escape_omega)
-                        self.last_debug["esc"] = 1
-                        return self.last_command
-                    self._recovery_cooldown_until = now + p.recovery_cooldown
-                    self.last_command = (0.0, 0.0)
-                    return self.last_command
-                self._recovery_until = now + budget
-                self._rb_streak = 0
-                self._escape_count = 0
-                self._recovery_cooldown_until = self._recovery_until + p.recovery_cooldown
-                self._recovery_count += 1
-                self._zero_since = None
-                self._pos_hist.clear()
-                self._yaw_hist.clear()
-                self.last_command = (-p.recovery_reverse_speed, 0.0)
-                self.last_debug["rec"] = 1
-                self.last_debug["rn"] = self._recovery_count
-                return self.last_command
-        self.last_debug["rec"] = 0
-        return command
+        # Behaviour layer (sheep wait, spin escape, hold/reverse recovery,
+        # orbit/stuck detection): bit-exact extraction into behavior.py;
+        # it also sets the inert c.last_behavior_path trace hook.
+        return behavior.behavior_step(
+            self, command, obstacles, robot_pts, ground_heights,
+            now, pose_xy, pose_yaw, path_distance)
 
     def _find_sheep_clusters(
         self,
@@ -1167,85 +805,9 @@ class ControllerCore:
         plane: np.ndarray | None,
         ground_heights: np.ndarray | None = None,
     ) -> list[dict]:
-        """Cluster low/dense obstacle returns shaped like a crossing sheep."""
-        p = self.params
-        if robot_pts.size == 0:
-            return []
-        x = robot_pts[:, 0]
-        y = robot_pts[:, 1]
-        z = robot_pts[:, 2]
-        if ground_heights is not None:
-            height = ground_heights
-        elif plane is not None:
-            height = z - (plane[0] * x + plane[1] * y + plane[2])
-        else:
-            height = z
-        mask = (
-            (x >= 1.2) & (x <= 10.5) & (np.abs(y) <= 3.2)
-            & (height >= p.sheep_min_height) & (height <= p.sheep_max_height)
-        )
-        if np.count_nonzero(mask) < p.sheep_min_points:
-            return []
-        px, py = x[mask], y[mask]
-        cell = p.sheep_cell
-        ix = np.floor(px / cell).astype(np.int64)
-        iy = np.floor(py / cell).astype(np.int64)
-        keys = ix * 100000 + (iy + 50000)
-        uniq, first_idx, inv, counts = np.unique(
-            keys, return_index=True, return_inverse=True, return_counts=True
-        )
-        dense_mask = counts >= p.sheep_min_cell_points
-        dense_idx = np.flatnonzero(dense_mask)
-        if dense_idx.size == 0:
-            return []
-        cell_coords = {
-            int(uniq[i]): (int(ix[first_idx[i]]), int(iy[first_idx[i]]))
-            for i in dense_idx
-        }
-        # connected components over dense cells (8-neighbour)
-        seen: set[int] = set()
-        clusters: list[dict] = []
-        for start in cell_coords:
-            if start in seen:
-                continue
-            stack = [start]
-            seen.add(start)
-            comp = []
-            while stack:
-                key = stack.pop()
-                comp.append(key)
-                cx, cy = cell_coords[key]
-                for dx in (-1, 0, 1):
-                    for dy in (-1, 0, 1):
-                        if dx == 0 and dy == 0:
-                            continue
-                        nk = (cx + dx) * 100000 + (cy + dy + 50000)
-                        if nk in cell_coords and nk not in seen:
-                            seen.add(nk)
-                            stack.append(nk)
-            if len(comp) < p.sheep_min_cells:
-                continue
-            idxs = np.flatnonzero(np.isin(keys, comp))
-            if idxs.size < p.sheep_min_points:
-                continue
-            xs = px[idxs]
-            ys = py[idxs]
-            xspan = float(xs.max() - xs.min())
-            yspan = float(ys.max() - ys.min())
-            cx = 0.5 * float(xs.max() + xs.min())
-            cy = 0.5 * float(ys.max() + ys.min())
-            if (xspan > p.sheep_max_x_span or yspan < p.sheep_min_y_span
-                    or yspan > p.sheep_max_y_span):
-                continue
-            if yspan < p.sheep_min_aspect * max(xspan, 0.12):
-                continue
-            if abs(cy) > p.sheep_close_y:
-                continue
-            clusters.append({
-                "n": int(idxs.size), "cells": len(comp),
-                "cx": cx, "cy": cy, "xspan": xspan, "yspan": yspan,
-            })
-        return clusters
+        # Moved to behavior.py (bit-exact extraction).
+        return behavior._find_sheep_clusters(
+            self, robot_pts, plane, ground_heights)
 
     def _update_sheep_wait(
         self,
@@ -1255,79 +817,14 @@ class ControllerCore:
         path_distance: float,
         ground_heights: np.ndarray | None = None,
     ) -> bool:
-        p = self.params
-        clusters = self._find_sheep_clusters(robot_pts, plane, ground_heights)
-        # Trigger only when the crossing body is near the lane centre and
-        # ahead but not already touching the robot (hay/wall clusters at
-        # very close range are static obstacles, not crossing sheep).
-        trigger = [
-            c for c in clusters
-            if abs(c["cy"]) <= p.sheep_trigger_y and c["cx"] >= p.sheep_min_x
-        ]
-        # While already waiting, stay stopped until the body has moved well
-        # beyond the corridor edge (not merely out of the centre band).
-        blocking = [c for c in clusters if abs(c["cy"]) <= p.sheep_close_y]
-        if path_distance >= p.sheep_min_path:
-            if trigger and now >= self._sheep_cooldown_until:
-                self._sheep_streak += 1
-            else:
-                self._sheep_streak = 0
-            if (not self._sheep_waiting
-                    and self._sheep_streak >= p.sheep_confirm_frames
-                    and now >= self._sheep_cooldown_until):
-                self._sheep_waiting = True
-                self._sheep_wait_start = now
-                self._sheep_clear_start = None
-                self._sheep_noticed += 1
-            if self._sheep_waiting:
-                waited = (now - self._sheep_wait_start
-                          if self._sheep_wait_start is not None else float("inf"))
-                timed_out = waited >= p.sheep_wait_timeout
-                hold_done = waited >= p.sheep_min_hold
-                if blocking and not timed_out:
-                    self._sheep_clear_start = None
-                elif not hold_done and not timed_out:
-                    # Latch the hold: lidar visibility of the crossing body can
-                    # drop for frames while it stands / walks out of the lane.
-                    self._sheep_clear_start = None
-                else:
-                    if self._sheep_clear_start is None:
-                        self._sheep_clear_start = now
-                    if (timed_out
-                            or now - self._sheep_clear_start >= p.sheep_clear_time):
-                        self._sheep_waiting = False
-                        self._sheep_wait_start = None
-                        self._sheep_clear_start = None
-                        self._sheep_streak = 0
-                        if timed_out:
-                            # Static look-alike (hay/foliage) kept us blocked;
-                            # do not re-latch immediately on every frame.
-                            self._sheep_cooldown_until = now + p.sheep_trigger_cooldown
-        else:
-            self._sheep_streak = 0
-        self.last_debug["shw"] = int(self._sheep_waiting)
-        self.last_debug["shsw"] = self._sheep_noticed
-        self.last_debug["shc"] = len(trigger)
-        self.last_debug["shb"] = len(blocking)
-        if clusters:
-            # Compact candidate summary for debugging false triggers.
-            self.last_debug["shd"] = " | ".join(
-                "n%d c%d(%d xy %.2f %.2f %.2f %.2f)" % (
-                    c["n"], c["cells"], c["n"],
-                    c["cx"], c["cy"], c["xspan"], c["yspan"])
-                for c in sorted(clusters, key=lambda c: c["n"], reverse=True)[:2]
-            )
-        return self._sheep_waiting
+        # Moved to behavior.py (bit-exact extraction).
+        return behavior._update_sheep_wait(
+            self, robot_pts, plane, now, path_distance,
+            ground_heights=ground_heights)
 
     def _fallback(self, now: float) -> tuple[float, float]:
-        if (
-            self.last_update_time is not None
-            and now - self.last_update_time > self.params.stale_timeout
-        ):
-            self.last_command = (0.0, 0.0)
-        else:
-            self.last_command = (0.0, 0.0)
-        return self.last_command
+        # Moved to behavior.py (bit-exact extraction).
+        return behavior._fallback(self, now)
 
     def _command_from_obstacles(
         self, obstacles: np.ndarray, now: float

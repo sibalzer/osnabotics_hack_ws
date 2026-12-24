@@ -1,0 +1,431 @@
+Paket B GREEN evidence -- candidate on branch wip/pkg-b-7443d8a (candidate commit e636787, base 7443d8a)
+command: OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 test_uturn_regression.py -v
+note: UTURN_CLOUD not set -> gated cloud replay test skipped (frozen-red by design; see REPORT.md)
+host: Windows, Python 3.13 single-threaded (no Gazebo, no ROS, no network)
+date: 2026-12-23T19:10:42Z
+
+test_high_speed_cap_unchanged (__main__.CandidateAdaptiveCapTests.test_high_speed_cap_unchanged)
+Guard: at high measured speed the default cap stays in force ... ok
+test_low_speed_closed_loop_cap_active (__main__.CandidateAdaptiveCapTests.test_low_speed_closed_loop_cap_active)
+1 s locked pose at the kappa peak: measured speed 0 -> the ... ok
+test_low_speed_planner_capability (__main__.CandidateAdaptiveCapTests.test_low_speed_planner_capability) ... ok
+setUpClass (__main__.CloudReplayRegression980Tests) ... skipped 'heavy cloud replay: set UTURN_CLOUD=1 to run (~1 min, single-threaded)'
+test_dead_end_free05_crawl_signature (__main__.DeadEndStallRegressionTests.test_dead_end_free05_crawl_signature) ... ok
+test_dead_end_free05_no_dauerstall (__main__.DeadEndStallRegressionTests.test_dead_end_free05_no_dauerstall) ... FAIL
+test_dead_end_free10_crawl_signature (__main__.DeadEndStallRegressionTests.test_dead_end_free10_crawl_signature) ... ok
+test_dead_end_free10_no_dauerstall (__main__.DeadEndStallRegressionTests.test_dead_end_free10_no_dauerstall) ... FAIL
+test_log_fixtures_present_and_headers_match (__main__.FixtureConsistencyTests.test_log_fixtures_present_and_headers_match) ... ok
+test_results_dir (__main__.FixtureConsistencyTests.test_results_dir)
+Red/green evidence files live alongside the suite (committed). ... ok
+test_scene_fixtures_match_fresh_rebuild (__main__.FixtureConsistencyTests.test_scene_fixtures_match_fresh_rebuild) ... ok
+test_posetrail_run_01_950 (__main__.LogRegression950Tests.test_posetrail_run_01_950)
+recorded posetrail_run_01_950 run (950 m, seed 990001): bounded-recovery invariants ... FAIL
+test_posetrail_run_02_950 (__main__.LogRegression950Tests.test_posetrail_run_02_950)
+recorded posetrail_run_02_950 run (950 m, seed 990001): bounded-recovery invariants ... FAIL
+test_run_01_950 (__main__.LogRegression950Tests.test_run_01_950)
+recorded run_01_950 run (950 m, seed 990001): bounded-recovery invariants ... FAIL
+test_run_02_950 (__main__.LogRegression950Tests.test_run_02_950)
+recorded run_02_950 run (950 m, seed 990001): bounded-recovery invariants ... FAIL
+test_run_03_950 (__main__.LogRegression950Tests.test_run_03_950)
+recorded run_03_950 run (950 m, seed 990001): bounded-recovery invariants ... FAIL
+test_run_10_980 (__main__.LogRegression980Tests.test_run_10_980)
+recorded run_10_980 run (980 m, seed 990004): bounded-recovery invariants ... FAIL
+test_run_11_980 (__main__.LogRegression980Tests.test_run_11_980)
+recorded run_11_980 run (980 m, seed 990004): bounded-recovery invariants ... FAIL
+test_run_12_980 (__main__.LogRegression980Tests.test_run_12_980)
+recorded run_12_980 run (980 m, seed 990004): bounded-recovery invariants ... FAIL
+test_posetrail_run_04_980 (__main__.LogRegressionOffTrackTests.test_posetrail_run_04_980) ... FAIL
+test_planner_pinned_to_curvature_cap (__main__.SCurveRegressionTests.test_planner_pinned_to_curvature_cap)
+FROZEN RED record (stays red on the candidate by design): at ... FAIL
+test_s_curve_replay_no_uturn_progress (__main__.SCurveRegressionTests.test_s_curve_replay_no_uturn_progress)
+60 s closed loop on the clean double-S corridor: no bounded- ... ok
+test_scene_kappa_band (__main__.SCurveRegressionTests.test_scene_kappa_band) ... ok
+
+======================================================================
+FAIL: test_dead_end_free05_no_dauerstall (__main__.DeadEndStallRegressionTests.test_dead_end_free05_no_dauerstall)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "test_uturn_regression.py", line 501, in nd
+    self._no_dauerstall(_ft)
+    ~~~~~~~~~~~~~~~~~~~^^^^^
+  File "test_uturn_regression.py", line 354, in _no_dauerstall
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        viol, [],
+        ^^^^^^^^^
+    ...<3 lines>...
+        % (name, "; ".join(viol), m.max_rn, m.bwd_dist_m,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+           len(m.reverse_episodes), m.max_stall_s, m.rhold_time_s))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['backward odometry 10.9 m exceeds cap 8.0[115 chars] 1)'] != []
+
+First list contains 3 additional elements.
+First extra element 0:
+'backward odometry 10.9 m exceeds cap 8.0 m (fwd 10.6 m)'
+
++ []
+- ['backward odometry 10.9 m exceeds cap 8.0 m (fwd 10.6 m)',
+-  'recovery counter rn reached 8 (cap 4)',
+-  '3 repeated reverses without 1.5 m forward progress (cap 1)'] : dead_end_free05: 60 s dead-end replay stalls in the bounded-recovery pendulum [backward odometry 10.9 m exceeds cap 8.0 m (fwd 10.6 m); recovery counter rn reached 8 (cap 4); 3 repeated reverses without 1.5 m forward progress (cap 1)] [rn max 8, bwd 10.9 m, episodes 4, stall 3.0 s, rhold 12.0 s]
+
+======================================================================
+FAIL: test_dead_end_free10_no_dauerstall (__main__.DeadEndStallRegressionTests.test_dead_end_free10_no_dauerstall)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "test_uturn_regression.py", line 501, in nd
+    self._no_dauerstall(_ft)
+    ~~~~~~~~~~~~~~~~~~~^^^^^
+  File "test_uturn_regression.py", line 354, in _no_dauerstall
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        viol, [],
+        ^^^^^^^^^
+    ...<3 lines>...
+        % (name, "; ".join(viol), m.max_rn, m.bwd_dist_m,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+           len(m.reverse_episodes), m.max_stall_s, m.rhold_time_s))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['backward odometry 10.5 m exceeds cap 8.0[53 chars] 4)'] != []
+
+First list contains 2 additional elements.
+First extra element 0:
+'backward odometry 10.5 m exceeds cap 8.0 m (fwd 10.7 m)'
+
++ []
+- ['backward odometry 10.5 m exceeds cap 8.0 m (fwd 10.7 m)',
+-  'recovery counter rn reached 8 (cap 4)'] : dead_end_free10: 60 s dead-end replay stalls in the bounded-recovery pendulum [backward odometry 10.5 m exceeds cap 8.0 m (fwd 10.7 m); recovery counter rn reached 8 (cap 4)] [rn max 8, bwd 10.5 m, episodes 3, stall 3.0 s, rhold 13.0 s]
+
+======================================================================
+FAIL: test_posetrail_run_01_950 (__main__.LogRegression950Tests.test_posetrail_run_01_950)
+recorded posetrail_run_01_950 run (950 m, seed 990001): bounded-recovery invariants
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "test_uturn_regression.py", line 471, in t
+    self._check(_n)
+    ~~~~~~~~~~~^^^^
+  File "test_uturn_regression.py", line 187, in _check
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        viol, [],
+        ^^^^^^^^^
+    ...<5 lines>...
+           m.fwd_dist_m, len(m.reverse_episodes), m.return_visited_m,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+           m.max_stall_s, m.rhold_time_s))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['backward odometry 11.0 m exceeds cap 9.3[100 chars]0 s'] != []
+
+First list contains 3 additional elements.
+First extra element 0:
+'backward odometry 11.0 m exceeds cap 9.3 m (fwd 93.3 m)'
+
++ []
+- ['backward odometry 11.0 m exceeds cap 9.3 m (fwd 93.3 m)',
+-  'recovery counter rn reached 18 (cap 4)',
+-  'recovery hold time 78.2 s exceeds cap 20 s'] : posetrail_run_01_950 (950 m, seed 990001): class-level bounded-recovery invariants violated on the recorded 7443d8a run: backward odometry 11.0 m exceeds cap 9.3 m (fwd 93.3 m); recovery counter rn reached 18 (cap 4); recovery hold time 78.2 s exceeds cap 20 s [rn max 18, bwd 11.0 m, fwd 93.3 m, episodes 2, return-visited 0.0 m, stall 24.3 s, rhold 78.2 s]
+
+======================================================================
+FAIL: test_posetrail_run_02_950 (__main__.LogRegression950Tests.test_posetrail_run_02_950)
+recorded posetrail_run_02_950 run (950 m, seed 990001): bounded-recovery invariants
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "test_uturn_regression.py", line 471, in t
+    self._check(_n)
+    ~~~~~~~~~~~^^^^
+  File "test_uturn_regression.py", line 187, in _check
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        viol, [],
+        ^^^^^^^^^
+    ...<5 lines>...
+           m.fwd_dist_m, len(m.reverse_episodes), m.return_visited_m,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+           m.max_stall_s, m.rhold_time_s))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['backward odometry 24.8 m exceeds cap 8.5[168 chars]0 s'] != []
+
+First list contains 4 additional elements.
+First extra element 0:
+'backward odometry 24.8 m exceeds cap 8.5 m (fwd 84.5 m)'
+
++ []
+- ['backward odometry 24.8 m exceeds cap 8.5 m (fwd 84.5 m)',
+-  'recovery counter rn reached 30 (cap 4)',
+-  'return onto already visited forward path 8.2 m exceeds cap 5.0 m',
+-  'recovery hold time 79.1 s exceeds cap 20 s'] : posetrail_run_02_950 (950 m, seed 990001): class-level bounded-recovery invariants violated on the recorded 7443d8a run: backward odometry 24.8 m exceeds cap 8.5 m (fwd 84.5 m); recovery counter rn reached 30 (cap 4); return onto already visited forward path 8.2 m exceeds cap 5.0 m; recovery hold time 79.1 s exceeds cap 20 s [rn max 30, bwd 24.8 m, fwd 84.5 m, episodes 1, return-visited 8.2 m, stall 11.6 s, rhold 79.1 s]
+
+======================================================================
+FAIL: test_run_01_950 (__main__.LogRegression950Tests.test_run_01_950)
+recorded run_01_950 run (950 m, seed 990001): bounded-recovery invariants
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "test_uturn_regression.py", line 471, in t
+    self._check(_n)
+    ~~~~~~~~~~~^^^^
+  File "test_uturn_regression.py", line 187, in _check
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        viol, [],
+        ^^^^^^^^^
+    ...<5 lines>...
+           m.fwd_dist_m, len(m.reverse_episodes), m.return_visited_m,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+           m.max_stall_s, m.rhold_time_s))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['backward odometry 26.2 m exceeds cap 8.3[100 chars]0 s'] != []
+
+First list contains 3 additional elements.
+First extra element 0:
+'backward odometry 26.2 m exceeds cap 8.3 m (fwd 83.0 m)'
+
++ []
+- ['backward odometry 26.2 m exceeds cap 8.3 m (fwd 83.0 m)',
+-  'recovery counter rn reached 24 (cap 4)',
+-  'recovery hold time 55.6 s exceeds cap 20 s'] : run_01_950 (950 m, seed 990001): class-level bounded-recovery invariants violated on the recorded 7443d8a run: backward odometry 26.2 m exceeds cap 8.3 m (fwd 83.0 m); recovery counter rn reached 24 (cap 4); recovery hold time 55.6 s exceeds cap 20 s [rn max 24, bwd 26.2 m, fwd 83.0 m, episodes 2, return-visited 0.0 m, stall 10.6 s, rhold 55.6 s]
+
+======================================================================
+FAIL: test_run_02_950 (__main__.LogRegression950Tests.test_run_02_950)
+recorded run_02_950 run (950 m, seed 990001): bounded-recovery invariants
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "test_uturn_regression.py", line 471, in t
+    self._check(_n)
+    ~~~~~~~~~~~^^^^
+  File "test_uturn_regression.py", line 187, in _check
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        viol, [],
+        ^^^^^^^^^
+    ...<5 lines>...
+           m.fwd_dist_m, len(m.reverse_episodes), m.return_visited_m,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+           m.max_stall_s, m.rhold_time_s))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['backward odometry 25.6 m exceeds cap 17.[125 chars]0 m'] != []
+
+First list contains 3 additional elements.
+First extra element 0:
+'backward odometry 25.6 m exceeds cap 17.0 m (fwd 169.6 m)'
+
++ []
+- ['backward odometry 25.6 m exceeds cap 17.0 m (fwd 169.6 m)',
+-  'recovery counter rn reached 15 (cap 4)',
+-  'return onto already visited forward path 49.9 m exceeds cap 5.0 m'] : run_02_950 (950 m, seed 990001): class-level bounded-recovery invariants violated on the recorded 7443d8a run: backward odometry 25.6 m exceeds cap 17.0 m (fwd 169.6 m); recovery counter rn reached 15 (cap 4); return onto already visited forward path 49.9 m exceeds cap 5.0 m [rn max 15, bwd 25.6 m, fwd 169.6 m, episodes 1, return-visited 49.9 m, stall 3.7 s, rhold 12.8 s]
+
+======================================================================
+FAIL: test_run_03_950 (__main__.LogRegression950Tests.test_run_03_950)
+recorded run_03_950 run (950 m, seed 990001): bounded-recovery invariants
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "test_uturn_regression.py", line 471, in t
+    self._check(_n)
+    ~~~~~~~~~~~^^^^
+  File "test_uturn_regression.py", line 187, in _check
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        viol, [],
+        ^^^^^^^^^
+    ...<5 lines>...
+           m.fwd_dist_m, len(m.reverse_episodes), m.return_visited_m,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+           m.max_stall_s, m.rhold_time_s))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['backward odometry 19.5 m exceeds cap 16.[137 chars]0 s'] != []
+
+First list contains 4 additional elements.
+First extra element 0:
+'backward odometry 19.5 m exceeds cap 16.6 m (fwd 165.9 m)'
+
++ []
+- ['backward odometry 19.5 m exceeds cap 16.6 m (fwd 165.9 m)',
+-  '5 reverse episodes exceed cap 4',
+-  'recovery counter rn reached 13 (cap 4)',
+-  'recovery hold time 71.7 s exceeds cap 20 s'] : run_03_950 (950 m, seed 990001): class-level bounded-recovery invariants violated on the recorded 7443d8a run: backward odometry 19.5 m exceeds cap 16.6 m (fwd 165.9 m); 5 reverse episodes exceed cap 4; recovery counter rn reached 13 (cap 4); recovery hold time 71.7 s exceeds cap 20 s [rn max 13, bwd 19.5 m, fwd 165.9 m, episodes 5, return-visited 3.1 m, stall 20.9 s, rhold 71.7 s]
+
+======================================================================
+FAIL: test_run_10_980 (__main__.LogRegression980Tests.test_run_10_980)
+recorded run_10_980 run (980 m, seed 990004): bounded-recovery invariants
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "test_uturn_regression.py", line 471, in t
+    self._check(_n)
+    ~~~~~~~~~~~^^^^
+  File "test_uturn_regression.py", line 187, in _check
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        viol, [],
+        ^^^^^^^^^
+    ...<5 lines>...
+           m.fwd_dist_m, len(m.reverse_episodes), m.return_visited_m,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+           m.max_stall_s, m.rhold_time_s))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['recovery counter rn reached 6 (cap 4)', [77 chars]0 s'] != []
+
+First list contains 3 additional elements.
+First extra element 0:
+'recovery counter rn reached 6 (cap 4)'
+
++ []
+- ['recovery counter rn reached 6 (cap 4)',
+-  'max stall 43.4 s exceeds cap 30 s',
+-  'recovery hold time 66.9 s exceeds cap 20 s'] : run_10_980 (980 m, seed 990004): class-level bounded-recovery invariants violated on the recorded 7443d8a run: recovery counter rn reached 6 (cap 4); max stall 43.4 s exceeds cap 30 s; recovery hold time 66.9 s exceeds cap 20 s [rn max 6, bwd 13.7 m, fwd 267.5 m, episodes 0, return-visited 3.3 m, stall 43.4 s, rhold 66.9 s]
+
+======================================================================
+FAIL: test_run_11_980 (__main__.LogRegression980Tests.test_run_11_980)
+recorded run_11_980 run (980 m, seed 990004): bounded-recovery invariants
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "test_uturn_regression.py", line 471, in t
+    self._check(_n)
+    ~~~~~~~~~~~^^^^
+  File "test_uturn_regression.py", line 187, in _check
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        viol, [],
+        ^^^^^^^^^
+    ...<5 lines>...
+           m.fwd_dist_m, len(m.reverse_episodes), m.return_visited_m,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+           m.max_stall_s, m.rhold_time_s))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['recovery counter rn reached 8 (cap 4)', [40 chars]0 s'] != []
+
+First list contains 2 additional elements.
+First extra element 0:
+'recovery counter rn reached 8 (cap 4)'
+
++ []
+- ['recovery counter rn reached 8 (cap 4)',
+-  'recovery hold time 65.3 s exceeds cap 20 s'] : run_11_980 (980 m, seed 990004): class-level bounded-recovery invariants violated on the recorded 7443d8a run: recovery counter rn reached 8 (cap 4); recovery hold time 65.3 s exceeds cap 20 s [rn max 8, bwd 16.0 m, fwd 235.0 m, episodes 1, return-visited 0.0 m, stall 12.5 s, rhold 65.3 s]
+
+======================================================================
+FAIL: test_run_12_980 (__main__.LogRegression980Tests.test_run_12_980)
+recorded run_12_980 run (980 m, seed 990004): bounded-recovery invariants
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "test_uturn_regression.py", line 471, in t
+    self._check(_n)
+    ~~~~~~~~~~~^^^^
+  File "test_uturn_regression.py", line 187, in _check
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        viol, [],
+        ^^^^^^^^^
+    ...<5 lines>...
+           m.fwd_dist_m, len(m.reverse_episodes), m.return_visited_m,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+           m.max_stall_s, m.rhold_time_s))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['recovery hold time 36.3 s exceeds cap 20 s'] != []
+
+First list contains 1 additional elements.
+First extra element 0:
+'recovery hold time 36.3 s exceeds cap 20 s'
+
+- ['recovery hold time 36.3 s exceeds cap 20 s']
++ [] : run_12_980 (980 m, seed 990004): class-level bounded-recovery invariants violated on the recorded 7443d8a run: recovery hold time 36.3 s exceeds cap 20 s [rn max 4, bwd 14.6 m, fwd 358.1 m, episodes 2, return-visited 0.0 m, stall 11.6 s, rhold 36.3 s]
+
+======================================================================
+FAIL: test_posetrail_run_04_980 (__main__.LogRegressionOffTrackTests.test_posetrail_run_04_980)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "test_uturn_regression.py", line 488, in t
+    self._check(_n)
+    ~~~~~~~~~~~^^^^
+  File "test_uturn_regression.py", line 229, in _check
+    self.assertEqual(
+    ~~~~~~~~~~~~~~~~^
+        off, [],
+        ^^^^^^^^
+        "%s: robot left the track and drove across open field "
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        "(open-field time %.0f s; recorded 7443d8a behaviour, frozen "
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        "record)" % (name, m.open_field_s))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['sustained off-track (Streckenverlassen):[78 chars]0 s'] != []
+
+First list contains 1 additional elements.
+First extra element 0:
+'sustained off-track (Streckenverlassen): both side sectors open (>= 2.0 m) for 158 s after corridor entry exceeds cap 0 s'
+
++ []
+- ['sustained off-track (Streckenverlassen): both side sectors open (>= 2.0 m) '
+-  'for 158 s after corridor entry exceeds cap 0 s'] : posetrail_run_04_980: robot left the track and drove across open field (open-field time 158 s; recorded 7443d8a behaviour, frozen record)
+
+======================================================================
+FAIL: test_planner_pinned_to_curvature_cap (__main__.SCurveRegressionTests.test_planner_pinned_to_curvature_cap)
+FROZEN RED record (stays red on the candidate by design): at
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "test_uturn_regression.py", line 302, in test_planner_pinned_to_curvature_cap
+    self.assertTrue(
+    ~~~~~~~~~~~~~~~^
+        ok,
+        ^^^
+    ...<4 lines>...
+        "the bend" % (k_peak, float(np.max(np.abs(curv))),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                        k_peak - KPEAK_TOL))
+                        ^^^^^^^^^^^^^^^^^^^^
+AssertionError: [] is not true : planner curvature grid pinned below the corridor kappa 0.3799 (max |k| explored 0.350 < 0.360): the 950/980 stall signature (kc=0.35, free 0.5-1.0 m) is reproduced by the default grid -- no arc with usable free lookahead can follow the bend
+
+----------------------------------------------------------------------
+Ran 22 tests in 15.974s
+
+FAILED (failures=12, skipped=1)
+=== existing suite (must stay green on the candidate) ===
+command: OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 ../test_core.py -v  (run from test/uturn_regression/; suite lives in test/)
+test_blocked_hold_delays_reverse_for_crossing_obstacle (__main__.ControllerCoreTests.test_blocked_hold_delays_reverse_for_crossing_obstacle) ... ok
+test_closely_surrounded_stops (__main__.ControllerCoreTests.test_closely_surrounded_stops) ... ok
+test_closer_left_wall_steers_right (__main__.ControllerCoreTests.test_closer_left_wall_steers_right) ... ok
+test_commands_bounded_for_extreme_heading (__main__.ControllerCoreTests.test_commands_bounded_for_extreme_heading) ... ok
+test_curved_corridor_steers_toward_inside_of_left_bend (__main__.ControllerCoreTests.test_curved_corridor_steers_toward_inside_of_left_bend) ... ok
+test_escape_spin_gap_cancel_returns_forward_command (__main__.ControllerCoreTests.test_escape_spin_gap_cancel_returns_forward_command) ... ok
+test_flat_ground_removed (__main__.ControllerCoreTests.test_flat_ground_removed) ... ok
+test_front_and_rear_blocked_static_scene_attempts_escape (__main__.ControllerCoreTests.test_front_and_rear_blocked_static_scene_attempts_escape) ... ok
+test_full_speed_two_meter_orbit_triggers_yaw_recovery (__main__.ControllerCoreTests.test_full_speed_two_meter_orbit_triggers_yaw_recovery) ... ok
+test_ground_only_drives_straight (__main__.ControllerCoreTests.test_ground_only_drives_straight) ... ok
+test_hairpin_left_and_right_radius_45_follow_curve (__main__.ControllerCoreTests.test_hairpin_left_and_right_radius_45_follow_curve) ... ok
+test_maize_row_gap_does_not_block_or_swerve_corridor (__main__.ControllerCoreTests.test_maize_row_gap_does_not_block_or_swerve_corridor) ... ok
+test_mount_rotation_is_inverse (__main__.ControllerCoreTests.test_mount_rotation_is_inverse) ... ok
+test_obstacle_on_slope_detected (__main__.ControllerCoreTests.test_obstacle_on_slope_detected) ... ok
+test_open_space_full_speed_straight (__main__.ControllerCoreTests.test_open_space_full_speed_straight) ... ok
+test_orbit_reverse_path_resets_and_accumulates_escape_streak (__main__.ControllerCoreTests.test_orbit_reverse_path_resets_and_accumulates_escape_streak) ... ok
+test_orbit_stuck_triggers_reverse_recovery (__main__.ControllerCoreTests.test_orbit_stuck_triggers_reverse_recovery) ... ok
+test_rear_lidar_limits_reverse_to_available_clearance (__main__.ControllerCoreTests.test_rear_lidar_limits_reverse_to_available_clearance) ... ok
+test_rear_lidar_obstacle_blocks_reverse_recovery (__main__.ControllerCoreTests.test_rear_lidar_obstacle_blocks_reverse_recovery) ... ok
+test_recovery_hold_shorter_before_100m (__main__.ControllerCoreTests.test_recovery_hold_shorter_before_100m) ... ok
+test_repeated_escapes_alternate_in_hard_deadlock (__main__.ControllerCoreTests.test_repeated_escapes_alternate_in_hard_deadlock) ... ok
+test_sheep_cluster_latch_hold_and_clear (__main__.ControllerCoreTests.test_sheep_cluster_latch_hold_and_clear) ... ok
+test_sheep_in_curve_waits_and_dynamically_releases (__main__.ControllerCoreTests.test_sheep_in_curve_waits_and_dynamically_releases) ... ok
+test_sheep_side_wall_false_alarm_does_not_latch (__main__.ControllerCoreTests.test_sheep_side_wall_false_alarm_does_not_latch) ... ok
+test_sheep_wait_resets_rb_streak (__main__.ControllerCoreTests.test_sheep_wait_resets_rb_streak) ... ok
+test_sheep_wait_times_out_and_does_not_relatch_static_lookalike (__main__.ControllerCoreTests.test_sheep_wait_times_out_and_does_not_relatch_static_lookalike) ... ok
+test_sloped_ground_removed (__main__.ControllerCoreTests.test_sloped_ground_removed) ... ok
+test_spin_escape_direction_prefers_freer_side_and_alternates_ties (__main__.ControllerCoreTests.test_spin_escape_direction_prefers_freer_side_and_alternates_ties) ... ok
+test_spin_escape_sees_rear_sector_obstacles_101_180 (__main__.ControllerCoreTests.test_spin_escape_sees_rear_sector_obstacles_101_180) ... ok
+test_symmetric_corridor_drives_straight (__main__.ControllerCoreTests.test_symmetric_corridor_drives_straight) ... ok
+test_three_m_per_s_straight_reduced_in_curves_and_free_sight (__main__.ControllerCoreTests.test_three_m_per_s_straight_reduced_in_curves_and_free_sight) ... ok
+test_bale_on_slope_top_detected (__main__.LocalGroundModelTests.test_bale_on_slope_top_detected) ... ok
+test_bare_rolling_hills_no_false_sheep_clusters (__main__.LocalGroundModelTests.test_bare_rolling_hills_no_false_sheep_clusters) ... ok
+test_flat_stays_clean (__main__.LocalGroundModelTests.test_flat_stays_clean) ... ok
+test_hilltop_3m_clean (__main__.LocalGroundModelTests.test_hilltop_3m_clean) ... ok
+test_insufficient_support_falls_back_to_plane (__main__.LocalGroundModelTests.test_insufficient_support_falls_back_to_plane) ... ok
+test_kuppe_post_detected_on_slope (__main__.LocalGroundModelTests.test_kuppe_post_detected_on_slope) ... ok
+test_maize_row_on_slope_detected (__main__.LocalGroundModelTests.test_maize_row_on_slope_detected) ... ok
+test_misfit_selection_boundary (__main__.LocalGroundModelTests.test_misfit_selection_boundary) ... ok
+test_nan_and_empty_rows_reject_or_mask (__main__.LocalGroundModelTests.test_nan_and_empty_rows_reject_or_mask) ... ok
+test_process_uses_local_model_on_rolling_terrain (__main__.LocalGroundModelTests.test_process_uses_local_model_on_rolling_terrain) ... ok
+test_real_sheep_proxy_geometry_detected_on_terrain (__main__.LocalGroundModelTests.test_real_sheep_proxy_geometry_detected_on_terrain) ... ok
+test_rolling_4m_terrain_suppressed (__main__.LocalGroundModelTests.test_rolling_4m_terrain_suppressed) ... ok
+test_senke_1_2m_clean (__main__.LocalGroundModelTests.test_senke_1_2m_clean) ... ok
+test_sheep_on_slope_detected (__main__.LocalGroundModelTests.test_sheep_on_slope_detected) ... ok
+test_static_low_clutter_not_sheep_cluster (__main__.LocalGroundModelTests.test_static_low_clutter_not_sheep_cluster) ... ok
+
+----------------------------------------------------------------------
+Ran 46 tests in 4.324s
+
+OK

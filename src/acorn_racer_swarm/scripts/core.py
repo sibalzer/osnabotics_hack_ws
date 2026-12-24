@@ -18,9 +18,20 @@ try:
 except ImportError:
     import behavior  # type: ignore
 
+try:
+    from . import lost_track  # type: ignore
+except ImportError:
+    try:
+        import lost_track  # type: ignore  # installed script mode
+    except ImportError:  # pragma: no cover - incomplete checkout; monitor off
+        lost_track = None  # type: ignore
+LostTrackMonitor = (
+    lost_track.LostTrackMonitor if lost_track is not None else None)
+
 # Moved to behavior.py (bit-exact extraction); re-exported so the public
 # API stays unchanged without a circular import.
 rotational_clearances = behavior.rotational_clearances
+side_distances = behavior.side_distances
 
 
 @dataclass
@@ -59,6 +70,10 @@ class ControllerParams:
     stale_timeout: float = 0.6
     # --- curvature dynamic-window corridor planner (lidar + odometry only) ---
     plan_k_max: float = 0.35
+    # Candidate (uturn regression, own branch): corridor speed up to which
+    # the arc planner may explore curvatures beyond plan_k_max while the
+    # robot crawls (up to plan_slow_speed / max_turn_rate).
+    plan_slow_speed: float = 1.5
     plan_k_step: float = 0.025
     plan_range_m: float = 10.0
     plan_step_m: float = 0.25
@@ -129,6 +144,27 @@ class ControllerParams:
     recovery_orbit_yaw_max_radius: float = 4.0
     recovery_orbit_yaw_min_speed: float = 0.5
     recovery_orbit_yaw_chord_tol: float = 0.15
+    # --- creep-orbit detector: closes the 0.08 < v <= 0.3 gap between the
+    #     stuck rule (v <= recovery_zero_speed) and the fast orbit rules
+    #     (v > 0.3). While the planner keeps a small forward command, the
+    #     robot must neither make net progress nor drive straight: over the
+    #     window it stays within a small chord of its start, rotates its
+    #     heading by a sustained same-sign angle, and is actually moving.
+    #     A slow straight creep (no yaw sweep) or a wide legitimate curve
+    #     (large chord) is excluded. Odom only; no ground truth is used.
+    recovery_creep_enable: bool = True
+    recovery_creep_max_speed: float = 0.3
+    recovery_creep_window: float = 16.0
+    recovery_creep_max_chord: float = 2.0
+    recovery_creep_min_yaw: float = 0.6
+    recovery_creep_min_arc: float = 0.6
+    # Wedged crawl: commanded forward in the band, but odometry progress is
+    # almost nil (with or without rotation): the robot is pressed against
+    # the blockage, not crawling out of it. A crawl that really is
+    # progressing covers at least window x band-floor = 16 s x 0.08 m/s =
+    # 1.28 m of chord in the band, so this threshold stays below that and
+    # never false-positives on normal slow driving.
+    recovery_creep_wedge_chord: float = 1.0
     # --- in-place spin escape after repeated front+rear blocked holds ---
     # A static dead end (corridor blocked ahead AND lidar obstacle behind the
     # safe reverse margin) deadlocks the hold -> abort loop. After
@@ -145,6 +181,13 @@ class ControllerParams:
     # side, which would repeat the identical spin forever. The counter
     # resets whenever the robot drives forward again or starts a reverse.
     escape_max_repeats: int = 3
+    # Cap the total in-place spin time per deadlock episode: after this many
+    # seconds of consecutive bounded spins (the robot never drove forward or
+    # reversed between them) the dead end is clearly hopeless for orientation
+    # alone, so no further spin is started and the episode degrades to the
+    # existing bounded static hold/retry cycle instead of an endless
+    # alternating spin.
+    escape_max_spin_time: float = 20.0
     # --- local 2.5D ground model (sensor cloud only). On hilly terrain a
     #     single 9 m plane misfits the surface by metres and turns the
     #     terrain itself into a phantom obstacle floor; the per-cell
@@ -170,6 +213,52 @@ class ControllerParams:
     # below the smallest measured slope misfit (0.09 m on real stall
     # frames). Beyond it, the local envelope takes over.
     local_ground_planar_tol: float = 0.08
+    # Object-underside guard (see estimate_local_ground): a supported
+    # cell's lowest return is trusted as its GROUND reference only while
+    # it is not clearly above the provisional surrounding-ground envelope
+    # (finite-neighbour fill, 3x3 median) at its anchor; the flag threshold
+    # is max(0.05, 0.25 * this) + 2 * local 3x3 median |residual|.  When
+    # every ray in a cell hits an object underside (crossing sheep
+    # 0.34-0.80 m, hay bale, maize wall) the cell min is the underside,
+    # ~0.34+ m above the surrounding ground: trusted, it becomes the local
+    # "ground" and the surface band then suppresses the object's own
+    # returns as terrain and the 3x3-median fill lifts the envelope under
+    # multi-cell objects, so the body drops out of the 0.30 m obstacle
+    # band and of the 0.55 m sheep band (round-1 run_07 collision).
+    # 0.20 m is ~50x the flat noise floor and below the smallest real
+    # object underside; <= 0.20 the threshold floor stays the fixed 0.05 m,
+    # and smooth terrain (Hang planes fit exactly, Kuppe/Senke
+    # crests/dips sit within the neighbour median to <0.20 m) is never
+    # flagged, so the terrain suppression behaviour is unchanged.
+    local_ground_object_bottom_tol: float = 0.20
+    # --- lost-track ("Strecke verlassen") monitor: open-field cruise ---
+    # The planner treats open space as free travel, so leaving the maize-row
+    # corridor (corner cut, yaw drift at a stall, orbit escape) produces
+    # minutes of full-speed straight cruising (dev logs: 145-500 m of
+    # cmd=(3.00, 0.00) with n~9-13, L=R=12.0, free=10.0). The monitor
+    # declares a lost track when BOTH side sectors are empty AND the cloud is
+    # sparse (n < lost_n_max), sustained lost_time_s while the planner still
+    # wants forward motion -- after bilateral row evidence was seen, or (if
+    # rows were never seen) after a sustained heading deviation from the
+    # remembered initial track direction. The reaction backs up along own
+    # odometry to the last bilateral-row pose, realigns to the remembered
+    # corridor heading, waits for the rows to reappear, and gap-gates the
+    # replan (capped speed, bounded hold against immediate re-entry). All
+    # stages are time-bounded, so the monitor always fails open.
+    lost_track_enable: bool = True
+    lost_time_s: float = 2.0
+    lost_n_max: int = 50
+    lost_move_speed: float = 0.5
+    lost_init_yaw_dev_deg: float = 50.0
+    lost_return_speed: float = 1.2
+    lost_return_tol_m: float = 0.30
+    lost_return_max_s: float = 20.0
+    lost_return_bearing_deg: float = 30.0
+    lost_align_tol_deg: float = 5.0
+    lost_reacquire_timeout_s: float = 8.0
+    lost_gate_hold_s: float = 3.0
+    lost_gate_window_s: float = 12.0
+    lost_cap_speed: float = 1.5
 
 
 def rotation_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
@@ -263,6 +352,7 @@ def estimate_local_ground(
     min_support_cells: int = 16,
     support_points: int = 2,
     n_fill: int = 128,
+    object_bottom_tol: float = 0.20,
 ) -> dict | None:
     """Build a local 2.5D ground envelope from the lidar cloud (robot frame).
 
@@ -274,6 +364,24 @@ def estimate_local_ground(
     ``z = g + gx (x - mx) + gy (y - my)``, which is exact on any plane, so
     rolling terrain (mounds, dips, sustained slopes) is measured against the
     true local surface instead of a single 9 m plane.
+
+    Cells whose lowest return is an OBJECT UNDERSIDE (clearly above the
+    value the surrounding ground predicts, see ``object_bottom_tol``) are
+    excluded from the ground reference: the fill extrapolates the
+    surrounding ground across them, and :func:`local_ground_heights`
+    reports their returns at true local height instead of suppressing the
+    body against the underside.  The test: a provisional envelope is built
+    from all supported cells (finite-neighbour fill, 3x3 median), and each
+    supported cell's minimum is compared against that envelope at its own
+    anchor point; the cell is flagged when the residual exceeds a
+    roughness-adaptive band (floor ``max(0.05, 0.25 * object_bottom_tol)``
+    m, widened by twice the 3x3 median |residual| of the neighbourhood, so
+    steep rolling terrain keeps a wide band while an object face on
+    locally smooth ground is caught, including the interior of a
+    multi-cell footprint).  It catches a crossing sheep whose footprint
+    cells have no ground returns (underside 0.34-0.80 m), hay bales and
+    maize walls; terrain suppression is unchanged.  ``ground_ok`` in the
+    returned dict marks the trusted cells.
 
     Returns ``None`` when fewer than ``min_support_cells`` cells hold at
     least ``support_points`` returns; the caller then keeps the plane path.
@@ -312,41 +420,98 @@ def estimate_local_ground(
     n_support = int(support.sum())
     if n_support < min_support_cells:
         return None
-    # Jacobi fill: unsupported cells take the average of their supported
-    # neighbours, iterated until the fill has propagated across the window.
-    filled = gmin.copy()
-    for _ in range(n_fill):
-        nb = np.pad(filled, 1, mode="edge")
-        avg = (nb[1:-1, 2:] + nb[1:-1, :-2] + nb[2:, 1:-1] + nb[:-2, 1:-1]) / 4.0
-        filled = np.where(support, gmin, avg)
-    # Median 3x3 smoothing suppresses single-cell dips and spikes.
-    w = np.lib.stride_tricks.sliding_window_view(
-        np.pad(filled, 1, mode="edge"), (3, 3))
-    filled = np.median(w, axis=(-2, -1))
-    finite_cells = np.isfinite(filled)
-    if finite_cells.any() and not finite_cells.all():
-        filled = np.where(finite_cells, filled, filled[finite_cells].min())
-    # Unsupported cells anchor at their centre.
+    # A cell's lowest return is its GROUND reference only while it is
+    # consistent with the surrounding, robustly smoothed ground envelope.
+    # The preliminary envelope (all supported cells, median 3x3) suppresses
+    # small object patches; comparing each cell minimum at its anchor
+    # against that envelope identifies object-underside cells (crossing
+    # sheep, bales, walls).  Steep rolling terrain has a broad residual
+    # spread; the local roughness raises the seed threshold there, so normal
+    # ground is not flagged while an object face sitting on locally smooth
+    # ground is.  Flagged cells are excluded from the final fill so their
+    # ground is extrapolated from the surrounding surface and the body's
+    # returns keep their true local height.
     cx_c = x0 + (np.arange(nx) + 0.5) * cell_size
     cy_c = y0 + (np.arange(ny) + 0.5) * cell_size
-    mx = np.where(support, mx, cx_c[None, :])
-    my = np.where(support, my, cy_c[:, None])
-    # Gradients (central differences, one-sided at borders).
-    gx = np.zeros_like(filled)
-    gy = np.zeros_like(filled)
-    if nx > 2:
-        gx[:, 1:-1] = (filled[:, 2:] - filled[:, :-2]) / (2.0 * cell_size)
-    if nx > 1:
-        gx[:, 0] = (filled[:, 1] - filled[:, 0]) / cell_size
-        gx[:, -1] = (filled[:, -1] - filled[:, -2]) / cell_size
-    if ny > 2:
-        gy[1:-1, :] = (filled[2:, :] - filled[:-2, :]) / (2.0 * cell_size)
-    if ny > 1:
-        gy[0, :] = (filled[1, :] - filled[0, :]) / cell_size
-        gy[-1, :] = (filled[-1, :] - filled[-2, :]) / cell_size
+
+    def _surface(supp_mask):
+        filled = gmin.copy()
+        known = supp_mask & np.isfinite(filled)
+        for _ in range(n_fill):
+            if known.all():
+                break
+            nb = np.pad(filled, 1, mode="edge")
+            kb = np.pad(known, 1, mode="edge")
+            total = np.zeros_like(filled)
+            count = np.zeros((ny, nx), dtype=np.int32)
+            for vals, ms in (
+                    (nb[1:-1, 2:], kb[1:-1, 2:]),
+                    (nb[1:-1, :-2], kb[1:-1, :-2]),
+                    (nb[2:, 1:-1], kb[2:, 1:-1]),
+                    (nb[:-2, 1:-1], kb[:-2, 1:-1])):
+                total += np.where(ms, vals, 0.0)
+                count += ms
+            grow = ~known & (count > 0)
+            if not grow.any():
+                break
+            filled = np.where(grow, total / np.maximum(count, 1), filled)
+            known |= grow
+        w = np.lib.stride_tricks.sliding_window_view(
+            np.pad(filled, 1, mode="edge"), (3, 3))
+        filled = np.median(w, axis=(-2, -1))
+        finite_cells = np.isfinite(filled)
+        if finite_cells.any() and not finite_cells.all():
+            filled = np.where(finite_cells, filled,
+                              filled[finite_cells].min())
+        gx = np.zeros_like(filled)
+        gy = np.zeros_like(filled)
+        if nx > 2:
+            gx[:, 1:-1] = (filled[:, 2:] - filled[:, :-2]) / (2.0 * cell_size)
+        if nx > 1:
+            gx[:, 0] = (filled[:, 1] - filled[:, 0]) / cell_size
+            gx[:, -1] = (filled[:, -1] - filled[:, -2]) / cell_size
+        if ny > 2:
+            gy[1:-1, :] = (filled[2:, :] - filled[:-2, :]) / (2.0 * cell_size)
+        if ny > 1:
+            gy[0, :] = (filled[1, :] - filled[0, :]) / cell_size
+            gy[-1, :] = (filled[-1, :] - filled[-2, :]) / cell_size
+        return filled, gx, gy
+
+    g0, gx0, gy0 = _surface(support)
+    anchor_dx = mx - cx_c[None, :]
+    anchor_dy = my - cy_c[:, None]
+    pred_anchor = g0 + gx0 * anchor_dx + gy0 * anchor_dy
+    use = support & np.isfinite(gmin) & np.isfinite(pred_anchor)
+    resid = np.full((ny, nx), np.nan)
+    resid[use] = gmin[use] - pred_anchor[use]
+    absr = np.where(use, np.abs(resid), np.nan)
+    win = np.lib.stride_tricks.sliding_window_view(
+        np.pad(absr, 1, mode="constant", constant_values=np.nan), (3, 3))
+    win = np.sort(win.reshape(ny, nx, 9), axis=-1)
+    count = np.isfinite(win).sum(axis=-1)
+    idx = np.clip((count - 1) // 2, 0, 8)
+    rough = np.take_along_axis(win, idx[..., None], axis=-1)[..., 0]
+    rough = np.where(count > 0, rough, 0.0)
+    flagged = np.zeros((ny, nx), dtype=bool)
+    if object_bottom_tol > 0.0:
+        # Floor ~ 0.05 m: below the smallest sampled object underside
+        # (0.24-0.48 m measured).  On smooth hills the 2x-roughness term
+        # (local 3x3 median |residual| ~0.07 m) lifts the effective
+        # threshold above the sensor residual, so normal ground is never
+        # flagged; under an object face on locally smooth ground it stays
+        # tight.  Steep rolling-terrain minima are rejected by the same
+        # roughness term.
+        seed_floor = max(0.05, 0.25 * object_bottom_tol)
+        flagged = use & (resid > seed_floor + 2.0 * rough)
+    support_eff = support & ~flagged
+    filled, gx, gy = _surface(support_eff)
+    # Unsupported / flagged cells anchor at their centre.
+    mx = np.where(support_eff, mx, cx_c[None, :])
+    my = np.where(support_eff, my, cy_c[:, None])
     return dict(x0=x0, y0=y0, nx=nx, ny=ny, cell=cell_size, g=filled,
                 gmin=gmin, cnt=cnt, mx=mx, my=my, gx=gx, gy=gy,
-                min_pts=support_points, n_support=n_support)
+                min_pts=support_points, n_support=n_support,
+                ground_ok=~flagged)
 
 
 def local_ground_heights(
@@ -360,8 +525,13 @@ def local_ground_heights(
     A return within ``surface_band`` above the lowest return of its own
     supported cell is terrain surface (slope top / roughness): its height is
     reported relative to that cell's lowest return, so it stays below the
-    ``min_height`` obstacle band. Isolated returns (sheep, maize, bales,
-    posts, cliff faces) are reported at their true local height.
+    ``min_height`` obstacle band.  The band is applied only to cells whose
+    lowest return passed the object-bottom consistency test
+    (``gnd["ground_ok"]``): when the cell min is an object underside
+    (crossing sheep, bale, maize wall) the returns are reported against the
+    surrounding-ground envelope instead, at their true local height.
+    Isolated returns (sheep, maize, bales, posts, cliff faces) are reported
+    at their true local height.
     """
     finite = np.isfinite(points).all(axis=1)
     x, y, z = points[:, 0], points[:, 1], points[:, 2]
@@ -376,7 +546,10 @@ def local_ground_heights(
     h = np.where(finite, z - gz, 0.0)
     own_min = gnd["gmin"][iy, ix]
     supported = (gnd["cnt"][iy, ix] >= gnd["min_pts"]) & np.isfinite(own_min)
-    surf = supported & finite & (z <= own_min + surface_band)
+    ok = gnd.get("ground_ok")
+    if ok is None:  # models built before the object-bottom test: no change
+        ok = np.ones_like(supported)
+    surf = supported & ok[iy, ix] & finite & (z <= own_min + surface_band)
     return np.where(surf, z - own_min, h)
 
 
@@ -490,28 +663,10 @@ def heading_clearances(
     return np.minimum(clear, max_range)
 
 
-def side_distances(
-    obstacles: np.ndarray,
-    params: ControllerParams,
-) -> tuple[float, float]:
-    """Nearest obstacle distances in left/right side sectors of the robot."""
-    if obstacles.size == 0:
-        return params.max_range, params.max_range
-    ox = obstacles[:, 0]
-    oy = obstacles[:, 1]
-    dist = np.hypot(ox, oy)
-    ang = np.degrees(np.arctan2(oy, ox))
-    forward = (ox > 0.10) & (np.abs(ang) <= params.side_fov_deg)
-    left_mask = forward & (ang >= params.side_angle_deg)
-    right_mask = forward & (ang <= -params.side_angle_deg)
-    left = float(dist[left_mask].min()) if np.any(left_mask) else params.max_range
-    right = float(dist[right_mask].min()) if np.any(right_mask) else params.max_range
-    return left, right
-
-
 def plan_corridor_arcs(
     obstacles: np.ndarray,
     params: ControllerParams,
+    k_cap: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Score constant-curvature forward arcs by collision-free travel.
 
@@ -521,6 +676,12 @@ def plan_corridor_arcs(
     The arc that stays free longest (with a small preference for straighter
     curvatures and for bending away from the nearer side) is the corridor
     direction to follow.
+
+    ``k_cap`` (candidate, uturn regression): when given, the curvature grid
+    is extended symmetrically to ``min(k_cap, plan_slow_speed /
+    max_turn_rate)`` -- at crawling speed tighter bends are executable than
+    at top speed.  At ``k_cap=None`` (or <= plan_k_max) the grid is exactly
+    the default one.
     """
     p = params
     cell = p.plan_cell_m
@@ -553,8 +714,13 @@ def plan_corridor_arcs(
                 inflated[xs0 + dx:xs1 + dx, ys0 + dy:ys1 + dy] |= \
                     occ[xs0:xs1, ys0:ys1]
 
+    if k_cap is None:
+        cap = p.plan_k_max
+    else:
+        cap = min(float(k_cap), p.plan_slow_speed / p.max_turn_rate)
+    n_k = int(math.floor(cap / p.plan_k_step + 1e-9))
     curvatures = np.arange(
-        -p.plan_k_max, p.plan_k_max + 1e-9, p.plan_k_step)
+        -n_k * p.plan_k_step, n_k * p.plan_k_step + 1e-9, p.plan_k_step)
     steps = np.arange(p.plan_first_m, p.plan_range_m + 1e-9, p.plan_step_m)
     kk = curvatures[:, None]
     angle = kk * steps[None, :]
@@ -669,6 +835,12 @@ class ControllerCore:
         self._escape_until: float | None = None
         self._escape_omega = 0.0
         self._escape_count = 0
+        # Lost-track monitor (see scripts/lost_track.py): detects the
+        # open-field cruise and returns the robot along its own odometry to
+        # the last bilateral-row pose; the behaviour layer feeds it at the
+        # tail of process() and may override the planner command.
+        self._lost_track = (LostTrackMonitor()
+                            if LostTrackMonitor is not None else None)
         # Inert trace hook (see behavior.behavior_step): None on NO_CLOUD
         # frames, else the frame's (entry, issuing) regime pair.
         self.last_behavior_path = None
@@ -703,6 +875,8 @@ class ControllerCore:
         self._escape_until = None
         self._escape_omega = 0.0
         self._escape_count = 0
+        if self._lost_track is not None:
+            self._lost_track.reset()
         self.last_behavior_path = None
 
     def _rear_clearance(self, obstacles: np.ndarray, p: ControllerParams) -> float:
@@ -794,6 +968,7 @@ class ControllerCore:
                     min_support_cells=p.local_ground_min_support_cells,
                     support_points=p.local_ground_support_points,
                     n_fill=p.local_ground_fill_iters,
+                    object_bottom_tol=p.local_ground_object_bottom_tol,
                 )
                 if gnd is not None:
                     ground_heights = local_ground_heights(
@@ -846,6 +1021,29 @@ class ControllerCore:
         # Moved to behavior.py (bit-exact extraction).
         return behavior._fallback(self, now)
 
+    def _adaptive_k_cap(self, now: float) -> float | None:
+        """Low-speed adaptive curvature cap for the corridor planner.
+
+        Measured odometry speed is the chord of the position history kept
+        for the orbit check (window ``recovery_orbit_window``).  While the
+        robot crawls (speed <= plan_slow_speed) the corridor arc planner may
+        explore curvatures up to plan_slow_speed / max_turn_rate; above that
+        speed the default cap (plan_k_max) applies.  Returns the cap, or
+        None to keep the default (no usable speed sample yet).
+        """
+        h = self._pos_hist
+        if len(h) < 2:
+            return None
+        t0, x0, y0 = h[0]
+        t1, x1, y1 = h[-1]
+        span = t1 - t0
+        if span < 0.2:
+            return None
+        speed = math.hypot(x1 - x0, y1 - y0) / span
+        if speed <= self.params.plan_slow_speed:
+            return self.params.plan_slow_speed / self.params.max_turn_rate
+        return None
+
     def _command_from_obstacles(
         self, obstacles: np.ndarray, now: float
     ) -> tuple[float, float]:
@@ -863,7 +1061,8 @@ class ControllerCore:
             }
             return self.last_command
 
-        curvatures, free, scores = plan_corridor_arcs(obstacles, p)
+        k_cap = self._adaptive_k_cap(now)
+        curvatures, free, scores = plan_corridor_arcs(obstacles, p, k_cap=k_cap)
         best_idx = int(np.argmax(scores))
         best_kappa = float(curvatures[best_idx])
         best_free = float(free[best_idx])
@@ -872,7 +1071,8 @@ class ControllerCore:
         blend = p.steering_filter if p.steering_filter > 0.0 else 1.0
         blend = min(max(float(blend), 0.0), 1.0)
         kappa = blend * best_kappa + (1.0 - blend) * self.prev_kappa
-        kappa = float(np.clip(kappa, -p.plan_k_max, p.plan_k_max))
+        k_lim = k_cap if k_cap is not None else p.plan_k_max
+        kappa = float(np.clip(kappa, -k_lim, k_lim))
 
         # Longitudinal speed from free travel along the chosen corridor arc.
         if best_free <= p.stop_distance:
@@ -892,6 +1092,7 @@ class ControllerCore:
             "k": round(best_kappa, 3), "kc": round(kappa, 3),
             "bk": round(math.degrees(best_kappa * p.lookahead_m), 1),
             "free": round(best_free, 2),
+            "kcap": round(k_lim, 4),
         }
 
         if v_clear <= 0.05:

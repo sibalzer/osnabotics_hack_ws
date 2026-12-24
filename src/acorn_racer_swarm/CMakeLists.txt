@@ -7,6 +7,7 @@ install(PROGRAMS
   scripts/racer.py
   scripts/core.py
   scripts/behavior.py
+  scripts/lost_track.py
   # Debug visualization (dev only, gated by debug_viz:=false in scored runs):
   # pure-python converter + ROS binding; installed as importable modules.
   scripts/debug_viz.py

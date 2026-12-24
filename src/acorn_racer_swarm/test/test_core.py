@@ -1205,5 +1205,135 @@ class LocalGroundModelTests(unittest.TestCase):
                          "plane path must still stop on the same field")
 
 
+class LocalGroundObjectBottomTests(unittest.TestCase):
+    """Regression tests for the object-underside guard of the local 2.5D
+    ground model (port of correction 174cc50 onto the behavior structure).
+
+    A crossing body (sheep 0.34-0.80 m, hay bale, maize wall) occludes the
+    ground under it: in the cells its footprint covers, the lowest lidar
+    return is the OBJECT UNDERSIDE, ~0.34 m above the true ground, not the
+    ground.  While such a cell is trusted as its ground reference, the
+    surface band swallows the object's own returns as terrain (the body
+    drops out of the 0.30 m obstacle band and of the 0.55 m sheep band,
+    round-1 run_07 collision) and the fill lifts the envelope under
+    multi-cell objects.  The guard must flag exactly the footprint cells
+    (``gnd["ground_ok"]`` false) and report their returns at the true
+    local height, while terrain suppression and the insufficient-support
+    plane fallback stay unchanged.
+
+    Self-contained builders (robot frame, 0.35-9 m annulus, seed
+    20261224), analogous to ``LocalGroundModelTests``.
+    """
+
+    SEED = 20261224
+    # The 2x2-cell block (0.5 m cells) the body sits on, plus the shell
+    # geometry: flat underside 0.35 m, top 0.80 m above the flat ground.
+    PATCH_X = (2.0, 3.0)
+    PATCH_Y = (-0.5, 0.5)
+    BODY_X = (2.05, 2.95)
+    BODY_Y = (-0.44, 0.44)
+    BODY_Z = (0.35, 0.80)
+    N_BODY = 600
+
+    @classmethod
+    def _rng(cls):
+        return np.random.default_rng(cls.SEED)
+
+    @classmethod
+    def _cloud(cls):
+        """Flat annulus ground with the 2x2-cell block occluded (no ground
+        returns under the body) + the body shell on it.  The body points
+        are the last N_BODY rows of the stack."""
+        rng = cls._rng()
+        rr = np.linspace(0.35, 9.0, 48)
+        th = np.linspace(0.0, 2.0 * np.pi, 260, endpoint=False)
+        r, t = np.meshgrid(rr, th)
+        x = r * np.cos(t)
+        y = r * np.sin(t)
+        z = rng.normal(0.0, 0.004, size=x.shape)
+        g = np.column_stack([x.ravel(), y.ravel(), z.ravel()])
+        keep = ~((g[:, 0] >= cls.PATCH_X[0]) & (g[:, 0] < cls.PATCH_X[1])
+                 & (g[:, 1] >= cls.PATCH_Y[0]) & (g[:, 1] < cls.PATCH_Y[1]))
+        g = g[keep]
+        n = cls.N_BODY
+        xb = rng.uniform(cls.BODY_X[0], cls.BODY_X[1], n)
+        yb = rng.uniform(cls.BODY_Y[0], cls.BODY_Y[1], n)
+        zb = rng.uniform(cls.BODY_Z[0], cls.BODY_Z[1], n)
+        return np.vstack([g, np.column_stack([xb, yb, zb])])
+
+    @staticmethod
+    def _cells(gnd, x, y):
+        """Grid indices (iy, ix) of the points for the model of ``gnd``."""
+        ix = np.clip(((x - gnd["x0"]) / gnd["cell"]).astype(np.int64),
+                      0, gnd["nx"] - 1)
+        iy = np.clip(((y - gnd["y0"]) / gnd["cell"]).astype(np.int64),
+                      0, gnd["ny"] - 1)
+        return iy, ix
+
+    def test_underside_cells_flagged_and_body_kept_at_true_height(self):
+        cloud = self._cloud()
+        gnd = core.estimate_local_ground(cloud)
+        self.assertIsNotNone(gnd)
+        h = core.local_ground_heights(
+            cloud, gnd, core.ControllerParams().local_ground_surface_band)
+        n = self.N_BODY
+        # (a) The body's own returns keep their true local height (flat
+        # ground: z itself).  Pre-guard, the underside cells were trusted
+        # and ~two-thirds of the body points were reported at 0..0.30 m
+        # above the underside (swallowed by the surface band).
+        hb = h[-n:]
+        frac = float(np.mean(hb >= 0.30))
+        self.assertGreaterEqual(
+            frac, 0.95,
+            "body returns suppressed into the surface band: %.1f%% above "
+            "the 0.30 m band" % (100.0 * frac))
+        self.assertGreaterEqual(float(np.min(hb)), 0.32)
+        self.assertLessEqual(float(np.max(hb)), 0.85)
+        # (b) The guard exposes the trusted cells; exactly the body's
+        # footprint cells are untrusted (flagged) -- no more, no less.
+        self.assertIn("ground_ok", gnd)
+        ok = gnd["ground_ok"]
+        body = cloud[-n:]
+        iy, ix = self._cells(gnd, body[:, 0], body[:, 1])
+        cells = set(map(tuple, zip(iy.tolist(), ix.tolist())))
+        self.assertEqual(len(cells), 4, "body must span exactly 2x2 cells")
+        sup = (gnd["cnt"] >= gnd["min_pts"]) & np.isfinite(gnd["gmin"])
+        flagged = set(map(tuple, np.argwhere(sup & ~ok)))
+        self.assertEqual(flagged, cells)
+        self.assertTrue((~ok[iy, ix]).all(),
+                        "every footprint cell must be untrusted")
+        # (c) Terrain suppression is unchanged: the open ground stays
+        # clean (suppressed as surface, no phantom obstacles).
+        self.assertLess(float(np.mean(h[:-n] >= 0.30)), 0.01)
+
+    def test_process_keeps_underside_body_in_obstacle_band(self):
+        # Full controller path with the local model forced active
+        # (planar_tol=0.0): the body on the underside patch must stay in
+        # the obstacle band; with the guard disabled
+        # (object_bottom_tol=0.0) it is swallowed again.  Pins the
+        # ControllerCore.process wiring of local_ground_object_bottom_tol.
+        cloud = self._cloud()
+        mount = core.LidarMount()
+        lidar = inverse_mount_points(cloud, mount)
+        c_on = core.ControllerCore(
+            mount, core.ControllerParams(local_ground_planar_tol=0.0))
+        c_on.process(lidar, 0.0, path_distance=50.0)
+        c_off = core.ControllerCore(
+            mount, core.ControllerParams(
+                local_ground_planar_tol=0.0,
+                local_ground_object_bottom_tol=0.0))
+        c_off.process(lidar, 0.0, path_distance=50.0)
+        # precondition: the local 2.5D model is active on both paths
+        self.assertGreater(c_on.last_debug.get("lgs", 0), 0)
+        self.assertGreater(c_off.last_debug.get("lgs", 0), 0)
+        n_on = int(c_on.last_debug.get("n", 0))
+        n_off = int(c_off.last_debug.get("n", 0))
+        self.assertGreaterEqual(n_on, 550,
+                                "body must stay in the obstacle band")
+        self.assertLess(n_off, 0.5 * n_on,
+                        "guard off: the lower body must be swallowed "
+                        "again (n_off=%d, n_on=%d)" % (n_off, n_on))
+
+
 if __name__ == "__main__":
     unittest.main()

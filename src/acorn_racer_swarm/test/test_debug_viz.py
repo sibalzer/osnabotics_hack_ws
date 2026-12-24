@@ -19,6 +19,7 @@ Runs under plain unittest; no ROS, no simulator, no Gazebo.
 """
 import ast
 import math
+import os
 import py_compile
 import sys
 import tempfile
@@ -859,7 +860,9 @@ class ReplayCaptureTest(unittest.TestCase):
 
     def test_real_capture_loader(self):
         """Load the recorded standstill capture if it exists (read-only)."""
-        main_repo = Path("D:/osnabotics/christmas_2026/osnabotics_hack_ws")
+        main_repo = Path(os.environ.get(
+            "ACORN_MAIN_REPO",
+            "osnabotics_hack_ws"))
         cap = (main_repo / "src/acorn_racer_swarm/test/results"
                / "diag_terrain/clouds_900.npz")
         if not cap.is_file():

@@ -14,6 +14,13 @@ suite reads it -- and its semantics must match the v2 characterization
 mirror exactly (that equivalence is the Part-B proof, checked by the
 characterization tools in ``--live`` mode).
 
+The lost-track monitor tail (the ``lost_track`` hook at the end of
+:func:`behavior_step`, the ``"lt"`` debug key) lives here for the same
+reason the recovery block does: it must run only on the normal,
+non-recovery path of ``process()``.  It is a verbatim port of the
+wip/pkg-i-7443d8a hook (lost-track monitor, return along own odometry +
+gap gate); no threshold or geometry changes.
+
 Import contract: this module works both as a top-level module next to
 ``core.py`` (``import behavior`` from ``scripts/``) and as a package
 module (``from . import behavior``); it therefore imports nothing from
@@ -29,7 +36,7 @@ import numpy as np
 
 
 # ---------------------------------------------------------------------------
-# Rotational clearances (moved here from core.py, which re-exports it so the
+# Side-sector helpers (moved here from core.py, which re-exports them so the
 # public API stays unchanged and no circular import appears).
 # ---------------------------------------------------------------------------
 
@@ -57,6 +64,25 @@ def rotational_clearances(
     rear_band = (ox <= -0.08) & (np.abs(oy) <= params.recovery_rear_half_width_m)
     left_mask = (ang >= params.side_angle_deg) & ~rear_band
     right_mask = (ang <= -params.side_angle_deg) & ~rear_band
+    left = float(dist[left_mask].min()) if np.any(left_mask) else params.max_range
+    right = float(dist[right_mask].min()) if np.any(right_mask) else params.max_range
+    return left, right
+
+
+def side_distances(
+    obstacles: np.ndarray,
+    params: Any,
+) -> tuple[float, float]:
+    """Nearest obstacle distances in left/right side sectors of the robot."""
+    if obstacles.size == 0:
+        return params.max_range, params.max_range
+    ox = obstacles[:, 0]
+    oy = obstacles[:, 1]
+    dist = np.hypot(ox, oy)
+    ang = np.degrees(np.arctan2(oy, ox))
+    forward = (ox > 0.10) & (np.abs(ang) <= params.side_fov_deg)
+    left_mask = forward & (ang >= params.side_angle_deg)
+    right_mask = forward & (ang <= -params.side_angle_deg)
     left = float(dist[left_mask].min()) if np.any(left_mask) else params.max_range
     right = float(dist[right_mask].min()) if np.any(right_mask) else params.max_range
     return left, right
@@ -141,6 +167,52 @@ def _multi_scale_orbit(c: Any, now: float) -> bool:
     return abs(chord - expected_chord) <= p.recovery_orbit_yaw_chord_tol * arc
 
 
+def _creep_orbit(c: Any, now: float) -> bool:
+    """Creep-orbit test for the 0.08 < v <= 0.3 gap band (odom only).
+
+    Fires when the robot is wedged: commanded forward in the band but
+    with almost no net progress over the window (tiny chord, with or
+    without rotation), so the existing bounded reverse handles it.
+    Otherwise it catches circles the fast orbit rules (v > 0.3) miss:
+    over the window the robot must stay within a small chord of its
+    start (no net progress), rotate its heading by a sustained same-sign
+    angle (excludes a slow straight creep), and actually be moving
+    (excludes odom noise while nearly stopped). A wide legitimate curve
+    leaves a large chord and is excluded.
+    """
+    p = c.params
+    h = c._yaw_hist
+    while h and now - h[0][0] > p.recovery_creep_window:
+        h.pop(0)
+    if len(h) < 3:
+        return False
+    t0, _yaw0, x0, y0 = h[0]
+    span = now - t0
+    if span < p.recovery_creep_window - 0.15:
+        return False
+    chord = math.hypot(h[-1][2] - x0, h[-1][3] - y0)
+    if chord <= p.recovery_creep_wedge_chord:
+        # Wedged: commanded forward but not progressing at all; below
+        # the minimum chord of a really progressing crawl in the band
+        # (window x band-floor), so normal slow driving never triggers.
+        return True
+    incs: list[float] = []
+    arc = 0.0
+    for i in range(1, len(h)):
+        d = h[i][1] - h[i - 1][1]
+        incs.append(d - 2.0 * math.pi * math.floor(d / (2.0 * math.pi) + 0.5))
+        arc += math.hypot(h[i][2] - h[i - 1][2], h[i][3] - h[i - 1][3])
+    if arc < p.recovery_creep_min_arc:
+        return False
+    dyaw = math.fsum(incs)
+    if abs(dyaw) < p.recovery_creep_min_yaw:
+        return False
+    for d in incs:
+        if d * dyaw < -0.02:
+            return False
+    return chord <= p.recovery_creep_max_chord
+
+
 def _maybe_start_escape(
     c: Any, obstacles: np.ndarray, now: float, p: Any
 ) -> bool:
@@ -161,6 +233,13 @@ def _maybe_start_escape(
     """
     c._rb_streak += 1
     if not (p.escape_enable and c._rb_streak >= p.escape_after_rb):
+        return False
+    if c._escape_count * p.escape_spin_time >= p.escape_max_spin_time:
+        # The episode's spin budget is spent: a hopeless dead end must
+        # not keep alternating in-place rotations forever. No further
+        # spin is started; the caller falls back to the bounded static
+        # hold/retry cycle. The count (and thus the budget) resets
+        # whenever the robot drives forward again or starts a reverse.
         return False
     left, right = rotational_clearances(obstacles, p)
     if c._escape_count >= p.escape_max_repeats:
@@ -420,7 +499,10 @@ def behavior_step(
 
     Called from ``ControllerCore.process()`` after the planner; sets
     ``c.last_behavior_path`` (the ``(entry, issuing)`` regime pair, or
-    ``None`` on NO_CLOUD frames via :func:`_fallback`).
+    ``None`` on NO_CLOUD frames via :func:`_fallback`). On the normal,
+    non-recovery path it also feeds the lost-track monitor
+    (``c._lost_track``, ``"lt"`` debug key), which may override the
+    planner command.
     """
     p = c.params
     hold_cancelled = False
@@ -595,6 +677,18 @@ def behavior_step(
                 and _multi_scale_orbit(c, now)):
             orbit_stuck = True
             c.last_debug["roy"] = 1
+        if (not orbit_stuck
+                and p.recovery_creep_enable
+                and pose_xy is not None
+                and p.recovery_zero_speed < command[0]
+                <= p.recovery_creep_max_speed
+                and _creep_orbit(c, now)):
+            # The band between the stuck rule (v <= zero_speed) and the
+            # fast orbit rules (v > 0.3): a small forward command with
+            # no net progress and a sustained heading rotation is
+            # circling a hazard, not slow driving.
+            orbit_stuck = True
+            c.last_debug["rcr"] = 1
         stuck = False
         if command[0] <= p.recovery_zero_speed:
             if c._zero_since is None:
@@ -681,6 +775,27 @@ def behavior_step(
             c.last_debug["rn"] = c._recovery_count
             c.last_behavior_path = ("REVERSE", "reverse_start_stuck")
             return c.last_command
+    if p.lost_track_enable and c._lost_track is not None:
+        # Lost-track monitor (see scripts/lost_track.py): detects the
+        # open-field cruise (both side sectors empty AND sparse cloud,
+        # sustained, while the planner wants forward) and overrides the
+        # command at the tail -- back up along own odometry to the last
+        # bilateral-row pose, realign to the remembered corridor
+        # heading, gap-gate the replan. It runs only on this normal
+        # (non-recovery) path, exactly where the pre-extraction core
+        # wired it; "lt" in the debug dict is the monitor state.
+        lt_left, lt_right = side_distances(obstacles, p)
+        lt_pose = (
+            (pose_xy[0], pose_xy[1], pose_yaw)
+            if pose_xy is not None and pose_yaw is not None else None)
+        c._lost_track.update(
+            now,
+            int(obstacles.shape[0]) if obstacles.size else 0,
+            lt_left, lt_right, lt_pose, command[0], p)
+        lt_cmd = c._lost_track.cmd(now, lt_pose, command, p)
+        if lt_cmd is not None:
+            command = lt_cmd
+        c.last_debug["lt"] = c._lost_track.state
     c.last_debug["rec"] = 0
     if hold_cancelled:
         c.last_behavior_path = ("DRIVE", "hold_cancel")

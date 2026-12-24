@@ -81,8 +81,12 @@ def _lock(timeout_s: float = 120.0):
     """Exclusive materialisation lock (concurrent characterization runs)."""
     import fcntl
     import time
-    _HERE.parent.mkdir(parents=True, exist_ok=True)
     lock_path = _HERE / "temp" / "harness.lock"
+    # The lock file lives in temp/, which a fresh clone does not have yet
+    # (it is gitignored and materialised by this very tool): create the
+    # parent directory before opening the lock, or os.open raises
+    # FileNotFoundError on a pristine checkout.
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
     t0 = time.monotonic()
     try:

@@ -436,7 +436,7 @@ class SwarmRacer(Node):
         v, w = self.controller.last_command
         d = self.controller.last_debug
         self.get_logger().info(
-            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg n=%s L=%s R=%s k=%s kc=%s free=%s v=%s w=%s gs=%s shw=%s shsw=%s shc=%s shb=%s rec=%s rn=%s rhold=%s rb=%s rc=%s roy=%s esc=%s escx=%s shd=%s dist=%.1f"
+            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg n=%s L=%s R=%s k=%s kc=%s free=%s v=%s w=%s gs=%s shw=%s shsw=%s shc=%s shb=%s rec=%s rn=%s rhold=%s rb=%s rc=%s roy=%s esc=%s escx=%s shd=%s lt=%s dist=%.1f"
             % (v, w, self.pose[0], self.pose[1], self.pose[2],
                d.get("n", "-"), d.get("L", "-"), d.get("R", "-"),
                d.get("k", "-"), d.get("kc", "-"), d.get("free", "-"),
@@ -445,7 +445,7 @@ class SwarmRacer(Node):
                d.get("shc", "-"), d.get("shb", "-"), d.get("rec", "-"),
                d.get("rn", "-"), d.get("rhold", "-"), d.get("rb", "-"),
                d.get("rc", "-"), d.get("roy", "-"), d.get("esc", "-"),
-               d.get("escx", "-"), d.get("shd", "-"),
+               d.get("escx", "-"), d.get("shd", "-"), d.get("lt", "-"),
                self.path_distance)
         )
 

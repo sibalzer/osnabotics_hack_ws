@@ -18,9 +18,20 @@ try:
 except ImportError:
     import behavior  # type: ignore
 
+try:
+    from . import lost_track  # type: ignore
+except ImportError:
+    try:
+        import lost_track  # type: ignore  # installed script mode
+    except ImportError:  # pragma: no cover - incomplete checkout; monitor off
+        lost_track = None  # type: ignore
+LostTrackMonitor = (
+    lost_track.LostTrackMonitor if lost_track is not None else None)
+
 # Moved to behavior.py (bit-exact extraction); re-exported so the public
 # API stays unchanged without a circular import.
 rotational_clearances = behavior.rotational_clearances
+side_distances = behavior.side_distances
 
 
 @dataclass
@@ -155,6 +166,34 @@ class ControllerParams:
     # below the smallest measured slope misfit (0.09 m on real stall
     # frames). Beyond it, the local envelope takes over.
     local_ground_planar_tol: float = 0.08
+    # --- lost-track ("Strecke verlassen") monitor: open-field cruise ---
+    # The planner treats open space as free travel, so leaving the maize-row
+    # corridor (corner cut, yaw drift at a stall, orbit escape) produces
+    # minutes of full-speed straight cruising (dev logs: 145-500 m of
+    # cmd=(3.00, 0.00) with n~9-13, L=R=12.0, free=10.0). The monitor
+    # declares a lost track when BOTH side sectors are empty AND the cloud is
+    # sparse (n < lost_n_max), sustained lost_time_s while the planner still
+    # wants forward motion -- after bilateral row evidence was seen, or (if
+    # rows were never seen) after a sustained heading deviation from the
+    # remembered initial track direction. The reaction backs up along own
+    # odometry to the last bilateral-row pose, realigns to the remembered
+    # corridor heading, waits for the rows to reappear, and gap-gates the
+    # replan (capped speed, bounded hold against immediate re-entry). All
+    # stages are time-bounded, so the monitor always fails open.
+    lost_track_enable: bool = True
+    lost_time_s: float = 2.0
+    lost_n_max: int = 50
+    lost_move_speed: float = 0.5
+    lost_init_yaw_dev_deg: float = 50.0
+    lost_return_speed: float = 1.2
+    lost_return_tol_m: float = 0.30
+    lost_return_max_s: float = 20.0
+    lost_return_bearing_deg: float = 30.0
+    lost_align_tol_deg: float = 5.0
+    lost_reacquire_timeout_s: float = 8.0
+    lost_gate_hold_s: float = 3.0
+    lost_gate_window_s: float = 12.0
+    lost_cap_speed: float = 1.5
 
 
 def rotation_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
@@ -475,25 +514,6 @@ def heading_clearances(
     return np.minimum(clear, max_range)
 
 
-def side_distances(
-    obstacles: np.ndarray,
-    params: ControllerParams,
-) -> tuple[float, float]:
-    """Nearest obstacle distances in left/right side sectors of the robot."""
-    if obstacles.size == 0:
-        return params.max_range, params.max_range
-    ox = obstacles[:, 0]
-    oy = obstacles[:, 1]
-    dist = np.hypot(ox, oy)
-    ang = np.degrees(np.arctan2(oy, ox))
-    forward = (ox > 0.10) & (np.abs(ang) <= params.side_fov_deg)
-    left_mask = forward & (ang >= params.side_angle_deg)
-    right_mask = forward & (ang <= -params.side_angle_deg)
-    left = float(dist[left_mask].min()) if np.any(left_mask) else params.max_range
-    right = float(dist[right_mask].min()) if np.any(right_mask) else params.max_range
-    return left, right
-
-
 def plan_corridor_arcs(
     obstacles: np.ndarray,
     params: ControllerParams,
@@ -650,6 +670,12 @@ class ControllerCore:
         self._escape_until: float | None = None
         self._escape_omega = 0.0
         self._escape_count = 0
+        # Lost-track monitor (see scripts/lost_track.py): detects the
+        # open-field cruise and returns the robot along its own odometry to
+        # the last bilateral-row pose; the behaviour layer feeds it at the
+        # tail of process() and may override the planner command.
+        self._lost_track = (LostTrackMonitor()
+                            if LostTrackMonitor is not None else None)
         # Inert trace hook (see behavior.behavior_step): None on NO_CLOUD
         # frames, else the frame's (entry, issuing) regime pair.
         self.last_behavior_path = None
@@ -683,6 +709,8 @@ class ControllerCore:
         self._escape_until = None
         self._escape_omega = 0.0
         self._escape_count = 0
+        if self._lost_track is not None:
+            self._lost_track.reset()
         self.last_behavior_path = None
 
     def _rear_clearance(self, obstacles: np.ndarray, p: ControllerParams) -> float:

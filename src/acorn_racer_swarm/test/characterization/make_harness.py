@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Materialise the OLD controller code (commit d3aeda6) into a temp harness.
+"""Materialise the PINNED controller code (commit 6ac3f0a) into a temp harness.
 
-The behavior-refactor characterization must record baselines against the code
-as it existed before the refactor -- not against the live worktree, which may
-carry uncommitted or later commits.  This tool recreates the exact pre-refactor
-sources via ``git show d3aeda6:<path>`` (a read-only git operation on this
-repository) into ``test/characterization/temp/harness/`` and pins every file by
-its git blob SHA-1:
+The behavior-refactor characterization must record baselines against the
+pinned commit -- not against the live worktree, which may carry uncommitted
+or later commits.  This tool recreates the exact pinned sources via
+``git show 6ac3f0a:<path>`` (a read-only git operation on this repository)
+into ``test/characterization/temp/harness/`` and pins every file by its git
+blob SHA-1:
 
-    scripts/core.py              f937d36cafafb8616c8782d234746dde01ae0f2b
-    scripts/racer.py             bb69ca60d33731d9583cb8c0cd35ee2b5479d1e5
+    scripts/core.py             ad627f2e1984ec6175f284c58d27cddcd673f8e1
+    scripts/behavior.py         38c6490f015bbcce7b57676830335cffde9d9e10
+    scripts/racer.py            629836a8535f4939abff88b13bdfe4289fbfc36f
     test/debug/replay_capture.py 5e34b6415d01dab953ed3891ad8a9baf12e4b2e2
 
 The blob hashes are the identity of the git objects themselves, so the
@@ -38,15 +39,21 @@ import subprocess
 import sys
 from pathlib import Path
 
-# d3aeda63a0ba312173aa959e8fb1d52c71e66927 = 7443d8a + the depth-1 cloud
-# subscription QoS fix; core.py is bit-identical to 7443d8a (both are blob
-# f937d36cafafb8616c8782d234746dde01ae0f2b).
-HARNESS_COMMIT = "d3aeda63a0ba312173aa959e8fb1d52c71e66927"
+# 6ac3f0a8dcd3361846b12229c0903a2acd0b3b64 = the sheep-contact fix commit
+# (A1 trigger band 0.85 m + B1 clear 2.5 s / free gate 3.5 m) on top of the
+# Part-B behaviour refactor, i.e. the d3aeda6 behaviour as a bit-exact
+# extraction into scripts/behavior.py plus the fix.  The pinned core is
+# POST-refactor (it does ``from . import behavior``), so behavior.py is
+# pinned alongside core.py and the replay tools load the harness through a
+# synthetic package binding (see replay_reference.py) exactly like
+# replay_reference_v2.py loads the live core.
+HARNESS_COMMIT = "6ac3f0a8dcd3361846b12229c0903a2acd0b3b64"
 
 #: relpath under the package root -> expected git blob SHA-1.
 PINNED_FILES = {
-    "scripts/core.py": "f937d36cafafb8616c8782d234746dde01ae0f2b",
-    "scripts/racer.py": "bb69ca60d33731d9583cb8c0cd35ee2b5479d1e5",
+    "scripts/core.py": "ad627f2e1984ec6175f284c58d27cddcd673f8e1",
+    "scripts/behavior.py": "38c6490f015bbcce7b57676830335cffde9d9e10",
+    "scripts/racer.py": "629836a8535f4939abff88b13bdfe4289fbfc36f",
     "test/debug/replay_capture.py": "5e34b6415d01dab953ed3891ad8a9baf12e4b2e2",
 }
 

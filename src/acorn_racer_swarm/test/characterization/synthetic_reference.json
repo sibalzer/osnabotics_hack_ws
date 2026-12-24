@@ -2,7 +2,7 @@
  "schema": 2,
  "generated": {
   "tool": "test/characterization/synthetic_scenarios.py",
-  "git_head": "83174a71e107",
+  "git_head": "6ac3f0a8dcd3",
   "python": "3.14.4",
   "numpy": "2.3.5",
   "thread_env": {
@@ -13,10 +13,11 @@
    "NUMEXPR_NUM_THREADS": "1"
   },
   "harness": {
-   "commit": "d3aeda63a0ba312173aa959e8fb1d52c71e66927",
+   "commit": "6ac3f0a8dcd3361846b12229c0903a2acd0b3b64",
    "files": {
-    "scripts/core.py": "f937d36cafafb8616c8782d234746dde01ae0f2b",
-    "scripts/racer.py": "bb69ca60d33731d9583cb8c0cd35ee2b5479d1e5",
+    "scripts/core.py": "ad627f2e1984ec6175f284c58d27cddcd673f8e1",
+    "scripts/behavior.py": "38c6490f015bbcce7b57676830335cffde9d9e10",
+    "scripts/racer.py": "629836a8535f4939abff88b13bdfe4289fbfc36f",
     "test/debug/replay_capture.py": "5e34b6415d01dab953ed3891ad8a9baf12e4b2e2"
    }
   }
@@ -74,14 +75,15 @@
    "sheep_min_y_span": 0.55,
    "sheep_max_y_span": 1.35,
    "sheep_min_aspect": 1.55,
-   "sheep_trigger_y": 0.65,
+   "sheep_trigger_y": 0.85,
    "sheep_close_y": 1.35,
    "sheep_confirm_frames": 2,
    "sheep_min_x": 1.2,
-   "sheep_clear_time": 0.6,
+   "sheep_clear_time": 2.5,
    "sheep_min_hold": 0.0,
    "sheep_wait_timeout": 15.0,
    "sheep_trigger_cooldown": 8.0,
+   "sheep_release_free": 3.5,
    "recovery_enable": true,
    "recovery_zero_speed": 0.08,
    "recovery_stuck_time": 1.2,
@@ -3877,15 +3879,15 @@
     "t": "0x1.599999999999ap+1",
     "pd": "0x1.8866666666661p+6",
     "cmd": [
-     "0x1.8000000000000p+1",
+     "0x0.0p+0",
      "0x0.0p+0"
     ],
     "empty": 0,
     "rebound": 1,
     "no_cloud": 0,
     "regime": [
-     "DRIVE",
-     "planner_open"
+     "SHEEP_WAIT",
+     "sheep_wait"
     ],
     "debug": [
      [
@@ -3948,7 +3950,7 @@
       "shw",
       [
        "i",
-       0
+       1
       ]
      ],
      [
@@ -3987,15 +3989,15 @@
     "t": "0x1.6666666666667p+1",
     "pd": "0x1.8999999999994p+6",
     "cmd": [
-     "0x1.8000000000000p+1",
+     "0x0.0p+0",
      "0x0.0p+0"
     ],
     "empty": 0,
     "rebound": 1,
     "no_cloud": 0,
     "regime": [
-     "DRIVE",
-     "planner_open"
+     "SHEEP_WAIT",
+     "sheep_wait"
     ],
     "debug": [
      [
@@ -4058,7 +4060,7 @@
       "shw",
       [
        "i",
-       0
+       1
       ]
      ],
      [
@@ -4097,15 +4099,15 @@
     "t": "0x1.7333333333334p+1",
     "pd": "0x1.8acccccccccc7p+6",
     "cmd": [
-     "0x1.8000000000000p+1",
+     "0x0.0p+0",
      "0x0.0p+0"
     ],
     "empty": 0,
     "rebound": 1,
     "no_cloud": 0,
     "regime": [
-     "DRIVE",
-     "planner_open"
+     "SHEEP_WAIT",
+     "sheep_wait"
     ],
     "debug": [
      [
@@ -4168,7 +4170,7 @@
       "shw",
       [
        "i",
-       0
+       1
       ]
      ],
      [
@@ -4207,15 +4209,15 @@
     "t": "0x1.8000000000000p+1",
     "pd": "0x1.8bffffffffffap+6",
     "cmd": [
-     "0x1.8000000000000p+1",
+     "0x0.0p+0",
      "0x0.0p+0"
     ],
     "empty": 0,
     "rebound": 1,
     "no_cloud": 0,
     "regime": [
-     "DRIVE",
-     "planner_open"
+     "SHEEP_WAIT",
+     "sheep_wait"
     ],
     "debug": [
      [
@@ -4278,7 +4280,7 @@
       "shw",
       [
        "i",
-       0
+       1
       ]
      ],
      [
@@ -4317,15 +4319,15 @@
     "t": "0x1.8cccccccccccdp+1",
     "pd": "0x1.8d3333333332dp+6",
     "cmd": [
-     "0x1.8000000000000p+1",
+     "0x0.0p+0",
      "0x0.0p+0"
     ],
     "empty": 0,
     "rebound": 1,
     "no_cloud": 0,
     "regime": [
-     "DRIVE",
-     "planner_open"
+     "SHEEP_WAIT",
+     "sheep_wait"
     ],
     "debug": [
      [
@@ -4388,7 +4390,7 @@
       "shw",
       [
        "i",
-       0
+       1
       ]
      ],
      [
@@ -4427,15 +4429,15 @@
     "t": "0x1.999999999999ap+1",
     "pd": "0x1.8e66666666660p+6",
     "cmd": [
-     "0x1.8000000000000p+1",
+     "0x0.0p+0",
      "0x0.0p+0"
     ],
     "empty": 0,
     "rebound": 1,
     "no_cloud": 0,
     "regime": [
-     "DRIVE",
-     "planner_open"
+     "SHEEP_WAIT",
+     "sheep_wait"
     ],
     "debug": [
      [
@@ -4498,7 +4500,7 @@
       "shw",
       [
        "i",
-       0
+       1
       ]
      ],
      [
@@ -4537,15 +4539,15 @@
     "t": "0x1.a666666666667p+1",
     "pd": "0x1.8f99999999993p+6",
     "cmd": [
-     "0x1.8000000000000p+1",
+     "0x0.0p+0",
      "0x0.0p+0"
     ],
     "empty": 0,
     "rebound": 1,
     "no_cloud": 0,
     "regime": [
-     "DRIVE",
-     "planner_open"
+     "SHEEP_WAIT",
+     "sheep_wait"
     ],
     "debug": [
      [
@@ -4608,7 +4610,7 @@
       "shw",
       [
        "i",
-       0
+       1
       ]
      ],
      [
@@ -4647,15 +4649,15 @@
     "t": "0x1.b333333333334p+1",
     "pd": "0x1.90cccccccccc6p+6",
     "cmd": [
-     "0x1.8000000000000p+1",
+     "0x0.0p+0",
      "0x0.0p+0"
     ],
     "empty": 0,
     "rebound": 1,
     "no_cloud": 0,
     "regime": [
-     "DRIVE",
-     "planner_open"
+     "SHEEP_WAIT",
+     "sheep_wait"
     ],
     "debug": [
      [
@@ -4718,7 +4720,7 @@
       "shw",
       [
        "i",
-       0
+       1
       ]
      ],
      [
@@ -4757,15 +4759,15 @@
     "t": "0x1.c000000000000p+1",
     "pd": "0x1.91ffffffffff9p+6",
     "cmd": [
-     "0x1.8000000000000p+1",
+     "0x0.0p+0",
      "0x0.0p+0"
     ],
     "empty": 0,
     "rebound": 1,
     "no_cloud": 0,
     "regime": [
-     "DRIVE",
-     "planner_open"
+     "SHEEP_WAIT",
+     "sheep_wait"
     ],
     "debug": [
      [
@@ -4828,7 +4830,7 @@
       "shw",
       [
        "i",
-       0
+       1
       ]
      ],
      [
@@ -4867,15 +4869,15 @@
     "t": "0x1.ccccccccccccdp+1",
     "pd": "0x1.933333333332cp+6",
     "cmd": [
-     "0x1.8000000000000p+1",
+     "0x0.0p+0",
      "0x0.0p+0"
     ],
     "empty": 0,
     "rebound": 1,
     "no_cloud": 0,
     "regime": [
-     "DRIVE",
-     "planner_open"
+     "SHEEP_WAIT",
+     "sheep_wait"
     ],
     "debug": [
      [
@@ -4938,7 +4940,7 @@
       "shw",
       [
        "i",
-       0
+       1
       ]
      ],
      [
@@ -4977,15 +4979,15 @@
     "t": "0x1.d99999999999ap+1",
     "pd": "0x1.946666666665fp+6",
     "cmd": [
-     "0x1.8000000000000p+1",
+     "0x0.0p+0",
      "0x0.0p+0"
     ],
     "empty": 0,
     "rebound": 1,
     "no_cloud": 0,
     "regime": [
-     "DRIVE",
-     "planner_open"
+     "SHEEP_WAIT",
+     "sheep_wait"
     ],
     "debug": [
      [
@@ -5048,7 +5050,7 @@
       "shw",
       [
        "i",
-       0
+       1
       ]
      ],
      [
@@ -5087,15 +5089,15 @@
     "t": "0x1.e666666666667p+1",
     "pd": "0x1.9599999999992p+6",
     "cmd": [
-     "0x1.8000000000000p+1",
+     "0x0.0p+0",
      "0x0.0p+0"
     ],
     "empty": 0,
     "rebound": 1,
     "no_cloud": 0,
     "regime": [
-     "DRIVE",
-     "planner_open"
+     "SHEEP_WAIT",
+     "sheep_wait"
     ],
     "debug": [
      [
@@ -5158,7 +5160,7 @@
       "shw",
       [
        "i",
-       0
+       1
       ]
      ],
      [
@@ -5197,15 +5199,15 @@
     "t": "0x1.f333333333334p+1",
     "pd": "0x1.96cccccccccc5p+6",
     "cmd": [
-     "0x1.8000000000000p+1",
+     "0x0.0p+0",
      "0x0.0p+0"
     ],
     "empty": 0,
     "rebound": 1,
     "no_cloud": 0,
     "regime": [
-     "DRIVE",
-     "planner_open"
+     "SHEEP_WAIT",
+     "sheep_wait"
     ],
     "debug": [
      [
@@ -5268,7 +5270,7 @@
       "shw",
       [
        "i",
-       0
+       1
       ]
      ],
      [

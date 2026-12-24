@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Part-A characterization runner.
 
-Pins the behaviour of the pinned d3aeda6 controller (see COVERAGE.md) and
+Pins the behaviour of the pinned 6ac3f0a controller (see COVERAGE.md) and
 runs the six bit-exact checks -- every tool once in PINNED mode (replay of
-the d3aeda6 harness core) and once in --LIVE mode (replay of the current
+the 6ac3f0a harness core) and once in --LIVE mode (replay of the current
 worktree core, i.e. the refactored code):
 
   v1       replay_reference.py     issued (v, w) commands, 4 captures
@@ -35,10 +35,11 @@ _HERE = Path(__file__).resolve().parent
 # ---------------------------------------------------------------------------
 
 EXPECTED_HARNESS = {
-    "commit": "d3aeda63a0ba312173aa959e8fb1d52c71e66927",
+    "commit": "6ac3f0a8dcd3361846b12229c0903a2acd0b3b64",
     "files": {
-        "scripts/core.py": "f937d36cafafb8616c8782d234746dde01ae0f2b",
-        "scripts/racer.py": "bb69ca60d33731d9583cb8c0cd35ee2b5479d1e5",
+        "scripts/core.py": "ad627f2e1984ec6175f284c58d27cddcd673f8e1",
+        "scripts/behavior.py": "38c6490f015bbcce7b57676830335cffde9d9e10",
+        "scripts/racer.py": "629836a8535f4939abff88b13bdfe4289fbfc36f",
         "test/debug/replay_capture.py": "5e34b6415d01dab953ed3891ad8a9baf12e4b2e2",
     },
 }

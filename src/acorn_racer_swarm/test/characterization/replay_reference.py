@@ -15,7 +15,7 @@ behavior-refactor worktree.  The ported ``replay_reference.json`` is
 byte-identical to the package-D reference.  Differences from the package-D
 tool, all deliberate:
 
-* the controller code under test is loaded from the pinned d3aeda6 temp
+* the controller code under test is loaded from the pinned 6ac3f0a temp
   harness (:mod:`make_harness` materialises it via ``git show``; the live
   worktree may carry later commits or uncommitted patches),
 * captures are resolved from ``$ACORN_CAPTURES_DIR`` (env), the package-local
@@ -78,6 +78,7 @@ import os
 import subprocess
 import sys
 import time
+import types
 import unittest
 import warnings
 from pathlib import Path
@@ -140,15 +141,23 @@ def _load_module(name: str, path: Path):
 
 
 def _harness_root() -> Path:
-    """Materialise (or verify) the pinned d3aeda6 temp harness."""
+    """Materialise (or verify) the pinned 6ac3f0a temp harness."""
     mh = _load_module("acorn_char_make_harness", _HERE / "make_harness.py")
     return mh.materialize()
 
 
 _HARNESS = _harness_root()
-# The controller under test is the PINNED pre-refactor code, not the live
-# worktree (which may carry later commits or uncommitted patches).
-_CORE = _load_module("acorn_char_core", _HARNESS / "scripts" / "core.py")
+# The controller under test is the PINNED 6ac3f0a code, not the live
+# worktree (which may carry later commits or uncommitted patches).  That
+# core is POST-refactor (it does ``from . import behavior``), so load it
+# through a synthetic package binding (__path__ = harness scripts/) -- the
+# same trick replay_reference_v2.py uses for the live core -- which lets the
+# relative import resolve to the pinned scripts/behavior.py.
+if "acorn_char_pinned_pkg" not in sys.modules:
+    _pkg = types.ModuleType("acorn_char_pinned_pkg")
+    _pkg.__path__ = [str(_HARNESS / "scripts")]
+    sys.modules["acorn_char_pinned_pkg"] = _pkg
+_CORE = importlib.import_module("acorn_char_pinned_pkg.core")
 # Capture loader hints: reuse the package's established npz frame reader
 # (test/debug/replay_capture.py stays the single source for the format).
 _CAPTURE_LOADER = _load_module(
@@ -410,7 +419,7 @@ def run_check(captures_dir: str | None = None, say=print,
               live: bool = False) -> tuple[bool, str]:
     """Direct check: replay everything and demand bit-exact equality.
 
-    Pinned mode (default): replays the d3aeda6 harness core.
+    Pinned mode (default): replays the 6ac3f0a harness core.
     Live mode (--live): replays the WORKTREE core; the issued commands
     must still match the reference bit-for-bit (the command-level
     refactor proof; v2 --live is the full per-frame proof).
@@ -434,7 +443,7 @@ def run_check(captures_dir: str | None = None, say=print,
         else:
             core = _CORE
             mount, params = extract_node_config(core)
-            core_desc = "pinned d3aeda6 harness core"
+            core_desc = "pinned 6ac3f0a harness core"
     except ValueError as exc:
         return False, "config extraction failed: %s" % exc
     say2("characterization reference: CHECK (%s)" % core_desc)

@@ -1,4 +1,4 @@
-# Coverage: what the pinned d3aeda6 behaviour references pin
+# Coverage: what the pinned 6ac3f0a behaviour references pin
 
 Part-A characterization for the behavior refactor (Part B,
 `scripts/behavior.py`). This document states, per behaviour fact, where it is
@@ -17,16 +17,25 @@ References and tools (this directory):
 
 ## 1. Pinned code
 
-Harness commit `d3aeda63a0ba312173aa959e8fb1d52c71e66927` (== `7443d8a` + QoS
-fix), materialized via `git show` into `temp/harness/` (never re-generated
-silently; `manifest.txt` + blob SHAs below are checked by
+Harness commit `6ac3f0a8dcd3361846b12229c0903a2acd0b3b64` (the sheep-contact
+fix — A1 trigger band 0.85 m, B1 clear 2.5 s + free gate 3.5 m — on top of
+the Part-B behaviour refactor, i.e. the d3aeda6 behaviour as a bit-exact
+extraction into `scripts/behavior.py`, plus the fix), materialized via
+`git show` into `temp/harness/` (never re-generated silently;
+`manifest.txt` + blob SHAs below are checked by
 `test_characterization.py`):
 
 | file | blob SHA-1 |
 |---|---|
-| `scripts/core.py` | `f937d36cafafb8616c8782d234746dde01ae0f2b` |
-| `scripts/racer.py` | `bb69ca60d33731d9583cb8c0cd35ee2b5479d1e5` |
+| `scripts/core.py` | `ad627f2e1984ec6175f284c58d27cddcd673f8e1` |
+| `scripts/behavior.py` | `38c6490f015bbcce7b57676830335cffde9d9e10` |
+| `scripts/racer.py` | `629836a8535f4939abff88b13bdfe4289fbfc36f` |
 | `test/debug/replay_capture.py` | `5e34b6415d01dab953ed3891ad8a9baf12e4b2e2` |
+
+The pinned core is post-refactor (`from . import behavior`), so the harness
+pins `behavior.py` as well and `replay_reference.py` loads the harness
+through a synthetic package binding (the same trick the v2 tool uses for
+the live core).
 
 Checks are pure CPython + numpy (no ROS, no Gazebo). Determinism contract:
 `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1` (plus MKL/VECLIB/NUMEXPR forced to
@@ -48,37 +57,44 @@ Regime pairs per capture (`(entry, issuing)`):
 
 | pair | 900 | 1000 | run07 | run11 | total |
 |---|---|---|---|---|---|
-| `DRIVE / planner_drive` | 216 | 231 | 746 | 545 | 1738 |
-| `DRIVE / planner_stop` | — | 56 | 26 | 244 | 326 |
-| `HOLD / hold` | — | 8 | 158 | 156 | 322 |
-| `REVERSE / reverse_run` | 26 | 50 | 26 | 33 | 135 |
+| `DRIVE / planner_drive` | 216 | 231 | 738 | 530 | 1715 |
+| `DRIVE / planner_stop` | — | 56 | 17 | 237 | 310 |
+| `HOLD / hold` | — | 8 | 106 | 154 | 268 |
+| `REVERSE / reverse_run` | 26 | 50 | 18 | 25 | 119 |
+| `SHEEP_WAIT / sheep_wait` | — | — | 79 | 36 | 115 |
 | `REVERSE / reverse_start_stuck` | — | 13 | — | — | 13 |
-| `REVERSE / reverse_start_orbit` | 9 | — | — | 1 | 10 |
-| `HOLD / hold_start` | — | 2 | 3 | 5 | 10 |
-| `REVERSE / reverse_start_holdend` | — | 2 | 3 | 3 | 8 |
-| `SHEEP_WAIT / sheep_wait` | — | — | — | 2 | 2 |
+| `REVERSE / reverse_start_orbit` | 9 | — | — | — | 9 |
+| `HOLD / hold_start` | — | 2 | 2 | 4 | 8 |
+| `REVERSE / reverse_start_holdend` | — | 2 | 2 | 3 | 7 |
 | **NO_CLOUD** | — | — | — | — | **0** |
 
-Entry transitions (the only inter-entry transitions the captures contain):
-`REVERSE→DRIVE 31`, `DRIVE→REVERSE 22`, `DRIVE→HOLD 10`, `HOLD→REVERSE 9`,
-`DRIVE→SHEEP_WAIT 1`, `SHEEP_WAIT→DRIVE 1`. (Run counts check out: 31 reverse
-runs = 22 after DRIVE + 9 after HOLD; 10 hold runs; the single sheep wait is
-2 frames — the only sheep in the four tracks.)
+(The 900/1000 columns are bit-identical to the pre-fix reference — neither
+track has a sheep. run07/run11 are the two 980 m contact runs: with the
+wider trigger band (A1) the wait now latches, and both waits release via
+the clear 2.5 s + free gate 3.5 m (B1) instead of the 15 s timeout.)
 
-Run lengths: HOLD 10 runs, 3–58 frames (sum 332); REVERSE 31 runs, 1–12
-(sum 166); SHEEP_WAIT one run of 2.
+Entry transitions (the only inter-entry transitions the captures contain):
+`REVERSE→DRIVE 29`, `DRIVE→REVERSE 22`, `DRIVE→HOLD 8`, `HOLD→REVERSE 7`,
+`DRIVE→SHEEP_WAIT 2`, `SHEEP_WAIT→DRIVE 2`. (Run counts check out: 30
+reverse runs = 22 after DRIVE + 7 after HOLD + 1 that ends its capture
+(1000); 8 hold runs, all after DRIVE; the two sheep waits are run07
+frames 227–305 (79 frames) and run11 frames 873–908 (36) — both release
+via the clear + free gate.)
+
+Run lengths: HOLD 8 runs, 4–58 frames (sum 276); REVERSE 30 runs, 1–11
+(sum 148); SHEEP_WAIT 2 runs (79, 36).
 
 `last_debug` key presence over the 2564 frames (21 distinct keys):
 
 | key | frames | key | frames |
 |---|---|---|---|
-| `L R bk free g gs k kc lgs n rec shb shc shsw shw v w` (17 keys) | 2564 each | `rhold` | 332 |
-| `rn` | 166 | `shd` | 13 |
+| `L R bk free g gs k kc lgs n rec shb shc shsw shw v w` (17 keys) | 2564 each | `rhold` | 276 |
+| `rn` | 148 | `shd` | 13 |
 | `rc` | 2 | **`rb roy esc escx`** | **0 (never)** |
 
 Consequences: the captures contain **no** fallback/NO_CLOUD frame, **no**
 `planner_open` frame, **no** abort frame (`rb`), **no** yaw-orbit trigger
-(`roy`), **no** spin frame (`esc`/`escx`). All 10 captured orbit starts are
+(`roy`), **no** spin frame (`esc`/`escx`). All 9 captured orbit starts are
 therefore chord starts. No `HOLD→DRIVE` transition ⇒ no `hold_cancel`; no
 `rb` ⇒ no reverse ever starts behind a rear post.
 
@@ -87,8 +103,8 @@ therefore chord starts. No `HOLD→DRIVE` transition ⇒ no `hold_cancel`; no
 | behaviour fact | gap | pinned by |
 |---|---|---|
 | `NO_CLOUD` / `_fallback` (empty and all-NaN clouds; `id(last_debug)` rebind ⇒ fallback) | 0 fallback frames | **S9** — 13 fallback frames (empty 1–5, 10–15; NaN 20–21) |
-| `planner_open` (zero-obstacle frame, max-speed drive) | 0 frames | **S1** (13), **S9** (10), **S10** (14) |
-| SHEEP_WAIT latch **release via clear** | captures: one 2-frame wait | **S1** — latch (shsw streak 2) → wait → release at frame 27 (`shw` 1→0) |
+| `planner_open` (zero-obstacle frame, max-speed drive) | 0 frames | **S9** (10), **S10** (14) |
+| SHEEP_WAIT latch **release via clear** | captures: run07 79 frames (227–305), run11 36 (873–908), both released via the clear + free gate | **S1** — latch (frame 1, `shw`/`shsw` 1) and wait persistence (frames 1–39; the release would land at frame 46, t=4.6 s, outside the 40-frame capture) |
 | SHEEP_WAIT **timeout + cooldown + re-latch** | — | **S2** — timeout at frame 151 (`shc=1`), 8 s trigger cooldown, re-latch at frame 232 (`shsw=2`) |
 | `hold_cancel` (gap opens during hold; planner command handed back, no return) | no HOLD→DRIVE transition | **S10** — frame 25, wall vanishes at t=2.5, cmd `(3.0, 0.0)` |
 | 9 s long hold vs 1.5 s early hold (pd ≥ 100 vs < 100), full stuck/reverse cycle | real (non-convex) geometry in captures | **S3** (long: starts at frames 102/121/141, rn 1/2/3), **S4** (early: frames 27/46, rn 1/2) |
@@ -98,13 +114,13 @@ therefore chord starts. No `HOLD→DRIVE` transition ⇒ no `hold_cancel`; no
 | `rc` rear-clearance bookkeeping | 2 frames | **S5/S6** — `rc=0.5` while the rear post is in the cloud |
 | SPIN entry `abort_ab2_spin` + `spin_hold` + expiry (`esc=0`) | `esc` never in captures | **S5** — entry frame 56 (`+1.6 rad/s`, cmd bits pinned), 7 hold frames, expiry frame 64 |
 | `spin_cancel` (`escx=1`, planner handback) | — | **S6** — frame 58, wall vanishes at t=5.8 |
-| orbit reverse via multi-scale **YAW** test (`roy=1`) | all 10 capture starts are chord | **S8** — 2 yaw starts (frames 59/132, rn 1/2, `roy=1`); 3-s chord out of band (2.5 m) |
+| orbit reverse via multi-scale **YAW** test (`roy=1`) | all 9 capture starts are chord | **S8** — 2 yaw starts (frames 59/132, rn 1/2, `roy=1`); 3-s chord out of band (2.5 m) |
 | orbit reverse via 3-s **CHORD** test with `roy` explicitly absent | — | **S7** — 3 chord starts (frames 29/73/116, rn 1/2/3); `roy` must never appear |
 
 ## 4. Synthetic scenarios (1063 frames)
 
 Double-replay self-check: two replays of the pinned core are record-identical
-(17.0 s / 17.0 s). The key-frame expectations in
+(18.6 s / 17.9 s). The key-frame expectations in
 `synthetic_scenarios.py` are design predictions that were reconciled against
 the pinned code on first generation — the tables in that file document *why*
 each boundary frame lands where it does (float arithmetic on `t = i*0.1`
@@ -114,7 +130,7 @@ cooldown set at the 11.6 s expiry gates until 12.1 s; S5's second
 
 | scenario | frames | pins (regimes / key facts) |
 |---|---|---|
-| `S1_sheep_latch_release` | 40 | SHEEP_WAIT latch (`shsw` 2) and clear-release (frame 27); `planner_open` ×13; no REVERSE/HOLD/SPIN |
+| `S1_sheep_latch_release` | 40 | SHEEP_WAIT latch (frame 1, `shw`/`shsw` 1) and wait persistence (frames 1–39; release at frame 46 / t=4.6 s is outside the capture); no REVERSE/HOLD/SPIN |
 | `S2_sheep_timeout_cooldown` | 300 | 218 wait frames; timeout `shc=1` (151); cooldown; re-latch (232, `shsw=2`) |
 | `S3_hold_end_long` | 150 | 9 s hold; `reverse_start_holdend` (102, `rn=1`); post-hold gate (116–121); stuck starts (121, 141, `rn=2/3`) |
 | `S4_hold_end_early_start_fence` | 60 | 1.5 s early hold; holdend (27, `rn=1`); stuck start (46, `rn=2`) |

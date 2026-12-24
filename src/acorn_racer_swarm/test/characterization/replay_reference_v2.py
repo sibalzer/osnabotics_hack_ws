@@ -11,14 +11,14 @@ EVERY frame of the four recorded captures bit-exactly:
 * whether the frame was a no-cloud (fallback) frame (``last_debug`` was
   NOT rebound; ``regime`` is null),
 * the behaviour regime pair ``(entry, issuing)`` derived by a straight
-  mirror of the pinned d3aeda6 control flow (see COVERAGE.md).  After the
+  mirror of the pinned 6ac3f0a control flow (see COVERAGE.md).  After the
   Part-B refactor the same pair is read from the controller's
   ``last_behavior_path`` hook instead, so the pinned reference doubles as
   the refactor proof.
 
 Usage (plain python3 + numpy, no ROS, no Gazebo):
 
-    # check (default): replays the pinned pre-refactor core and demands
+    # check (default): replays the pinned 6ac3f0a core and demands
     # bit-exact equality with the committed reference:
     python3 test/characterization/replay_reference_v2.py
 
@@ -31,7 +31,7 @@ Usage (plain python3 + numpy, no ROS, no Gazebo):
 
 Determinism, capture discovery, node-config extraction and the pinned
 harness are shared with the v1 tool (imported, not duplicated): the
-controller under test is the d3aeda6 code materialised by make_harness.py
+controller under test is the 6ac3f0a code materialised by make_harness.py
 via ``git show`` -- never silently regenerated.
 """
 
@@ -62,8 +62,9 @@ def _import_v1():
     reuses them instead of duplicating them.  It is imported under the name
     ``acorn_char_v2_v1`` so the two tools can coexist in one process
     (v1 itself pins its harness modules as ``acorn_char_make_harness`` /
-    ``acorn_char_core`` / ``acorn_char_replay_capture`` -- the same pinned
-    code, so the cache is deliberately shared).
+    the synthetic ``acorn_char_pinned_pkg`` package [core + behavior] /
+    ``acorn_char_replay_capture`` -- the same pinned code, so the cache is
+    deliberately shared).
     """
     name = "acorn_char_v2_v1"
     if name in sys.modules:
@@ -912,7 +913,7 @@ def _generated_block() -> dict:
 def run_write(captures_dir: str | None = None, say=print) -> int:
     """Explicit reference regeneration (--write-reference only).
 
-    Two full replays of the PINNED d3aeda6 core must be record-identical
+    Two full replays of the PINNED 6ac3f0a core must be record-identical
     (commands, last_debug, regime pairs, flags) before anything is
     written, so a nondeterministic environment can never poison the
     reference silently.
@@ -923,7 +924,7 @@ def run_write(captures_dir: str | None = None, say=print) -> int:
         say(str(exc))
         return 1
     mount, params = _V1.extract_node_config(_V1._CORE)
-    say("characterization v2 reference: WRITE (pinned d3aeda6 core)")
+    say("characterization v2 reference: WRITE (pinned 6ac3f0a core)")
     say("  captures dir : %s" % cdir)
     say("  threads      : %s" % " ".join(
         "%s=%s" % (k, os.environ[k]) for k in _V1._THREAD_ENV))
@@ -998,7 +999,7 @@ def run_check(captures_dir: str | None = None, say=print,
               live: bool = False) -> tuple[bool, str]:
     """Check: replay everything and demand bit-exact equality.
 
-    Pinned mode (default): replays the d3aeda6 harness core and compares
+    Pinned mode (default): replays the 6ac3f0a harness core and compares
     against the committed reference (regime pairs from the mirror).
     Live mode (--live): replays the WORKTREE core; the regime pairs are
     read from the last_behavior_path hook and the full record (command +
@@ -1030,7 +1031,7 @@ def run_check(captures_dir: str | None = None, say=print,
         core = _V1._CORE
         mount, params = _V1.extract_node_config(core)
         want_hook = False
-        core_desc = "pinned d3aeda6 harness core"
+        core_desc = "pinned 6ac3f0a harness core"
     say2("characterization v2 reference: CHECK (%s)" % core_desc)
     say2("  captures dir : %s" % cdir)
     say2("  threads      : %s" % " ".join(

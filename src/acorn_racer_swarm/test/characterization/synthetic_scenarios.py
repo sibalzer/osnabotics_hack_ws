@@ -14,7 +14,7 @@ encoding, the regime pair, and per-scenario key-frame expectations.
 
 Usage (plain python3 + numpy, no ROS, no Gazebo):
 
-    # check (default): replay everything on the pinned d3aeda6 core and
+    # check (default): replay everything on the pinned 6ac3f0a core and
     # demand record-exact equality with the committed reference:
     python3 test/characterization/synthetic_scenarios.py
 
@@ -186,13 +186,15 @@ S1 = dict(
         # frame 1: streak 2 -> latch (shsw 1), wait
         (1, ("SHEEP_WAIT", "sheep_wait")),
         # sheep out of the cloud from t > 2.0; min_hold = 0 so the clear
-        # timer starts at frame 21 (first non-blocking frame) and the
-        # latch releases 0.6 s later, at frame 27 (t = 2.7):
+        # timer starts at frame 21 (first non-blocking frame).  With the
+        # fixed release delay (2.5 s, plus the free gate which IS open
+        # here: corridor clear -> free 10 m) the release would land at
+        # t = 4.6 s (frame 46), OUTSIDE the 40-frame capture -- the wait
+        # persists to frame 39:
         (26, ("SHEEP_WAIT", "sheep_wait")),
-        (27, ("DRIVE", "planner_open")),
-        (39, ("DRIVE", "planner_open")),
+        (39, ("SHEEP_WAIT", "sheep_wait")),
     ],
-    debug={1: {"shw": 1, "shsw": 1}, 27: {"shw": 0, "shsw": 1}},
+    debug={1: {"shw": 1, "shsw": 1}, 39: {"shw": 1, "shsw": 1}},
     absent_keys=("rc", "esc", "escx", "rn", "rhold", "rb", "roy"),
     must_not_entries=("REVERSE", "HOLD", "SPIN"),
 )
@@ -666,13 +668,13 @@ def _scenarios_meta() -> dict:
 def run_write(say=print) -> int:
     """Explicit reference regeneration (--write-reference only).
 
-    Double replay of the PINNED d3aeda6 core must be record-identical AND
+    Double replay of the PINNED 6ac3f0a core must be record-identical AND
     every scenario's key-frame expectations must hold, before anything is
     written.
     """
     core = _V1._CORE
     mount, params = _V1.extract_node_config(core)
-    say("synthetic scenarios: WRITE (pinned d3aeda6 core)")
+    say("synthetic scenarios: WRITE (pinned 6ac3f0a core)")
     say("  threads : %s" % " ".join(
         "%s=%s" % (k, os.environ[k]) for k in _V1._THREAD_ENV))
     t0 = time.perf_counter()
@@ -720,7 +722,7 @@ def run_write(say=print) -> int:
 def run_check(say=print, live: bool = False) -> tuple:
     """Check: replay everything and demand record-exact equality.
 
-    Pinned mode (default): d3aeda6 harness core, regime pairs from the
+    Pinned mode (default): 6ac3f0a harness core, regime pairs from the
     mirror.  Live mode (--live): worktree core, regime pairs read from
     the last_behavior_path hook (the Part-B refactor proof).
     """
@@ -745,7 +747,7 @@ def run_check(say=print, live: bool = False) -> tuple:
         core = _V1._CORE
         mount, params = _V1.extract_node_config(core)
         want_hook = False
-        core_desc = "pinned d3aeda6 harness core"
+        core_desc = "pinned 6ac3f0a harness core"
     say2("synthetic scenarios: CHECK (%s)" % core_desc)
     say2("  threads : %s" % " ".join(
         "%s=%s" % (k, os.environ[k]) for k in _V1._THREAD_ENV))

@@ -336,8 +336,16 @@ def _update_sheep_wait(
             else:
                 if c._sheep_clear_start is None:
                     c._sheep_clear_start = now
+                # B1: a non-timeout release additionally requires the
+                # corridor to be actually clear again (the planner's free
+                # distance this frame >= sheep_release_free): releasing
+                # while the body still blocks the lane let the deceleration
+                # law re-creep the stopped robot into the contact zone
+                # (980 m run_10 touched at free 0.75, still fully stopped).
                 if (timed_out
-                        or now - c._sheep_clear_start >= p.sheep_clear_time):
+                        or (now - c._sheep_clear_start
+                            >= p.sheep_clear_time
+                            and c.last_free >= p.sheep_release_free)):
                     c._sheep_waiting = False
                     c._sheep_wait_start = None
                     c._sheep_clear_start = None

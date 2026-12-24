@@ -80,14 +80,29 @@ class ControllerParams:
     sheep_min_y_span: float = 0.55
     sheep_max_y_span: float = 1.35
     sheep_min_aspect: float = 1.55
-    sheep_trigger_y: float = 0.65
+    # A1: 0.65 missed the measured 780 m graze offset (cy = -0.75..-0.84):
+    # the wait never latched (shc = shb = 0 on every approach frame) and the
+    # generic deceleration law stopped the robot inside the contact zone
+    # (free 0.5-0.75 m at touch).  0.85 covers the measured band with
+    # margin; the close band (sheep_close_y) still decides blocking.
+    sheep_trigger_y: float = 0.85
     sheep_close_y: float = 1.35
     sheep_confirm_frames: int = 2
     sheep_min_x: float = 1.2
-    sheep_clear_time: float = 0.6
+    # B1: measured lidar-return flicker gaps were 0.31-0.6 s; releasing after
+    # 0.6 s of cluster absence let the wait end while the lane was still
+    # blocked and the generic law re-crept the robot into the contact zone.
+    sheep_clear_time: float = 2.5
     sheep_min_hold: float = 0.0
     sheep_wait_timeout: float = 15.0
     sheep_trigger_cooldown: float = 8.0
+    # B1: a NON-timeout release additionally requires the planner's free
+    # distance along the chosen corridor arc (this frame) to be at least
+    # this far, i.e. the stopped robot must not be able to re-creep into a
+    # still-blocked lane.  Set to slow_distance so "clear" means "full speed
+    # ahead is available again".  The 15 s timeout path is unaffected (a
+    # static look-alike still costs exactly one timeout).
+    sheep_release_free: float = 3.5
     # --- blocked-ahead reverse recovery (no ground truth; odom/lidar only) ---
     recovery_enable: bool = True
     recovery_zero_speed: float = 0.08
@@ -628,6 +643,10 @@ class ControllerCore:
         self.filtered_omega = 0.0
         self._omega_initialized = False
         self.last_command = (0.0, 0.0)
+        # Planner's free distance along the chosen corridor arc this frame
+        # (inf until the first planner run); read by the sheep-release gate
+        # (see sheep_release_free).
+        self.last_free = float("inf")
         self.last_update_time: float | None = None
         self.good_ground_streak = 0
         self.local_ground_cells = 0
@@ -661,6 +680,7 @@ class ControllerCore:
         self.filtered_omega = 0.0
         self._omega_initialized = False
         self.last_command = (0.0, 0.0)
+        self.last_free = float("inf")
         self.last_update_time = None
         self.good_ground_streak = 0
         self.local_ground_cells = 0
@@ -835,6 +855,7 @@ class ControllerCore:
             self.prev_kappa *= 0.6
             self.filtered_omega = 0.0
             self.last_command = (float(p.max_speed), 0.0)
+            self.last_free = float(p.plan_range_m)
             self.last_debug = {
                 "n": 0, "g": float(self.ground_coeff[2]) if self.ground_coeff is not None else None,
                 "gs": self.good_ground_streak, "k": 0.0, "free": round(p.plan_range_m, 2),
@@ -846,6 +867,7 @@ class ControllerCore:
         best_idx = int(np.argmax(scores))
         best_kappa = float(curvatures[best_idx])
         best_free = float(free[best_idx])
+        self.last_free = best_free
 
         blend = p.steering_filter if p.steering_filter > 0.0 else 1.0
         blend = min(max(float(blend), 0.0), 1.0)

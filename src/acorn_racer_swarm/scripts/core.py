@@ -157,6 +157,41 @@ class ControllerParams:
     local_ground_planar_tol: float = 0.08
 
 
+@dataclass
+class StartEscapeGuard:
+    """Candidate-only start-escape guard (switch, NOT a ControllerParams
+    field: a new params field would shift the pinned characterization
+    asdict block).  ``ControllerCore(..., start_escape_guard=None)`` keeps
+    the bit-identical baseline; the guard instance enables the four
+    candidate branches (far-field ground gate, start/corridor gate,
+    lost-track reacquire, fresh ``_fallback`` debug).  All thresholds are
+    candidate-side; see test/plans/start_escape_ground_gate.md."""
+    # (b) start/corridor gate: no confirmed pose, within the start window,
+    # no bilateral rows, corridor still free ahead -> clamp |k|.
+    start_gate_max_dist_m: float = 6.0
+    start_gate_max_curv: float = 0.1
+    start_gate_free_straight_min_m: float = 6.0
+    # (a) far-field ground gate: far-band [lo, hi] residual/phantom test
+    # that may additionally switch the ground model to the local envelope.
+    far_gate_lo_factor: float = 0.75  # times params.ground_range (6.75 m)
+    far_gate_hi_m: float = 10.0  # = params.plan_range_m
+    far_gate_phantom_min_cells: int = 2
+    # rowok: bilateral maize-row evidence from obstacle line returns.
+    rowok_min_pts: int = 4
+    rowok_x_span_m: float = 2.5
+    rowok_dist_min_m: float = 1.0
+    rowok_dist_max_m: float = 4.5
+    rowok_lat_max_m: float = 2.0
+    rowok_sector_min_deg: float = 15.0
+    rowok_sector_max_deg: float = 100.0
+    # (c) lost track: lateral odometry deviation from the confirmed line.
+    lost_lat_m: float = 1.0
+    lost_streak_frames: int = 3
+    reverse_speed_mps: float = 1.2
+    reverse_max_s: float = 2.0
+    reacquire_window_s: float = 3.0
+
+
 def rotation_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
     """Return Rz(yaw) @ Ry(pitch) @ Rx(roll) mapping sensor -> base frame."""
     cr, sr = math.cos(roll), math.sin(roll)
@@ -402,6 +437,89 @@ def plane_terrain_misfit(
     return float(np.median(np.abs(resid)))
 
 
+def plane_terrain_far_gate(
+    points: np.ndarray,
+    plane_coeff: np.ndarray | None,
+    lo_range: float = 6.75,
+    hi_range: float = 10.0,
+    min_height: float = 0.30,
+    cell_size: float = 0.5,
+) -> tuple[float | None, int, bool]:
+    """Far-band ground gate (candidate-only; see StartEscapeGuard).
+
+    Same per-cell ground-minima machinery as ``plane_terrain_misfit``, but
+    gated to the far band ``[lo_range, hi_range]`` instead of the whole
+    9 m plane window.  Returns ``(far_median_abs_residual, phantom_cells,
+    evaluable)`` where ``phantom_cells`` counts far-band cells whose lowest
+    return stands more than ``min_height`` ABOVE the fitted plane (a
+    blocking band / phantom wall the plane path would score as free
+    terrain).  ``evaluable`` is False when the band has no support (the
+    gate then treats the far band as unevaluable and fires).
+    """
+    if points.size == 0 or plane_coeff is None:
+        return (None, 0, False)
+    x = points[:, 0]
+    y = points[:, 1]
+    z = points[:, 2]
+    d = np.hypot(x, y)
+    m = (d >= lo_range) & (d <= hi_range) & (z > -1.5) & (z < 2.0)
+    x, y, z = x[m], y[m], z[m]
+    if x.size < 8:
+        return (None, 0, False)
+    ix = np.floor(x / cell_size).astype(np.int64)
+    iy = np.floor(y / cell_size).astype(np.int64)
+    key = ix * 100000 + (iy + 50000)
+    order = np.lexsort((z, key))
+    _, first = np.unique(key[order], return_index=True)
+    gmin = z[order[first]]
+    resid = (plane_coeff[0] * x[order[first]]
+             + plane_coeff[1] * y[order[first]]
+             + plane_coeff[2] - gmin)
+    return (float(np.median(np.abs(resid))),
+            int(np.count_nonzero(resid > min_height)), True)
+
+
+def rows_visible(
+    obstacles: np.ndarray,
+    min_pts: int = 4,
+    x_span_m: float = 2.5,
+    dist_min_m: float = 1.0,
+    dist_max_m: float = 4.5,
+    lat_max_m: float = 2.0,
+    sector_min_deg: float = 15.0,
+    sector_max_deg: float = 100.0,
+) -> int:
+    """Bilateral maize-row evidence (candidate-only; see StartEscapeGuard).
+
+    Each side sector (``sector_min..max`` deg, ``x > 0.1``) must hold a
+    LINE of obstacle returns: at least ``min_pts`` points, all within
+    ``[dist_min, dist_max]`` m and ``|y| <= lat_max``, whose x-span is at
+    least ``x_span_m``.  The gantry posts fail the distance band; the 9 m
+    plane's terrain phantoms sit beyond the band, so only a true bilateral
+    row pair qualifies.  Returns 1 when both sides qualify, else 0.
+    """
+    if obstacles is None or obstacles.size == 0 or obstacles.shape[0] == 0:
+        return 0
+    x = obstacles[:, 0]
+    y = obstacles[:, 1]
+    d = np.hypot(x, y)
+    base = ((x > 0.1) & (np.abs(y) <= lat_max_m)
+            & (d >= dist_min_m) & (d <= dist_max_m))
+    if not np.any(base):
+        return 0
+    ang = np.degrees(np.arctan2(y[base], x[base]))
+    for side in (+1.0, -1.0):
+        if side > 0.0:
+            m = (ang >= sector_min_deg) & (ang <= sector_max_deg)
+        else:
+            m = (ang <= -sector_min_deg) & (ang >= -sector_max_deg)
+        if np.count_nonzero(m) < min_pts:
+            return 0
+        if float(x[base][m].max() - x[base][m].min()) < x_span_m:
+            return 0
+    return 1
+
+
 def extract_obstacles(
     points: np.ndarray,
     plane_coeff: np.ndarray | None,
@@ -619,6 +737,7 @@ class ControllerCore:
         self,
         mount: LidarMount | None = None,
         params: ControllerParams | None = None,
+        start_escape_guard: StartEscapeGuard | None = None,
     ):
         self.mount = mount or LidarMount()
         self.params = params or ControllerParams()
@@ -650,6 +769,26 @@ class ControllerCore:
         self._escape_until: float | None = None
         self._escape_omega = 0.0
         self._escape_count = 0
+        self.start_escape_guard = start_escape_guard
+        # Start-escape guard state (candidate-only; inert when the guard
+        # switch is off -> bit-identical baseline).
+        self._seg_confirmed: tuple[float, float, float] | None = None
+        self._seg_rowok = 0
+        self._seg_lost = False
+        self._seg_lost_streak = 0
+        self._seg_reverse_ok = False
+        self._seg_reverse_v = 0.0
+        self._seg_reverse_until: float | None = None
+        self._seg_reacquire_until: float | None = None
+        self._seg_halt = False
+        # 48-series: the halt is time-limited (_seg_halt_since = entry
+        # time) and the guard is a start-region guard (_seg_start_done
+        # latches once the corridor was stably tracked; see
+        # behavior._start_escape_guard_step).
+        self._seg_halt_since: float | None = None
+        self._seg_rowok_streak_since: float | None = None
+        self._seg_start_done = False
+        self._gg = 0
         # Inert trace hook (see behavior.behavior_step): None on NO_CLOUD
         # frames, else the frame's (entry, issuing) regime pair.
         self.last_behavior_path = None
@@ -683,6 +822,19 @@ class ControllerCore:
         self._escape_until = None
         self._escape_omega = 0.0
         self._escape_count = 0
+        self._seg_confirmed = None
+        self._seg_rowok = 0
+        self._seg_lost = False
+        self._seg_lost_streak = 0
+        self._seg_reverse_ok = False
+        self._seg_reverse_v = 0.0
+        self._seg_reverse_until = None
+        self._seg_reacquire_until = None
+        self._seg_halt = False
+        self._seg_halt_since = None
+        self._seg_rowok_streak_since = None
+        self._seg_start_done = False
+        self._gg = 0
         self.last_behavior_path = None
 
     def _rear_clearance(self, obstacles: np.ndarray, p: ControllerParams) -> float:
@@ -754,6 +906,8 @@ class ControllerCore:
         # support (see estimate_local_ground) the plane path stays in force.
         ground_heights = None
         gnd = None
+        g = self.start_escape_guard
+        gg = 0
         if p.local_ground_enable:
             if coeff is None:
                 use_local = True
@@ -765,6 +919,31 @@ class ControllerCore:
                 )
                 use_local = (misfit is None
                               or misfit > p.local_ground_planar_tol)
+            # Candidate-only far-field ground gate: the 9 m median above
+            # can pass while a blocking band beyond it (start terrain)
+            # stands > min_height above the plane and is scored as a free
+            # phantom floor by the corridor planner.  When the far band
+            # misfits the plane, has phantom cells, or is unevaluable, the
+            # local envelope is authorised to take over (the plane stays
+            # the fallback when the local model lacks support).
+            if g is not None:
+                if coeff is None:
+                    far_med, far_ph, far_ok = (None, 0, False)
+                else:
+                    far_med, far_ph, far_ok = plane_terrain_far_gate(
+                        robot_pts, coeff,
+                        lo_range=g.far_gate_lo_factor * p.ground_range,
+                        hi_range=g.far_gate_hi_m,
+                        min_height=p.min_height,
+                        cell_size=p.ground_cell_size,
+                    )
+                if (far_med is not None
+                        and far_med > p.local_ground_planar_tol) \
+                        or far_ph >= g.far_gate_phantom_min_cells \
+                        or not far_ok:
+                    gg = 1
+                    if coeff is not None:
+                        use_local = True
             if use_local:
                 gnd = estimate_local_ground(
                     robot_pts,
@@ -789,9 +968,31 @@ class ControllerCore:
             max_height=p.max_height,
             ground_heights=ground_heights,
         )
-        command = self._command_from_obstacles(obstacles, now)
+        if g is not None:
+            # Candidate-only: bilateral row evidence drives the confirmed
+            # corridor pose (rowok frames only; phantoms never overwrite).
+            self._seg_rowok = rows_visible(
+                obstacles,
+                min_pts=g.rowok_min_pts,
+                x_span_m=g.rowok_x_span_m,
+                dist_min_m=g.rowok_dist_min_m,
+                dist_max_m=g.rowok_dist_max_m,
+                lat_max_m=g.rowok_lat_max_m,
+                sector_min_deg=g.rowok_sector_min_deg,
+                sector_max_deg=g.rowok_sector_max_deg,
+            )
+            if self._seg_rowok and pose_xy is not None \
+                    and pose_yaw is not None:
+                self._seg_confirmed = (
+                    float(pose_xy[0]), float(pose_xy[1]), float(pose_yaw))
+        command = self._command_from_obstacles(
+            obstacles, now, path_distance=path_distance)
         # Keep the local-model telemetry across the planner's debug rebuild.
         self.last_debug["lgs"] = self.local_ground_cells
+        if g is not None:
+            self._gg = gg
+            self.last_debug["gg"] = gg
+            self.last_debug["mr"] = 1 if ground_heights is not None else 0
         # Behaviour layer (sheep wait, spin escape, hold/reverse recovery,
         # orbit/stuck detection): bit-exact extraction into behavior.py;
         # it also sets the inert c.last_behavior_path trace hook.
@@ -826,10 +1027,29 @@ class ControllerCore:
         # Moved to behavior.py (bit-exact extraction).
         return behavior._fallback(self, now)
 
+    def _start_gate_active(
+        self, path_distance: float, straight_free: float
+    ) -> int:
+        """Candidate-only start/corridor gate (0/1).  Active while no
+        corridor pose is confirmed yet, the robot is still inside the start
+        window, no bilateral rows are visible, and the straight corridor
+        ahead is still free -- i.e. exactly the situation where an
+        extreme-curvature escape arc (phantom-wall driven) would steer the
+        robot off the track.  Returns 0 when the guard switch is off."""
+        g = self.start_escape_guard
+        if g is None:
+            return 0
+        return int(self._seg_confirmed is None
+                   and path_distance < g.start_gate_max_dist_m
+                   and not self._seg_rowok
+                   and straight_free >= g.start_gate_free_straight_min_m)
+
     def _command_from_obstacles(
-        self, obstacles: np.ndarray, now: float
+        self, obstacles: np.ndarray, now: float,
+        path_distance: float = 0.0,
     ) -> tuple[float, float]:
         p = self.params
+        g = self.start_escape_guard
         if obstacles.size == 0 or obstacles.shape[0] == 0:
             # Open space (e.g. start/finish clear zone): keep heading and drive.
             self.prev_kappa *= 0.6
@@ -840,10 +1060,26 @@ class ControllerCore:
                 "gs": self.good_ground_streak, "k": 0.0, "free": round(p.plan_range_m, 2),
                 "v": round(float(p.max_speed), 2), "w": 0.0,
             }
+            if g is not None:
+                # k = 0 already satisfies the gate's |k| bound; sg only
+                # reports that the gate conditions hold.
+                self.last_debug["sg"] = self._start_gate_active(
+                    path_distance, p.plan_range_m)
+                self.last_debug["rowok"] = int(self._seg_rowok)
+                self.last_debug["cb"] = 0
             return self.last_command
 
         curvatures, free, scores = plan_corridor_arcs(obstacles, p)
         best_idx = int(np.argmax(scores))
+        # Candidate-only start gate: after the FULL scoring (baseline debug
+        # values computed unchanged), suppress extreme escape arcs by
+        # re-argmaxing over |k| <= start_gate_max_curv only.
+        sg = self._start_gate_active(
+            path_distance, float(free[len(curvatures) // 2]))
+        if sg:
+            mask = np.abs(curvatures) <= g.start_gate_max_curv
+            if mask.any():
+                best_idx = int(np.argmax(np.where(mask, scores, -np.inf)))
         best_kappa = float(curvatures[best_idx])
         best_free = float(free[best_idx])
 
@@ -871,6 +1107,10 @@ class ControllerCore:
             "bk": round(math.degrees(best_kappa * p.lookahead_m), 1),
             "free": round(best_free, 2),
         }
+        if g is not None:
+            self.last_debug["sg"] = sg
+            self.last_debug["rowok"] = int(self._seg_rowok)
+            self.last_debug["cb"] = 0
 
         if v_clear <= 0.05:
             self.prev_kappa = kappa

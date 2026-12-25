@@ -181,11 +181,37 @@ def estimate_local_ground(
         return None
     # Jacobi fill: unsupported cells take the average of their supported
     # neighbours, iterated until the fill has propagated across the window.
+    # COMMIT-9 (plan section 8.9, bit-exact rewrite): the pad buffer and
+    # the neighbour-average buffer are allocated ONCE and reused across
+    # all n_fill iterations.  The edge row/column of the pad buffer is
+    # copied from the interior after the interior copy (identical values
+    # to np.pad(mode="edge")), and the update is applied IN PLACE --
+    # support cells are never written, so they stay pinned at gmin
+    # exactly like the reference's np.where(support, gmin, avg).  Same
+    # four neighbour values in the same right+left+down+up order, and
+    # x*0.25 == x/4.0 bit-for-bit in IEEE-754 (exact rescale of the
+    # exponent).  Measured (results/mppi_fast/bench_localground.*; 196
+    # real frames, 128 iters, single-thread, all variants bit-identical):
+    # median 6.76 -> 3.53 ms, p95 7.03 -> 3.85 ms per fill; the
+    # gather/indexed variants (A, C, C+early-exit) are SLOWER on real
+    # frames (advanced-index traffic; real grids are ~48x48 with ~77%
+    # unsupported cells) and were dropped after the measurement.
     filled = gmin.copy()
+    nb = np.empty((ny + 2, nx + 2))
+    mask = ~support
+    avg = np.empty((ny, nx))
     for _ in range(n_fill):
-        nb = np.pad(filled, 1, mode="edge")
-        avg = (nb[1:-1, 2:] + nb[1:-1, :-2] + nb[2:, 1:-1] + nb[:-2, 1:-1]) / 4.0
-        filled = np.where(support, gmin, avg)
+        nb[1:-1, 1:-1] = filled
+        nb[0, :] = nb[1, :]
+        nb[-1, :] = nb[-2, :]
+        nb[:, 0] = nb[:, 1]
+        nb[:, -1] = nb[:, -2]
+        avg[...] = nb[1:-1, 2:]
+        avg += nb[1:-1, :-2]
+        avg += nb[2:, 1:-1]
+        avg += nb[:-2, 1:-1]
+        avg *= 0.25
+        filled[mask] = avg[mask]
     # Median 3x3 smoothing suppresses single-cell dips and spikes.
     w = np.lib.stride_tricks.sliding_window_view(
         np.pad(filled, 1, mode="edge"), (3, 3))

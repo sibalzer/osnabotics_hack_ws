@@ -236,10 +236,24 @@ class ControllerCore:
         params: ControllerParams | None = None,
         start_escape_guard: StartEscapeGuard | None = None,
         hold_short_enable: bool = False,
+        planner_name: str = "arc",
         planner: planner.Planner | None = None,
     ):
         self.mount = mount or LidarMount()
         self.params = params or ControllerParams()
+        if planner_name not in ("arc", "mppi", "mppi_fast"):
+            raise ValueError(
+                "unknown planner %r (expected 'arc', 'mppi' or "
+                "'mppi_fast')" % (planner_name,))
+        if planner is not None and not hasattr(planner, "plan"):
+            # The legacy v0.4 switch was a string kwarg; here `planner`
+            # is the seam injection point (a Planner instance or None).
+            # Fail fast on the old call shape instead of corrupting
+            # self._planner.
+            raise TypeError(
+                "planner must be a Planner instance or None, got %r "
+                "(the mode switch is planner_name=)" % (planner,))
+        self.planner_name = planner_name
         self.ground_coeff: np.ndarray | None = None
         self.prev_heading = 0.0
         self.prev_kappa = 0.0
@@ -312,9 +326,42 @@ class ControllerCore:
         # Planner seam (b03 process() decomposition): the single protocol
         # and the default corridor-arc decision.  The constructor keyword
         # is the only injection point (no ROS parameter or flag); with no
-        # adapter the unchanged default path runs.
-        self._planner = (
-            planner if planner is not None else ArcPlanner(self))
+        # adapter the unchanged default path runs.  In an MPPI mode the
+        # seam is the mppi_adapter.MppiPlannerAdapter wrapping the lazy-
+        # imported arm (the arm modules are imported ONLY when
+        # planner_name != "arc": the default-off path stays bit-identical
+        # to the arc baseline -- no module import, no extra work).  The
+        # swappable-planner trace hooks (inert in arc mode): last_mppi is
+        # None except on cloud frames in an MPPI mode, _mppi_fallbacks
+        # counts the arc takeovers.
+        self.last_mppi = None
+        self._mppi_fallbacks = 0
+        self._mppi_planner = None
+        if planner_name == "mppi":
+            try:
+                from . import mppi_planner  # type: ignore
+            except ImportError:  # pragma: no cover - installed script mode
+                import mppi_planner  # type: ignore
+            self._mppi_planner = mppi_planner.MppiPlanner(self.params)
+        elif planner_name == "mppi_fast":
+            # Opt-in fast arm (test/plans/mppi_fast_profile.md): lazy
+            # import so the default arc / old mppi paths never load it.
+            try:
+                from . import mppi_fast_planner  # type: ignore
+            except ImportError:  # pragma: no cover - installed script mode
+                import mppi_fast_planner  # type: ignore
+            self._mppi_planner = mppi_fast_planner.MppiFastPlanner(
+                self.params)
+        if planner is not None:
+            self._planner = planner
+        elif self._mppi_planner is not None:
+            try:
+                from . import mppi_adapter  # type: ignore
+            except ImportError:  # pragma: no cover - installed script mode
+                import mppi_adapter  # type: ignore
+            self._planner = mppi_adapter.MppiPlannerAdapter(self)
+        else:
+            self._planner = ArcPlanner(self)
 
     def reset(self) -> None:
         self.ground_coeff = None
@@ -362,6 +409,10 @@ class ControllerCore:
         self._seg_start_done = False
         self._gg = 0
         self.last_behavior_path = None
+        self.last_mppi = None
+        self._mppi_fallbacks = 0
+        if self._mppi_planner is not None:
+            self._mppi_planner.reset()
 
     def _rear_clearance(self, obstacles: np.ndarray, p: ControllerParams) -> float:
         # Moved to behavior.py (bit-exact extraction).

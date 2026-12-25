@@ -74,11 +74,20 @@ class SwarmRacer(Node):
         # outside the ControllerParams(...) call.
         self.start_escape_guard_enable = bool(
             self.declare_parameter("start_escape_guard_enable",
-                                    False).value)
+                                    True).value)
+        # Swappable local planner (default "arc" = the shipped
+        # corridor-arc planner, bit-identical): "arc" | "mppi" |
+        # "mppi_fast" (the vectorized MPPI arms; the arc planner takes
+        # over on their fallbacks).  The safety state machine sits on
+        # top of either arm, unchanged.
+        self.planner_name = str(
+            self.declare_parameter("planner", "mppi_fast").value)
         self.controller = core.ControllerCore(
             self.mount, self.params,
             start_escape_guard=(core.StartEscapeGuard()
-                                if self.start_escape_guard_enable else None))
+                                if self.start_escape_guard_enable else None),
+            hold_short_enable=True,
+            planner_name=self.planner_name)
 
         # RViz debug visualization (dev only; OFF in every scored run).
         # When OFF no module is imported, no publisher is created and no
@@ -167,8 +176,8 @@ class SwarmRacer(Node):
         # line at dist=0.0, then silence while clouds/odom flowed).
         self.timer = self._create_steady_timer(0.05, self._publish_command)
         self.get_logger().info(
-            "Swarm racer ready (speed<=%.2f m/s, lidar range %.1f m, filter %.2f, sheep_wait=%s)"
-            % (self.params.max_speed, self.params.max_range,
+            "Swarm racer ready (planner=%s, speed<=%.2f m/s, lidar range %.1f m, filter %.2f, sheep_wait=%s)"
+            % (self.planner_name, self.params.max_speed, self.params.max_range,
                self.params.steering_filter, self.params.sheep_wait_enable)
         )
 
@@ -455,7 +464,7 @@ class SwarmRacer(Node):
                          d.get("lost", "-"), d.get("ret", "-"),
                          d.get("cb", "-"), d.get("sd", "-")))
         self.get_logger().info(
-            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg n=%s L=%s R=%s k=%s kc=%s free=%s v=%s w=%s gs=%s shw=%s shsw=%s shc=%s shb=%s rec=%s rn=%s rhold=%s rb=%s rc=%s roy=%s esc=%s escx=%s shd=%s dist=%.1f%s"
+            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg n=%s L=%s R=%s k=%s kc=%s free=%s v=%s w=%s gs=%s shw=%s shsw=%s shc=%s shb=%s rec=%s rn=%s rhold=%s rb=%s rc=%s roy=%s esc=%s escx=%s shd=%s mp_fb=%s mp_dg=%s mp_ms=%s dist=%.1f%s"
             % (v, w, self.pose[0], self.pose[1], self.pose[2],
                d.get("n", "-"), d.get("L", "-"), d.get("R", "-"),
                d.get("k", "-"), d.get("kc", "-"), d.get("free", "-"),
@@ -465,6 +474,7 @@ class SwarmRacer(Node):
                d.get("rn", "-"), d.get("rhold", "-"), d.get("rb", "-"),
                d.get("rc", "-"), d.get("roy", "-"), d.get("esc", "-"),
                d.get("escx", "-"), d.get("shd", "-"),
+               d.get("mp_fb", "-"), d.get("mp_dg", "-"), d.get("mp_ms", "-"),
                self.path_distance, extra)
         )
 

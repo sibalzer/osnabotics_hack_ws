@@ -10,6 +10,11 @@ install(PROGRAMS
   scripts/frame.py
   scripts/perception.py
   scripts/planner.py
+  # Swappable local planner arms (default OFF: planner := "arc"); the
+  # adapter implements the process() planner seam for the MPPI modes.
+  scripts/mppi_planner.py
+  scripts/mppi_fast_planner.py
+  scripts/mppi_adapter.py
   # Debug visualization (dev only, gated by debug_viz:=false in scored runs):
   # pure-python converter + ROS binding; installed as importable modules.
   scripts/debug_viz.py

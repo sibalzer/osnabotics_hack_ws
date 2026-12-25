@@ -5,6 +5,8 @@ find_package(ament_cmake REQUIRED)
 
 install(PROGRAMS
   scripts/racer.py
+  # Stillstand hold + through-crawl supervisor (default-off flags):
+  scripts/stillstand_crawl.py
   scripts/core.py
   scripts/behavior.py
   # Debug visualization (dev only, gated by debug_viz:=false in scored runs):

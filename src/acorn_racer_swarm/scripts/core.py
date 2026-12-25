@@ -542,14 +542,20 @@ def extract_obstacles(
     min_height: float = 0.30,
     max_height: float = 3.0,
     ground_heights: np.ndarray | None = None,
+    return_heights: bool = False,
 ) -> np.ndarray:
     """Return obstacle points (x, y) in the robot frame above local ground.
 
     ``ground_heights`` (per-point height above the local ground model) is
     used verbatim when given; otherwise the height is measured against the
-    fitted plane, or against z = 0 when no plane was fitted.
+    fitted plane, or against z = 0 when no plane was fitted. With
+    ``return_heights`` the per-point height is returned alongside the
+    (x, y) points (through-crawl classifier input); the default keeps the
+    historical single-array return.
     """
     if points.size == 0:
+        if return_heights:
+            return np.empty((0, 2)), np.empty(0)
         return np.empty((0, 2))
     x = points[:, 0]
     y = points[:, 1]
@@ -568,7 +574,11 @@ def extract_obstacles(
         & (height <= max_height)
     )
     if not np.any(mask):
+        if return_heights:
+            return np.empty((0, 2)), np.empty(0)
         return np.empty((0, 2))
+    if return_heights:
+        return np.column_stack((x[mask], y[mask])), height[mask]
     return np.column_stack((x[mask], y[mask]))
 
 
@@ -630,6 +640,7 @@ def side_distances(
 def plan_corridor_arcs(
     obstacles: np.ndarray,
     params: ControllerParams,
+    clearance_radius_m: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Score constant-curvature forward arcs by collision-free travel.
 
@@ -639,6 +650,11 @@ def plan_corridor_arcs(
     The arc that stays free longest (with a small preference for straighter
     curvatures and for bending away from the nearer side) is the corridor
     direction to follow.
+
+    ``clearance_radius_m`` (default None: the bit-exact base radius
+    ``path_half_width + plan_margin_m``) overrides the inflation radius; the
+    through-crawl supervisor evaluates the same arc candidates with the
+    smaller candidates from its config sweep.
     """
     p = params
     cell = p.plan_cell_m
@@ -655,7 +671,8 @@ def plan_corridor_arcs(
     ok = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
     occ[ix[ok], iy[ok]] = True
 
-    radius = p.path_half_width + p.plan_margin_m
+    radius = (clearance_radius_m if clearance_radius_m is not None
+              else p.path_half_width + p.plan_margin_m)
     rc = int(math.ceil(radius / cell))
     limit = (radius / cell) ** 2 + 1e-9
     inflated = np.zeros_like(occ)
@@ -754,6 +771,8 @@ class ControllerCore:
         params: ControllerParams | None = None,
         start_escape_guard: StartEscapeGuard | None = None,
         hold_short_enable: bool = False,
+        crawl_enable: bool = False,
+        stillstand_config: "object | None" = None,
     ):
         self.mount = mount or LidarMount()
         self.params = params or ControllerParams()
@@ -826,6 +845,39 @@ class ControllerCore:
         # Inert trace hook (see behavior.behavior_step): None on NO_CLOUD
         # frames, else the frame's (entry, issuing) regime pair.
         self.last_behavior_path = None
+        self._ss_rev_start: tuple[float, tuple[float, float]] | None = None
+        # Through-crawl (Hebel 2, SWE-Plan A3-A5 + trigger fix): default
+        # OFF, constructor-only flag (no ControllerParams field; the
+        # characterization structure gate pins the dataclass asdict).
+        # Once 8 s of gate-open odometry show net displacement below
+        # max_crawl_m (2 m) with a closed corridor, the supervisor
+        # crawls slowly along the best forward arc (smaller clearance
+        # radius sweep, else lowest band-density arc); the stall gate
+        # and the command override live in behavior (additive cw* debug).
+        self._crawl_enable = bool(crawl_enable)
+        self._still_config = None
+        self._still_sup = None
+        if self._crawl_enable:
+            import stillstand_crawl
+
+            self._still_config = (
+                stillstand_config or stillstand_crawl.StillstandConfig())
+
+            def _still_plan(obstacles, heights, clearance_radius_m):
+                # Contract: (obstacles, heights, radius) -> (curvatures,
+                # free) arrays over the planner's curvature candidates at
+                # the given clearance radius. The heights stay on the
+                # supervisor side (band / forbidden-arc logic).
+                arc = plan_corridor_arcs(
+                    obstacles, self.params,
+                    clearance_radius_m=clearance_radius_m)
+                return arc[0], arc[1]
+
+            self._still_sup = stillstand_crawl.StillstandSupervisor(
+                config=self._still_config, plan=_still_plan,
+                max_speed=self.params.max_speed,
+                max_turn_rate=self.params.max_turn_rate,
+                k_outer_wheel=self.params.k_outer_wheel)
 
     def reset(self) -> None:
         self.ground_coeff = None
@@ -873,6 +925,9 @@ class ControllerCore:
         self._seg_start_done = False
         self._gg = 0
         self.last_behavior_path = None
+        self._ss_rev_start = None
+        if self._still_sup is not None:
+            self._still_sup.reset()
 
     def _rear_clearance(self, obstacles: np.ndarray, p: ControllerParams) -> float:
         # Moved to behavior.py (bit-exact extraction).
@@ -914,10 +969,14 @@ class ControllerCore:
             if len(pose) >= 3:
                 pose_yaw = float(pose[2])
         if sensor_points is None or sensor_points.size == 0:
+            if self._still_sup is not None:
+                self._still_sup.reset()
             return self._fallback(now)
 
         robot_pts = transform_lidar_points(sensor_points, self.mount)
         if robot_pts.size == 0:
+            if self._still_sup is not None:
+                self._still_sup.reset()
             return self._fallback(now)
 
         coeff = estimate_ground_plane(
@@ -1002,14 +1061,26 @@ class ControllerCore:
         self.local_ground_cells = (
             int(gnd["n_support"]) if gnd is not None else 0)
 
-        obstacles = extract_obstacles(
-            robot_pts,
-            self.ground_coeff,
-            max_range=p.max_range,
-            min_height=p.min_height,
-            max_height=p.max_height,
-            ground_heights=ground_heights,
-        )
+        if self._crawl_enable:
+            obstacles, obs_heights = extract_obstacles(
+                robot_pts,
+                self.ground_coeff,
+                max_range=p.max_range,
+                min_height=p.min_height,
+                max_height=p.max_height,
+                ground_heights=ground_heights,
+                return_heights=True,
+            )
+        else:
+            obstacles = extract_obstacles(
+                robot_pts,
+                self.ground_coeff,
+                max_range=p.max_range,
+                min_height=p.min_height,
+                max_height=p.max_height,
+                ground_heights=ground_heights,
+            )
+            obs_heights = None
         if g is not None:
             # Candidate-only: bilateral row evidence drives the confirmed
             # corridor pose (rowok frames only; phantoms never overwrite).
@@ -1047,7 +1118,8 @@ class ControllerCore:
         # it also sets the inert c.last_behavior_path trace hook.
         return behavior.behavior_step(
             self, command, obstacles, robot_pts, ground_heights,
-            now, pose_xy, pose_yaw, path_distance)
+            now, pose_xy, pose_yaw, path_distance,
+            obs_heights=obs_heights)
 
     def _find_sheep_clusters(
         self,

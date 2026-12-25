@@ -854,6 +854,7 @@ def behavior_step(
     pose_xy: tuple[float, float] | None,
     pose_yaw: float | None,
     path_distance: float,
+    obs_heights: np.ndarray | None = None,
 ) -> tuple[float, float]:
     """Run the behaviour layer for one frame and return its command.
 
@@ -933,6 +934,15 @@ def behavior_step(
         # and trigger the spin escape one cycle early on resume.
         c._rb_streak = 0
         c.last_debug["rec"] = 0
+        if c._still_sup is not None:
+            # The crossing body stops the crawl too: the episode dies
+            # without counting a failed arc (external stop), the counter
+            # and latch state survive; the trigger window drops (no
+            # sheep wait); drop the cw* keys.
+            c._still_sup.park(now, pose_xy, count_as_failure=False)
+            for key in ("cw", "cwr", "cwf", "cwc", "cwd", "cwt", "cwp",
+                        "cwb"):
+                c.last_debug.pop(key, None)
         c.last_behavior_path = ("SHEEP_WAIT", "sheep_wait")
         return c.last_command
     c.last_debug.setdefault("shw", 0)
@@ -986,13 +996,20 @@ def behavior_step(
                 if budget <= 0.0:
                     # Rear lidar sees an obstacle inside the safe reverse
                     # margin: abort rather than back into it (AB1).
-                    return _abort_recovery(
+                    abort = _abort_recovery(
                         c, obstacles, now, p,
                         spin_issuing="abort_ab1_spin",
                         abort_issuing="abort_ab1",
                         clear_reverse_window=True,
                         clear_zero_since=True,
                         clear_movement_histories=True)
+                    if (c._crawl_enable and pose_xy is not None
+                            and c._still_sup is not None
+                            and c.last_behavior_path != ("SPIN", "abort_ab1_spin")):
+                        # Aborted attempt: the reverse never completed,
+                        # count it as a failure at the current place.
+                        c._still_sup.note_reverse(pose_xy, 0.0)
+                    return abort
                 c._recovery_until = min(c._recovery_until, now + budget)
                 c._rb_streak = 0
                 c._escape_count = 0
@@ -1003,6 +1020,85 @@ def behavior_step(
                 return c.last_command
             c._recovery_until = None
             _window_expiry(c, now, p)
+            if (c._crawl_enable and pose_xy is not None
+                    and c._still_sup is not None
+                    and c._ss_rev_start is not None):
+                # End of the bounded reverse attempt: success (odom
+                # progress from its start) re-arms, a failure at the
+                # same place accumulates toward the crawl trigger.
+                c._still_sup.note_reverse(
+                    pose_xy,
+                    math.hypot(pose_xy[0] - c._ss_rev_start[1][0],
+                               pose_xy[1] - c._ss_rev_start[1][1]))
+        # Through-crawl (Hebel 2, SWE-Plan A3-A5 + trigger fix): once
+        # 8 s of gate-open odometry show net displacement below
+        # max_crawl_m (2 m) while the corridor is still closed, crawl
+        # slowly (<= max_crawl_speed) along the best forward arc with a
+        # smaller clearance radius (else the lowest band-density allowed
+        # arc). Abort without progress, at the time/distance limit, or
+        # on fresh sheep suspicion hands back to the bounded reverse;
+        # after two failed arcs the crawl latches until odom progress
+        # from the latch pose or a free base corridor (additive cw*
+        # debug, flag-gated). Gate: only on frames where no
+        # recovery/hold/escape machinery is active.
+        if (c._crawl_enable and c._still_sup is not None
+                and pose_xy is not None
+                and c._recovery_until is None
+                and c._recovery_hold_until is None
+                and c._escape_until is None):
+            ss = c._still_sup
+            ss.note_progress(now, pose_xy)
+            ss_heights = obs_heights
+            if (ss_heights is None
+                    or ss_heights.shape[0] != obstacles.shape[0]):
+                ss_heights = np.zeros(obstacles.shape[0])
+            ss_dec = ss.update(
+                now=now,
+                pose=pose_xy,
+                planner_stopped=command[0] <= p.recovery_zero_speed,
+                suspicion=(int(c.last_debug.get("shc", 0))
+                           + int(c.last_debug.get("shb", 0))) >= 1,
+                obstacles=obstacles,
+                heights=ss_heights)
+            c.last_debug.update(ss_dec.debug)
+            if ss_dec.state == "active":
+                c.last_command = ss_dec.cmd
+                c.last_behavior_path = ("CRAWL", "crawl_drive")
+                return c.last_command
+            if ss_dec.retreat:
+                # Abort transition: the existing bounded reverse policy
+                # takes the wheel exactly like the recovery aborts.
+                budget = _reverse_budget(c, obstacles, p)
+                if budget > 0.0:
+                    c._recovery_until = now + budget
+                    c._rb_streak = 0
+                    c._escape_count = 0
+                    c._recovery_cooldown_until = c._recovery_until + \
+                        p.recovery_cooldown
+                    c._recovery_count += 1
+                    c._zero_since = None
+                    c._pos_hist.clear()
+                    c._yaw_hist.clear()
+                    c.last_command = (-p.recovery_reverse_speed, 0.0)
+                    c.last_debug["rec"] = 1
+                    c.last_debug["rn"] = c._recovery_count
+                    c.last_behavior_path = ("CRAWL", "abort_reverse")
+                    c._ss_rev_start = (now, pose_xy)
+                    return c.last_command
+                c.last_debug["rec"] = 0
+                c.last_debug["rb"] = 1
+                if _maybe_start_escape(c, obstacles, now, p):
+                    c.last_command = (0.0, c._escape_omega)
+                    c.last_debug["esc"] = 1
+                    c.last_behavior_path = ("SPIN", "crawl_abort_spin")
+                else:
+                    c._recovery_cooldown_until = now + p.recovery_cooldown
+                    c.last_command = (0.0, 0.0)
+                    c.last_behavior_path = ("DRIVE", "crawl_abort")
+                return c.last_command
+            for key in ("cwd", "cwt", "cwp", "cwb", "cwf", "cwc"):
+                if key not in ss_dec.debug:
+                    c.last_debug.pop(key, None)
         # A blocked corridor may clear by itself (crossing sheep, moving
         # obstacle). Before backing out, hold still for several seconds;
         # cancel the hold as soon as a forward gap opens.
@@ -1023,15 +1119,26 @@ def behavior_step(
                 c._recovery_hold_done = True
                 budget = _reverse_budget(c, obstacles, p)
                 if budget <= 0.0:
-                    return _abort_recovery(
+                    abort = _abort_recovery(
                         c, obstacles, now, p,
                         spin_issuing="abort_ab2_spin",
                         abort_issuing="abort_ab2",
                         clear_zero_since=True,
                         clear_hold_done=True,
                         hold_debug=0)
-                return _start_reverse(
+                    if (c._crawl_enable and pose_xy is not None
+                            and c._still_sup is not None
+                            and c.last_behavior_path != ("SPIN", "abort_ab2_spin")):
+                        # The reverse never started: count the aborted
+                        # attempt as a failure at the current place.
+                        c._still_sup.note_reverse(pose_xy, 0.0)
+                    return abort
+                rev = _start_reverse(
                     c, now, budget, p, "reverse_start_holdend")
+                if (c._crawl_enable and pose_xy is not None
+                        and c._still_sup is not None):
+                    c._ss_rev_start = (now, pose_xy)
+                return rev
         # Orbit / trapped-in-place detection using odometry only: moving
         # at speed but not getting anywhere for a few seconds means we
         # are circling a hazard or stuck on a wall.
@@ -1082,12 +1189,21 @@ def behavior_step(
         if orbit_stuck and now >= c._recovery_cooldown_until:
             budget = _reverse_budget(c, obstacles, p)
             if budget <= 0.0:
-                return _abort_recovery(
+                abort = _abort_recovery(
                     c, obstacles, now, p,
                     spin_issuing="abort_ab3_spin",
                     abort_issuing="abort_ab3")
-            return _start_reverse(
+                if (c._crawl_enable and pose_xy is not None
+                        and c._still_sup is not None
+                        and c.last_behavior_path != ("SPIN", "abort_ab3_spin")):
+                    c._still_sup.note_reverse(pose_xy, 0.0)
+                return abort
+            rev = _start_reverse(
                 c, now, budget, p, "reverse_start_orbit")
+            if (c._crawl_enable and pose_xy is not None
+                    and c._still_sup is not None):
+                c._ss_rev_start = (now, pose_xy)
+            return rev
         # The hold anchor (re-arm invariant) dies with odom progress:
         # the blockade episode is over and the next hold may re-arm.
         if (c._hold_short_enable and c._hold_spot is not None
@@ -1136,13 +1252,22 @@ def behavior_step(
         if stuck and now >= c._recovery_cooldown_until and c._recovery_hold_done:
             budget = _reverse_budget(c, obstacles, p)
             if budget <= 0.0:
-                return _abort_recovery(
+                abort = _abort_recovery(
                     c, obstacles, now, p,
                     spin_issuing="abort_ab4_spin",
                     abort_issuing="abort_ab4",
                     clear_hold_done=True)
-            return _start_reverse(
+                if (c._crawl_enable and pose_xy is not None
+                        and c._still_sup is not None
+                        and c.last_behavior_path != ("SPIN", "abort_ab4_spin")):
+                    c._still_sup.note_reverse(pose_xy, 0.0)
+                return abort
+            rev = _start_reverse(
                 c, now, budget, p, "reverse_start_stuck")
+            if (c._crawl_enable and pose_xy is not None
+                    and c._still_sup is not None):
+                c._ss_rev_start = (now, pose_xy)
+            return rev
     c.last_debug["rec"] = 0
     if hold_cancelled:
         c.last_behavior_path = ("DRIVE", "hold_cancel")

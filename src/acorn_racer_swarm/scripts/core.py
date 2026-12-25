@@ -236,6 +236,7 @@ class ControllerCore:
         params: ControllerParams | None = None,
         start_escape_guard: StartEscapeGuard | None = None,
         hold_short_enable: bool = False,
+        min_drive_speed_enable: bool = False,
         planner: planner.Planner | None = None,
     ):
         self.mount = mount or LidarMount()
@@ -282,6 +283,17 @@ class ControllerCore:
         # takes over immediately (additive ``hra`` debug).
         self._hold_short_enable = bool(hold_short_enable)
         self._hold_spot: tuple[float, float] | None = None
+        # Mindestfahrt 0.5 m/s (48-series stall fix): default OFF,
+        # constructor-only flag (no ControllerParams field; the
+        # characterization structure gate pins the dataclass asdict).
+        # When on, the behaviour DRIVE tail floors the planner's crawl
+        # (0.05 < v < 0.5, i.e. free above the stop-distance margin and
+        # below the v = 0.5 brake-law crossing) up to 0.5 m/s -- except
+        # under sheep suspicion (shc/shb) or a tall return (> 0.62 m,
+        # the Person/Ballen proxy) on the chosen arc; a planner stop
+        # (free <= stop distance, v = 0) is never overridden.  See
+        # behavior._min_drive_floor and test/plans/min_drive_speed_fix.md.
+        self._min_drive_enable = bool(min_drive_speed_enable)
         self.start_escape_guard = start_escape_guard
         # Start-escape guard state (candidate-only; inert when the guard
         # switch is off -> bit-identical baseline).

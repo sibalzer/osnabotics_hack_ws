@@ -97,6 +97,28 @@ import numpy as np
 
 
 # ---------------------------------------------------------------------------
+# Mindestfahrt 0.5 m/s (min_drive_speed_enable, constructor flag; default
+# OFF): floor constants.  Sources -- no test-seed meters:
+#
+#   MIN_DRIVE_SPEED_MPS      the Hebel-2 crawl cap (spec for the floor).
+#   MIN_DRIVE_PLANNER_STOP_V the planner's own stop threshold
+#                            (planner.py: v_clear <= 0.05 -> stop), i.e.
+#                            the lower hysteresis edge of the floor band
+#                            (free > stop_distance + 0.05*(slow-stop)/max).
+#   MIN_DRIVE_TALL_Z_MAX_M   the Hebel-2 band ceiling = measured blocker
+#                            ceiling of the 29-window stall diagnosis
+#                            (reports/still_diag_real_20261224.md: all
+#                            stall windows <= 0.62 m in the driving
+#                            band; person return ~1.7 m, bales >= 0.8 m
+#                            -> the height separates them from the
+#                            clump).
+# ---------------------------------------------------------------------------
+MIN_DRIVE_SPEED_MPS = 0.5
+MIN_DRIVE_PLANNER_STOP_V = 0.05
+MIN_DRIVE_TALL_Z_MAX_M = 0.62
+
+
+# ---------------------------------------------------------------------------
 # Rotational clearances (moved here from core.py, which re-exports it so the
 # public API stays unchanged and no circular import appears).
 # ---------------------------------------------------------------------------
@@ -850,6 +872,111 @@ def _start_escape_guard_step(
     return command, False
 
 
+def _min_drive_tall_on_arc(
+    c: Any,
+    robot_pts: np.ndarray,
+    ground_heights: np.ndarray | None,
+) -> bool:
+    """Person/Ballen proxy (Mindestfahrt safety gate).
+
+    True when a return stands ABOVE the band ceiling
+    (``MIN_DRIVE_TALL_Z_MAX_M``, measured against the local ground
+    exactly like the obstacle extraction: the local-model heights
+    verbatim, else the fitted plane, else z) within
+    ``path_half_width + plan_margin_m`` (0.34 m) of the arc the planner
+    just issued (``c.prev_kappa``, the curvature behind the frame's
+    command), up to the parameter-derived reach (the free distance at
+    which the brake law still yields ``MIN_DRIVE_SPEED_MPS``; beyond it
+    the planner already commands at or above the floor -- a no-op).
+
+    Fail-safe, not a classifier: the 29-window stall logs
+    (reports/still_diag_real_20261224.md) show in-band stall-clump
+    heights of 0.53-0.75 m (most <= the 0.62 m band ceiling), so the
+    stall itself never trips the gate, while a person (~1.7 m) or a
+    bale (>= 0.8 m) in the driving band always does.
+    """
+    p = c.params
+    if robot_pts is None or robot_pts.size == 0:
+        return False
+    x = robot_pts[:, 0]
+    y = robot_pts[:, 1]
+    z = robot_pts[:, 2]
+    if ground_heights is not None:
+        h = np.asarray(ground_heights, dtype=np.float64)
+    elif c.ground_coeff is not None:
+        h = z - (c.ground_coeff[0] * x + c.ground_coeff[1] * y
+                + c.ground_coeff[2])
+    else:
+        h = z
+    m = ((h > MIN_DRIVE_TALL_Z_MAX_M) & (h <= p.max_height)
+         & (h >= p.min_height) & (x > 0.0))
+    if not bool(m.any()):
+        return False
+    px = x[m]
+    py = y[m]
+    reach = p.stop_distance + (
+        MIN_DRIVE_SPEED_MPS / p.max_speed
+        * (p.slow_distance - p.stop_distance))
+    k = float(c.prev_kappa)
+    s = np.arange(0.05, reach, 0.05)
+    if abs(k) < 1e-9:
+        ax = s
+        ay = np.zeros_like(s)
+    else:
+        ks = k * s
+        ax = np.sin(ks) / k
+        ay = (1.0 - np.cos(ks)) / k
+    lateral = p.path_half_width + p.plan_margin_m
+    d2 = (px[:, None] - ax[None, :]) ** 2 \
+        + (py[:, None] - ay[None, :]) ** 2
+    return bool((d2 <= lateral * lateral).any())
+
+
+def _min_drive_floor(
+    c: Any,
+    command: tuple[float, float],
+    robot_pts: np.ndarray,
+    ground_heights: np.ndarray | None,
+) -> tuple[float, float, int]:
+    """Mindestfahrt 0.5 m/s floor for one DRIVE-tail frame.
+
+    The hysteresis band is the brake law's own: the floor is armed above
+    the planner stop threshold (``v > MIN_DRIVE_PLANNER_STOP_V`` -- the
+    planner.py stop band, i.e. free above the stop distance with the
+    planner's own margin) and disarmed at the v = 0.5 crossing (free
+    ``stop + (0.5/max_speed)*(slow - stop)`` = 1.3333 m, above which the
+    floor is a no-op).  A frame the planner stopped (v = 0,
+    free <= stop distance) is NEVER floored: the floor can only raise a
+    crawl, never lift a stop (worst case it stops 0.25 m = v^2/2a at
+    0.5 m/s << the 0.9 m stop distance, so the margin stays positive).
+
+    Safeties first: a sheep wait (shw) already owns the frame upstream,
+    here the trigger/blocking cluster (shc/shb > 0) and the Person/Ballen
+    proxy (tall return on the arc) veto the floor.  Returns
+    ``(v, w, msv)`` with ``msv`` 1 = floored, 2 = safety-vetoed,
+    0 = outside the band (the caller logs it as the additive ``msv``
+    debug key, present only while the flag is on).
+    """
+    p = c.params
+    v = float(command[0])
+    if not (MIN_DRIVE_PLANNER_STOP_V < v < MIN_DRIVE_SPEED_MPS):
+        return float(command[0]), float(command[1]), 0
+    if (int(c.last_debug.get("shc", 0))
+            or int(c.last_debug.get("shb", 0))):
+        return float(command[0]), float(command[1]), 2
+    if _min_drive_tall_on_arc(c, robot_pts, ground_heights):
+        return float(command[0]), float(command[1]), 2
+    kappa = float(c.prev_kappa)
+    w = float(np.clip(kappa * MIN_DRIVE_SPEED_MPS,
+                      -p.max_turn_rate, p.max_turn_rate))
+    # Outer-wheel clamp (v + k*|omega| <= max_speed): never binds at the
+    # floor speed (v_cap >= max_speed - k_outer_wheel*max_turn_rate),
+    # kept for parameter-drift safety.
+    v = float(min(MIN_DRIVE_SPEED_MPS,
+                  p.max_speed - p.k_outer_wheel * abs(w)))
+    return v, w, 1
+
+
 def behavior_step(
     c: Any,
     command: tuple[float, float],
@@ -893,7 +1020,11 @@ def behavior_step(
         (claims).
     7.  REVERSE -- stuck with the hold already done: a rear abort goes
         to AB4 or a reverse start opens (both claim).
-    8.  DRIVE -- the tail hands the planner command back (claims).
+    8.  DRIVE -- the tail hands the planner command back (claims); with
+        ``min_drive_speed_enable`` on it first applies the Mindestfahrt
+        0.5 m/s floor (:func:`_min_drive_floor`, safeties shc/shb and the
+        tall-return Person/Ballen proxy vetting) and logs the additive
+        ``msv`` key.
 
     The Stage-1 transition helpers :func:`_start_reverse`,
     :func:`_abort_recovery` and :func:`_window_expiry` hold the
@@ -1150,6 +1281,20 @@ def behavior_step(
             return _start_reverse(
                 c, now, budget, p, "reverse_start_stuck")
     c.last_debug["rec"] = 0
+    if c._min_drive_enable:
+        # Mindestfahrt 0.5 m/s (constructor flag, default OFF): floor the
+        # planner's crawl band.  Structural priority: every safety regime
+        # (SHEEP_WAIT wait, the LOST guard, SPIN, REVERSE, HOLD) claims
+        # its frames earlier in the chain, so a frame reaching this tail
+        # is an unclaimed planner command -- the floor applies to it,
+        # vetoed only by sheep suspicion (shc/shb) or the tall-return
+        # Person/Ballen proxy; a planner stop (free <= stop distance) is
+        # outside the band and never overridden.
+        v, w, msv = _min_drive_floor(
+            c, command, robot_pts, ground_heights)
+        command = (v, w)
+        c.last_command = command
+        c.last_debug["msv"] = msv
     if hold_cancelled:
         c.last_behavior_path = ("DRIVE", "hold_cancel")
     else:

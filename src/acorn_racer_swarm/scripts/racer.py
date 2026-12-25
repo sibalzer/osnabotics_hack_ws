@@ -74,11 +74,21 @@ class SwarmRacer(Node):
         # outside the ControllerParams(...) call.
         self.start_escape_guard_enable = bool(
             self.declare_parameter("start_escape_guard_enable",
-                                    False).value)
+                                    True).value)
+        # Mindestfahrt 0.5 m/s (48-series stall fix): constructor-only
+        # flag, default OFF -- with OFF the commands and the debug keys
+        # are bit-identical to the baseline (see
+        # test/plans/min_drive_speed_fix.md; no ControllerParams field).
+        self.min_drive_speed_enable = bool(
+            self.declare_parameter("min_drive_speed_enable",
+                                    True).value)
         self.controller = core.ControllerCore(
             self.mount, self.params,
+            hold_short_enable=True,
+            min_drive_speed_enable=self.min_drive_speed_enable,
             start_escape_guard=(core.StartEscapeGuard()
-                                if self.start_escape_guard_enable else None))
+                                if self.start_escape_guard_enable
+                                else None))
 
         # RViz debug visualization (dev only; OFF in every scored run).
         # When OFF no module is imported, no publisher is created and no

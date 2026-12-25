@@ -645,6 +645,31 @@ def _planner_issuing(c: Any, obstacles: np.ndarray) -> str:
     return "planner_drive"
 
 
+def _return_omega(
+        c: Any,
+        confirmed: tuple[float, float, float] | None,
+        pose_yaw: float | None) -> float:
+    """run_06 fix (test/plans/startfix_lost_return_fix.md): the return
+    steering of the rowok=0 lost response.
+
+    The return runs ALONG the last confirmed odom pose: the heading
+    turns back to the confirmed yaw so the reverse (v = -0.5 m/s)
+    runs straight back along the confirmed axis line, odometry only
+    (no GT, no track, no seed).  The P gain (``return_kp``, 1/s) is
+    rate-clamped to the EXISTING in-place spin budget
+    (``escape_spin_rate``), so the return can never spin faster than
+    the proven escape spin.  Without a confirmed pose or a yaw it
+    degenerates to omega = 0 (plain straight reverse).
+    """
+    if confirmed is None or pose_yaw is None:
+        return 0.0
+    err = math.atan2(math.sin(confirmed[2] - pose_yaw),
+                      math.cos(confirmed[2] - pose_yaw))
+    cap = c.params.escape_spin_rate
+    w = c.start_escape_guard.return_kp * err
+    return max(-cap, min(cap, w))
+
+
 def _start_escape_guard_step(
     c: Any,
     command: tuple[float, float],
@@ -725,6 +750,7 @@ def _start_escape_guard_step(
         c._seg_lost_streak = 0
         c._seg_reverse_until = None
         c._seg_reacquire_until = None
+        c._seg_return = False
     if c._seg_start_done:
         c.last_debug["lost"] = 0
         c.last_debug["ret"] = -1
@@ -742,6 +768,7 @@ def _start_escape_guard_step(
             c._seg_lost_streak = 0
             c._seg_reverse_until = None
             c._seg_reacquire_until = None
+            c._seg_return = False
             c._seg_halt_since = None
             c.last_debug["lost"] = 0
             c.last_debug["ret"] = 1
@@ -764,6 +791,7 @@ def _start_escape_guard_step(
             c._seg_lost_streak = 0
             c._seg_reverse_until = None
             c._seg_reacquire_until = None
+            c._seg_return = False
             c.last_debug["lost"] = 0
             c.last_debug["ret"] = 1
             c.last_behavior_path = ("LOST", "halt_timeout")
@@ -780,6 +808,7 @@ def _start_escape_guard_step(
             c._seg_lost_streak = 0
             c._seg_reverse_until = None
             c._seg_reacquire_until = None
+            c._seg_return = False
             c.last_debug["lost"] = 0
             c.last_debug["ret"] = 1
             c.last_behavior_path = ("LOST", "reacquired")
@@ -796,11 +825,21 @@ def _start_escape_guard_step(
                  - p.recovery_rear_margin_m)
                     < p.recovery_rear_min_move_m):
                 c._seg_reverse_until = None
+            elif (c._seg_return and lat is not None
+                    and abs(lat) < g.lost_lat_m):
+                # run_06 fix: the return only needs to cross the
+                # confirmed axis - back inside the lateral band the
+                # reverse window is spent and the reacquire hold
+                # finishes the episode (the rows re-confirm).
+                c._seg_reverse_until = None
             else:
                 c.last_debug["lost"] = 1
                 c.last_debug["ret"] = 0
-                c.last_behavior_path = ("LOST", "reverse")
-                return (c._seg_reverse_v, 0.0), True
+                c.last_behavior_path = ("LOST", "return" if c._seg_return
+                                        else "reverse")
+                return ((c._seg_reverse_v,
+                          _return_omega(c, confirmed, pose_yaw)
+                          if c._seg_return else 0.0)), True
         if c._seg_reacquire_until is None:
             c._seg_reacquire_until = now + g.reacquire_window_s
         if now < c._seg_reacquire_until:
@@ -817,6 +856,7 @@ def _start_escape_guard_step(
         c._seg_lost = False
         c._seg_reverse_until = None
         c._seg_reacquire_until = None
+        c._seg_return = False
         c.last_debug["lost"] = 0
         c.last_debug["ret"] = 2
         c.last_behavior_path = ("LOST", "halt")
@@ -836,15 +876,29 @@ def _start_escape_guard_step(
         c._seg_reverse_ok = ((clearance - p.recovery_rear_extent_m
                               - p.recovery_rear_margin_m)
                              >= p.recovery_rear_min_move_m)
-        c._seg_reverse_v = (-g.reverse_speed_mps
+        # run_06 fix (test/plans/startfix_lost_return_fix.md): with no
+        # row evidence (rowok=0) and the robot laterally OFF the
+        # confirmed axis, the reverse is the RETURN along the last
+        # confirmed odom pose - a 0.5 m/s reverse that runs straight
+        # back along the confirmed axis instead of an in-place
+        # 1.2 m/s reverse; the rowok=1 or on-axis cases keep the
+        # existing path untouched.
+        c._seg_return = bool(c._seg_reverse_ok and lat is not None
+                            and c._seg_rowok == 0
+                            and abs(lat) > 1e-6)
+        c._seg_reverse_v = (-(g.return_speed_mps if c._seg_return
+                              else g.reverse_speed_mps)
                             if c._seg_reverse_ok else 0.0)
         c._seg_reverse_until = now + g.reverse_max_s
         c._seg_reacquire_until = None
         c.last_debug["lost"] = 1
         c.last_debug["ret"] = 0
-        c.last_behavior_path = ("LOST", "reverse"
+        c.last_behavior_path = ("LOST", ("return" if c._seg_return
+                                         else "reverse")
                                 if c._seg_reverse_ok else "hold")
-        return (c._seg_reverse_v, 0.0), True
+        return ((c._seg_reverse_v,
+                _return_omega(c, confirmed, pose_yaw)
+                if c._seg_return else 0.0)), True
     c.last_debug["lost"] = 0
     c.last_debug["ret"] = -1
     return command, False
@@ -920,6 +974,11 @@ def behavior_step(
     command, _seg_owned = _start_escape_guard_step(
         c, command, obstacles, now, pose_xy, pose_yaw)
     if _seg_owned:
+        # run_06 fix: the node publishes last_command (racer
+        # _publish_command), not the process() return value (the cloud
+        # callback discards it) - a guard-owned frame must write the
+        # issued command to last_command like every other regime.
+        c.last_command = command
         return command
     # A crossing sheep blocks the corridor: wait until the body clears
     # the lane (or timeout); keep heading memory so we can resume.

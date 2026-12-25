@@ -225,6 +225,18 @@ class StartEscapeGuard:
     reverse_speed_mps: float = 1.2
     reverse_max_s: float = 2.0
     reacquire_window_s: float = 3.0
+    # run_06 fix (test/plans/startfix_lost_return_fix.md): the lost
+    # response must be a bounded RETURN along the last confirmed odom
+    # pose, not an in-place reverse -- and with rowok=0 (no row
+    # evidence) it is capped below the 1.2 m/s reverse speed.  The P
+    # heading gain (1/s, ~0.5 s heading time constant) converges the
+    # heading onto the confirmed-axis-perpendicular target inside the
+    # 2.0 s reverse budget for any initial heading error; the angular
+    # rate is clamped to the EXISTING spin budget
+    # (params.escape_spin_rate).  No new ControllerParams fields, no
+    # GT/track/seed values.
+    return_speed_mps: float = 0.5
+    return_kp: float = 2.0
 
 
 class ControllerCore:
@@ -293,6 +305,12 @@ class ControllerCore:
         self._seg_reverse_v = 0.0
         self._seg_reverse_until: float | None = None
         self._seg_reacquire_until: float | None = None
+        # run_06 fix (test/plans/startfix_lost_return_fix.md): the
+        # rowok=0 lost response is a RETURN along the last confirmed
+        # odom pose (0.5 m/s straight back along the confirmed axis),
+        # not an in-place reverse; latched at trigger, cleared
+        # whenever the episode ends (heal / halt / fail-open / disarm).
+        self._seg_return = False
         self._seg_halt = False
         # 48-series: the halt is time-limited (_seg_halt_since = entry
         # time) and the guard is a start-region guard (_seg_start_done
@@ -355,6 +373,7 @@ class ControllerCore:
         self._seg_reverse_v = 0.0
         self._seg_reverse_until = None
         self._seg_reacquire_until = None
+        self._seg_return = False
         self._seg_halt = False
         self._seg_halt_since = None
         self._seg_rowok_time = 0.0

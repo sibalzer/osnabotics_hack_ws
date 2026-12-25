@@ -17,7 +17,10 @@ characterization tools in ``--live`` mode).
 Import contract: this module works both as a top-level module next to
 ``core.py`` (``import behavior`` from ``scripts/``) and as a package
 module (``from . import behavior``); it therefore imports nothing from
-``core`` -- only stdlib and numpy.
+``core`` -- only stdlib, numpy and the pure ``side_distances`` helper
+from the sibling ``planner`` module (3a-v2 lost-track trigger gate).
+``planner`` itself imports only stdlib, numpy and ``frame`` and never
+imports ``behavior`` -- no cycle.
 
 Stage-1 transition helpers (regime-transition consolidation, candidate A):
 :func:`_start_reverse`, :func:`_abort_recovery` and :func:`_window_expiry`
@@ -85,7 +88,12 @@ layer is the reader/writer of each):
     ``prev_heading`` / ``prev_kappa`` /
     ``filtered_omega`` / ``_omega_initialized``
                                steering continuity state, re-zeroed by
-                               transitions that must start clean
+                               transitions that must start clean; the
+                               lost-track guard also latches
+                               ``prev_kappa`` into
+                               ``_seg_last_kappa`` at trigger and
+                               re-seeds it on LOST-episode handbacks
+                               (3a-v2 curve view)
 """
 
 from __future__ import annotations
@@ -94,6 +102,11 @@ import math
 from typing import Any
 
 import numpy as np
+
+try:
+    from .planner import side_distances  # type: ignore
+except ImportError:
+    from planner import side_distances  # type: ignore
 
 
 # ---------------------------------------------------------------------------
@@ -689,14 +702,29 @@ def _start_escape_guard_step(
     With a confirmed corridor pose (``c._seg_confirmed``, latched by the
     core on bilateral-rowok frames), a lateral odometry deviation beyond
     ``lost_lat_m`` for ``lost_streak_frames`` consecutive moving frames
-    means the track is lost: reverse at ``reverse_speed_mps`` for at most
-    ``reverse_max_s``, then hold for ``reacquire_window_s`` waiting for a
-    rowok frame back inside the lateral band (heal); when the window
-    expires, halt - but the halt heals again on a rowok frame (review
-    F2) and is TIME-LIMITED to one further reacquire budget: after
-    ``reacquire_window_s`` of halting without rowok the frame is handed
-    back (fail-open, ret=1, path "halt_timeout") so the robot never
-    stays v=0 because of the guard (48-series fix).  The guard is also
+    means the track is lost - but 3a-v2 makes the streak evidence
+    SUSTAINED: a streak frame additionally needs BOTH side sectors clear
+    beyond ``rowok_dist_max_m`` (the rowok band edge, the existing guard
+    threshold - no new parameter).  Inside the corridor at least one
+    side always carries a row return, so only a genuine breakthrough
+    into open ground clears both; a true curve that drives laterally
+    off the confirmed axis (rows still alongside) never triggers (the
+    v1 odometry-only trigger false-alarmed on the 990004 curve,
+    run_23).  The response: reverse at ``reverse_speed_mps`` for at most
+    ``reverse_max_s``, then hold for ``reacquire_window_s`` - the hold
+    is the curve view (Kurvenblick, 3a-v2): it steers at the latched
+    planned curvature (``_seg_last_kappa``, the planner's own blended
+    ``prev_kappa`` at trigger) times the return speed, rate-clamped to
+    the existing ``escape_spin_rate`` budget - not a dead stop - waiting
+    for a rowok frame back inside the lateral band (heal); when the
+    window expires, halt - but the halt heals again on a rowok frame
+    (review F2) and is TIME-LIMITED to one further reacquire budget:
+    after ``reacquire_window_s`` of halting without rowok the frame is
+    handed back (fail-open, ret=1, path "halt_timeout") so the robot
+    never stays v=0 because of the guard (48-series fix).  Every
+    LOST-episode handback (heal, halt heal, halt fail-open) seeds
+    ``c.prev_kappa`` from the latched curvature, so the planner resumes
+    curved, not straight (3a-v2 curve view).  The guard is also
     a START-REGION guard: once the corridor has been stably tracked -
     rowok present for ``reacquire_window_s`` in TOTAL (cumulative, no
     continuity; a 10-Hz rowok flicker in short bursts resets nothing,
@@ -722,6 +750,9 @@ def _start_escape_guard_step(
         nx, ny = -math.sin(confirmed[2]), math.cos(confirmed[2])
         lat = ((pose_xy[0] - confirmed[0]) * nx
                + (pose_xy[1] - confirmed[1]) * ny)
+    # 3a-v2 trigger gate: nearest side-sector distances, one call per
+    # guard step (the planner's own sector geometry, reused).
+    left, right = side_distances(obstacles, p)
     # Start region (48-series v2 / review F1): the guard is a
     # start-region guard.  The corridor counts as stably tracked - and
     # the guard is permanently disarmed from then on, every frame
@@ -773,6 +804,9 @@ def _start_escape_guard_step(
             c.last_debug["lost"] = 0
             c.last_debug["ret"] = 1
             c.last_behavior_path = ("LOST", "reacquired")
+            # 3a-v2 curve view: the LOST-episode handback seeds the
+            # planner's curvature memory from the latch.
+            c.prev_kappa = c._seg_last_kappa
             return command, False
         if c._seg_halt_since is None:
             c._seg_halt_since = now
@@ -795,6 +829,9 @@ def _start_escape_guard_step(
             c.last_debug["lost"] = 0
             c.last_debug["ret"] = 1
             c.last_behavior_path = ("LOST", "halt_timeout")
+            # 3a-v2 curve view: the LOST-episode handback seeds the
+            # planner's curvature memory from the latch.
+            c.prev_kappa = c._seg_last_kappa
             return command, False
         c.last_debug["lost"] = 0
         c.last_debug["ret"] = 2
@@ -812,6 +849,9 @@ def _start_escape_guard_step(
             c.last_debug["lost"] = 0
             c.last_debug["ret"] = 1
             c.last_behavior_path = ("LOST", "reacquired")
+            # 3a-v2 curve view: seed the planner's curvature memory from
+            # the latch -- the planner resumes curved, not straight.
+            c.prev_kappa = c._seg_last_kappa
             return command, False
         if (c._seg_reverse_until is not None
                 and now < c._seg_reverse_until):
@@ -847,10 +887,18 @@ def _start_escape_guard_step(
             # ended and the robot holds for the reacquire window.  The
             # live ``lost`` flag clears; ``ret``=0 marks the in-progress
             # response (the heal frame flips it to 1, expiry to 2).
+            # 3a-v2 curve view: the hold is not a dead stop -- it steers
+            # at the latched planned curvature times the return speed
+            # (rate-clamped to the existing spin budget), so the rows
+            # re-confirm while the heading already looks into the curve
+            # the planner was following.
             c.last_debug["lost"] = 0
             c.last_debug["ret"] = 0
             c.last_behavior_path = ("LOST", "reacquire_hold")
-            return (0.0, 0.0), True
+            omega = float(np.clip(
+                c._seg_last_kappa * g.return_speed_mps,
+                -p.escape_spin_rate, p.escape_spin_rate))
+            return (0.0, omega), True
         c._seg_halt = True
         c._seg_halt_since = now
         c._seg_lost = False
@@ -861,14 +909,28 @@ def _start_escape_guard_step(
         c.last_debug["ret"] = 2
         c.last_behavior_path = ("LOST", "halt")
         return (0.0, 0.0), True
-    # Not lost: count the moving-frame lateral streak (odometry only).
+    # Not lost: count the moving-frame lateral streak.  3a-v2: a streak
+    # frame additionally needs BOTH side sectors clear beyond the rowok
+    # band (``rowok_dist_max_m``) - sustained breakthrough evidence.
+    # Inside the corridor at least one side always carries a row
+    # return, so a true curve that drives laterally off the confirmed
+    # axis never triggers (the v1 odometry-only trigger false-alarmed on
+    # the 990004 curve, run_23); only a genuine breakout into open
+    # ground clears both sectors for the same 3-frame window.
     if (lat is not None and abs(command[0]) > 0.05
-            and abs(lat) > g.lost_lat_m):
+            and abs(lat) > g.lost_lat_m
+            and left > g.rowok_dist_max_m
+            and right > g.rowok_dist_max_m):
         c._seg_lost_streak += 1
     else:
         c._seg_lost_streak = 0
     if c._seg_lost_streak >= g.lost_streak_frames:
         c._seg_lost = True
+        # 3a-v2 curve view: latch the last planned curvature (the
+        # planner's own blended kappa, written back every planner
+        # frame) for the reacquire hold and the LOST-episode handback
+        # seeding (see the handbacks above).
+        c._seg_last_kappa = c.prev_kappa
         # Review F1: the reverse budget is the stuck-recovery stop
         # envelope - only reverse when the measured rear gap leaves
         # extent + margin + the minimum move (fail-open when clear).

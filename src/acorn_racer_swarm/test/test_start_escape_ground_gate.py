@@ -257,12 +257,19 @@ class StartEscapeGroundGateTest(unittest.TestCase):
         f2 = f1 + 25
 
         def offset(i):
+            # 7.05 m full offset: both corridor rows (1.55 m off the
+            # axis) then sit > 4.5 m from the robot, i.e. clear of the
+            # rowok band -- the v2 breakthrough gate (both side sectors
+            # clear beyond rowok_dist_max_m) passes only at full offset.
+            # A smaller amplitude (the original 1.2 m) leaves a row
+            # inside the band and the v2 gate keeps the streak at 0
+            # (the true-curve case must not trigger).
             ramp_up = min(1.0, max(0.0, (i - f1 + 1) / 2.0))
             hold = 1.0 if f1 <= i < f2 else 0.0
             ramp_dn = min(1.0, max(0.0, (f2 + 2 - i) / 2.0)) \
                 if f2 <= i < f2 + 2 else 0.0
-            a = 1.2 * (ramp_up if i < f2 else hold) \
-                if i < f2 else 1.2 * ramp_dn
+            a = 7.05 * (ramp_up if i < f2 else hold) \
+                if i < f2 else 7.05 * ramp_dn
             return a * nconf
 
         on = _replay(mount, params, world, _make_core_on, 70, offset=offset)
@@ -441,7 +448,10 @@ class StartEscapeGroundGateTest(unittest.TestCase):
         c._seg_reverse_until = None
         c._seg_reacquire_until = None
         c._seg_halt = False
-        obstacles = np.array([[-0.40, 0.0, 0.5], [1.0, 0.5, 0.5]])
+        # the side plant sits 10 m out at 70 deg (L=10.0, R=12.0): clear
+        # of the v2 both-sides-clear breakthrough gate, so the blocked
+        # rear below is the only thing left to hold the trigger
+        obstacles = np.array([[-0.40, 0.0, 0.5], [3.420, 9.397, 0.5]])
         cmd, owned = behavior._start_escape_guard_step(
             c, (3.0, 0.0), obstacles, 0.0, (0.0, 1.2), 0.0)
         self.assertTrue(owned)
@@ -524,7 +534,9 @@ class StartEscapeGroundGateTest(unittest.TestCase):
             c._seg_lost_streak = 0
             return c
 
-        obs = np.array([[1.0, 0.5, 0.5]])  # clear rear -> reverse allowed
+        # 10 m side plant at 70 deg (L=10.0, R=12.0): clear of the v2
+        # both-sides-clear gate; the rear stays clear -> reverse allowed
+        obs = np.array([[3.420, 9.397, 0.5]])
         pose = (0.0, 1.2)  # lateral deviation (lat axis is y for yaw 0)
         # armed: rowok tracked for only 2.9 s (< the stable budget)
         c = make_ctrl()

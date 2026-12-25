@@ -87,9 +87,13 @@ def _wrap(ang):
 
 
 def _offset_plan(world):
-    """The V3-test-3 lateral offset: ramp to 1.2 m along the confirmed
-    corridor normal at ic+8, hold until ic+33, ramp back.  Returns the
-    offset callable plus (ic, f1, f2, nconf)."""
+    """The V3-test-3 lateral offset: ramp to 7.05 m along the confirmed
+    corridor normal at ic+8, hold until ic+33, ramp back.  7.05 m puts
+    both corridor rows (1.55 m off the axis) beyond the 4.5 m rowok band,
+    so the v2 breakthrough gate (both side sectors clear) passes at full
+    offset while the original 1.2 m amplitude leaves a row inside the
+    band (the true-curve case the v2 gate must keep untriggered).
+    Returns the offset callable plus (ic, f1, f2, nconf)."""
     mount, params = v3._mount(), v3._params()
     clean = v3._replay(mount, params, world, v3._make_core_on, 70)
     rowok_frames = [fr["i"] for fr in clean
@@ -106,8 +110,8 @@ def _offset_plan(world):
         hold = 1.0 if f1 <= i < f2 else 0.0
         ramp_dn = (min(1.0, max(0.0, (f2 + 2 - i) / 2.0))
                    if f2 <= i < f2 + 2 else 0.0)
-        a = 1.2 * (ramp_up if i < f2 else hold) \
-            if i < f2 else 1.2 * ramp_dn
+        a = 7.05 * (ramp_up if i < f2 else hold) \
+            if i < f2 else 7.05 * ramp_dn
         return a * nconf
 
     return offset, ic, f1, f2
@@ -119,8 +123,12 @@ def _make_ctrl(g, confirmed=(0.0, 0.0, 0.0), rear_clear=True):
     c._seg_confirmed = confirmed
     c._seg_rowok = 0
     c._seg_halt = False
-    obs = (np.array([[-5.0, 0.0, 0.5], [1.0, 0.5, 0.5]]) if rear_clear
-           else np.array([[-0.40, 0.0, 0.5], [1.0, 0.5, 0.5]]))
+    # the side plant sits 10 m out at 70 deg (L=10.0, R=12.0): clear of
+    # the v2 both-sides-clear breakthrough gate, so the unit trigger
+    # paths below arm on the rear clearance alone (the rear plants are
+    # the review-F1 rear-block fixtures, kept as before)
+    obs = (np.array([[-5.0, 0.0, 0.5], [3.420, 9.397, 0.5]]) if rear_clear
+           else np.array([[-0.40, 0.0, 0.5], [3.420, 9.397, 0.5]]))
     return c, obs
 
 

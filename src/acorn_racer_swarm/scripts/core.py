@@ -200,7 +200,13 @@ class StartEscapeGuard:
     the bit-identical baseline; the guard instance enables the four
     candidate branches (far-field ground gate, start/corridor gate,
     lost-track reacquire, fresh ``_fallback`` debug).  All thresholds are
-    candidate-side; see test/plans/start_escape_ground_gate.md."""
+    candidate-side; see test/plans/start_escape_ground_gate.md.
+
+    3a-v2: ``rowok_dist_max_m`` doubles as the lost-track trigger's
+    breakthrough-gate threshold - a streak frame needs BOTH side sectors
+    clear beyond it (``side_distances`` vs the planner's own sector
+    geometry), so inside the corridor (at least one side always carries
+    a row return) the odometry-only deviation never triggers."""
     # (b) start/corridor gate: no confirmed pose, within the start window,
     # no bilateral rows, corridor still free ahead -> clamp |k|.
     start_gate_max_dist_m: float = 6.0
@@ -323,6 +329,11 @@ class ControllerCore:
         self._seg_rowok_time: float = 0.0
         self._seg_rowok_last_t: float | None = None
         self._seg_start_done = False
+        # 3a-v2 curve view (Kurvenblick): the last planned curvature
+        # (the planner's blended prev_kappa), latched at trigger and used
+        # by the reacquire hold + seeded onto prev_kappa at every
+        # LOST-episode handback (see behavior._start_escape_guard_step).
+        self._seg_last_kappa: float = 0.0
         self._gg = 0
         # Inert trace hook (see behavior.behavior_step): None on NO_CLOUD
         # frames, else the frame's (entry, issuing) regime pair.
@@ -379,6 +390,7 @@ class ControllerCore:
         self._seg_rowok_time = 0.0
         self._seg_rowok_last_t = None
         self._seg_start_done = False
+        self._seg_last_kappa = 0.0
         self._gg = 0
         self.last_behavior_path = None
 

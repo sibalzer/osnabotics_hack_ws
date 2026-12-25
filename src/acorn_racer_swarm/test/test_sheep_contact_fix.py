@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Regression test: sheep-contact fix (wider trigger band + gated release).
 
-The scored-run captures (analysis under
-sheep_contact_fix, frame evidence in
-test/results/diag_terrain/) show two failure modes that let the robot
+The scored-run captures (external analysis report sheep_contact_fix,
+outside the package; frame evidence in test/results/diag_terrain/) show
+two failure modes that let the robot
 touch a sheep:
 
 1. Band miss (780 m run_14): the sheep grazed at lane offset
@@ -20,8 +20,11 @@ touch a sheep:
    zone (run_10 touched at free 0.75, still fully stopped; run_11
    re-crept from free ~0.5 m).
 
-The fix (candidate A1 + B1) widens the trigger band to 0.85 m, raises the
-cluster-absence release delay to 2.5 s, and additionally requires the
+The fix (candidate A1 + B1, widened further by A2 in wip/sheep-fix)
+raises the trigger band above the measured graze offset (0.85 m at the
+time of this file, 1.2 m now), raises the cluster-absence release delay
+to 2.5 s (0.3 s only when the body is measurably leaving the lane, see
+the trend-keyed tail in behavior.py), and additionally requires the
 planner's free distance along the corridor to be >= sheep_release_free
 (= slow_distance, 3.5 m) before a NON-timeout release, so a stopped robot
 cannot re-creep into a still-blocked lane. The 15 s timeout release path
@@ -251,8 +254,10 @@ def summary_line(name, recs, notes: str = "") -> str:
 # A. Detection band at the MEASURED 780 m graze offset (cy = -0.75).
 #    Old core: |cy| 0.75 > 0.65 -> no trigger ever -> the generic law
 #    drives the robot into the sheep's stop line (contact zone).
-#    New core: the band now covers it -> latch from frame 1, the robot
-#    waits far away (>= 2.5 m) for the whole capture.
+#    New core: the band now covers it -> latch from frame 1 (tier 1:
+#    2 consecutive in-band frames; the single-frame tier-2 path no
+#    longer exists), the robot waits far away (>= 2.5 m) for the whole
+#    capture.
 SCEN_A = dict(
     name="A_band_miss",
     n_frames=60,
@@ -293,14 +298,39 @@ SCEN_C = dict(
 
 # D. Clean release (the run07 story): a sheep that is blocked at
 #    cy = 0 and then walks out of the lane at 1 m/s. The robot waits at
-#    free ~3.9 m (>= the 3.5 m release gate). Old core releases 0.6 s
-#    after the body leaves the blocking band (~t = 3.0); new core
-#    releases 2.5 s after the body leaves (~t = 4.9) and resumes at
-#    full speed into the open corridor.
+#    free ~3.9 m (>= the 3.5 m release gate). Baseline (A1+B1) core
+#    releases 2.5 s after the body leaves the blocking band (~t = 4.9);
+#    this trend-keyed core releases 0.3 s after the body leaves
+#    (~t = 2.7): the last two blocking sightings (1.2 -> 1.3 m) show
+#    strictly growing |cy| and the last is >= 1.0 m -> fast tail.
+#    Full-speed resume into the open corridor.
 SCEN_D = dict(
     name="D_clean_release",
     n_frames=60,
     sheep_fn=lambda t: sheep_box_world(4.5, -max(0.0, t - 1.0)),
+)
+
+def _e_sheep(t: float):
+    """E's body: in-band and blocking on the first two frames
+    (|cy| = 1.15 m -- the tier-1 2-frame confirm latches at frame 1),
+    one INWARD step on frame 2 (|cy| = 1.05 m, still at/above the
+    1.0 m clear edge), absent from frame 3 on.  Inward-runner
+    signature: the |cy| trend across the last two blocking sightings is
+    DECREASING (1.15 -> 1.05) while the last one sits at/above the
+    1.0 m edge, so the release must take the conservative 2.5 s tail --
+    the fast 0.3 s tail is reserved for a measurably LEAVING body
+    (strictly growing |cy|, scenario D)."""
+    i = int(round(t / DT))
+    if i <= 1:
+        return sheep_box_world(5.0, 1.15, x_span=0.5)
+    if i == 2:
+        return sheep_box_world(5.0, 1.05, x_span=0.5)
+    return None
+
+SCEN_E = dict(
+    name="E_inward_run",
+    n_frames=40,
+    sheep_fn=_e_sheep,
 )
 
 
@@ -323,7 +353,9 @@ class SheepContactFixTests(unittest.TestCase):
                              "trigger band missed cy = -0.75 m "
                              "(the 780 m run_14 failure mode)")
         self.assertEqual(wf[0], 1,
-                         "A: latch at frame %d, expected frame 1" % wf[0])
+                         "A: latch at frame %d, expected frame 1 (tier-1 "
+                         "2-frame confirm; the single-frame tier-2 path "
+                         "no longer exists)" % wf[0])
         mf, _ = min_free(recs)
         self.assertGreaterEqual(
             mf, 2.5,
@@ -346,8 +378,8 @@ class SheepContactFixTests(unittest.TestCase):
         recs = self._run(SCEN_B)
         wf = wait_frames(recs)
         self.assertTrue(wf, "B: the sheep wait never latched")
-        self.assertEqual(wf[0], 1, "B: latch at frame %d, expected 1"
-                         % wf[0])
+        self.assertEqual(wf[0], 1, "B: latch at frame %d, expected 1 "
+                         "(tier-1 2-frame confirm)" % wf[0])
         rel = release_frame(recs)
         self.assertIsNotNone(
             rel, "B: the wait never released inside the capture")
@@ -378,8 +410,8 @@ class SheepContactFixTests(unittest.TestCase):
         recs = self._run(SCEN_C)
         wf = wait_frames(recs)
         self.assertTrue(wf, "C: the sheep wait never latched")
-        self.assertEqual(wf[0], 1, "C: latch at frame %d, expected 1"
-                         % wf[0])
+        self.assertEqual(wf[0], 1, "C: latch at frame %d, expected 1 "
+                         "(tier-1 2-frame confirm)" % wf[0])
         rel = release_frame(recs)
         self.assertIsNotNone(rel, "C: the wait never released")
         self.assertGreaterEqual(
@@ -407,26 +439,30 @@ class SheepContactFixTests(unittest.TestCase):
         print("  timeout release:", fmt_trace(recs, rel - 2, rel + 3))
 
     def test_D_clean_release(self):
-        """Sheep that walks out of the lane: release 2.5 s after the
-        body clears the blocking band (old core: 0.6 s) and full-speed
-        resume into the open corridor."""
+        """Sheep that walks out of the lane: the last two blocking
+        sightings (1.2 -> 1.3 m) show strictly growing |cy| and the last
+        is >= 1.0 m, so the trend-keyed release takes the fast 0.3 s
+        tail -- release 0.3 s after the body clears the blocking band
+        (baseline A1+B1 core: 2.5 s; pre-fix core: 0.6 s) -- and the
+        robot resumes at full speed into the open corridor."""
         recs = self._run(SCEN_D)
         wf = wait_frames(recs)
         self.assertTrue(wf, "D: the sheep wait never latched")
-        self.assertEqual(wf[0], 1, "D: latch at frame %d, expected 1"
-                         % wf[0])
+        self.assertEqual(wf[0], 1, "D: latch at frame %d, expected 1 "
+                         "(tier-1 2-frame confirm)" % wf[0])
         rel = release_frame(recs)
         self.assertIsNotNone(rel, "D: the wait never released")
         self.assertGreaterEqual(
-            rel, 46,
+            rel, 26,
             "D: wait released at frame %d (t=%.1f s) -- the body left "
-            "the blocking band at t=2.4 s; the new release delay is "
-            "2.5 s, so release must be >= t=4.9 s (frame 46+)"
+            "the blocking band at t=2.4 s and the growing-trend fast "
+            "tail is 0.3 s, so release must be >= t=2.7 s (frame 26+)"
             % (rel, recs[rel]["t"]))
         self.assertLessEqual(
-            rel, 52,
-            "D: wait released at frame %d (t=%.1f s), expected ~t=4.9 "
-            "s (frames 46-52)" % (rel, recs[rel]["t"]))
+            rel, 34,
+            "D: wait released at frame %d (t=%.1f s), expected ~t=2.7 "
+            "s (frames 26-34; the baseline 2.5 s tail would release "
+            "~frame 49)" % (rel, recs[rel]["t"]))
         for r in recs[wf[0]:rel]:
             self.assertLessEqual(
                 r["v"], 0.05,
@@ -445,6 +481,51 @@ class SheepContactFixTests(unittest.TestCase):
         self.assertGreaterEqual(
             mf, 3.0,
             "D: robot closed to free %.2f m at i=%d" % (mf, mfi))
+        print("  release window:", fmt_trace(recs, max(0, rel - 3), rel))
+
+    # ------------------------------------------------------------------
+    # E. Inward runner at the band edge (blocker (a), red/green): a body
+    #    latched at |cy| >= 1.0 m whose |cy| trend DECREASES across the
+    #    blocking sightings (running inward past the edge) must take the
+    #    conservative 2.5 s release tail, never the fast 0.3 s tail.
+    #    RED on the pre-(a) edge-only logic (last blocking sighting 1.05
+    #    >= 1.0 -> fast tail, release ~frame 6); GREEN on the trend-keyed
+    #    logic (decreasing trend -> 2.5 s tail, release ~frame 28).
+    # ------------------------------------------------------------------
+
+    def test_E_inward_run_no_fast_start(self):
+        """Inward runner at |cy| >= 1.0 m: the blocking |cy| trend across
+        the last two sightings is decreasing (1.15 -> 1.05) while the
+        last one sits at/above sheep_clear_edge = 1.0 m, so the release
+        must NOT take the fast 0.3 s tail -- the trend-keyed gate keeps
+        the conservative 2.5 s tail (the fast tail is reserved for a
+        strictly growing, i.e. leaving, trend -- scenario D)."""
+        recs = self._run(SCEN_E)
+        wf = wait_frames(recs)
+        self.assertTrue(wf, "E: the sheep wait never latched")
+        self.assertEqual(
+            wf[0], 1,
+            "E: latch at frame %d, expected frame 1 -- the body is "
+            "in-band and blocking on frames 0-1, so the tier-1 2-frame "
+            "confirm fires (no single-frame path exists)" % wf[0])
+        rel = release_frame(recs)
+        self.assertIsNotNone(rel, "E: the wait never released")
+        self.assertGreaterEqual(
+            rel, 26,
+            "E: wait released at frame %d (t=%.1f s) -- a FAST start "
+            "(fast 0.3 s tail after the body left the band at t=0.3 s "
+            "would release ~frame 6): the body's blocking |cy| trend is "
+            "decreasing (inward run), so the conservative 2.5 s tail "
+            "must be held" % (rel, recs[rel]["t"]))
+        self.assertLessEqual(
+            rel, 34,
+            "E: wait released at frame %d (t=%.1f s) -- expected the "
+            "2.5 s conservative tail from clear start t=0.3 s "
+            "(~frame 28)" % (rel, recs[rel]["t"]))
+        for r in recs[wf[0]:rel]:
+            self.assertLessEqual(
+                r["v"], 0.05,
+                "E: issued v=%.2f during the wait at i=%d" % (r["v"], r["i"]))
         print("  release window:", fmt_trace(recs, max(0, rel - 3), rel))
 
 

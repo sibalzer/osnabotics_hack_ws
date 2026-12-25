@@ -2,7 +2,7 @@
  "schema": 1,
  "generated": {
   "tool": "test/characterization/replay_reference.py",
-  "git_head": "6ac3f0a8dcd3",
+  "git_head": "d3809380771f",
   "python": "3.14.4",
   "numpy": "2.3.5",
   "thread_env": {
@@ -66,11 +66,13 @@
    "sheep_min_y_span": 0.55,
    "sheep_max_y_span": 1.35,
    "sheep_min_aspect": 1.55,
-   "sheep_trigger_y": 0.85,
+   "sheep_trigger_y": 1.2,
    "sheep_close_y": 1.35,
    "sheep_confirm_frames": 2,
    "sheep_min_x": 1.2,
    "sheep_clear_time": 2.5,
+   "sheep_clear_edge": 1.0,
+   "sheep_clear_time_fast": 0.3,
    "sheep_min_hold": 0.0,
    "sheep_wait_timeout": 15.0,
    "sheep_trigger_cooldown": 8.0,
@@ -10035,56 +10037,56 @@
    "0x0.0p+0"
   ],
   [
-   "0x0.0p+0",
-   "0x0.0p+0"
+   "0x1.71efe7b1fbb37p+1",
+   "-0x1.2315df62b7852p-1"
   ],
   [
-   "0x0.0p+0",
-   "0x0.0p+0"
+   "0x1.72ca759b87debp+1",
+   "-0x1.120b936f6541bp-1"
   ],
   [
-   "0x0.0p+0",
-   "0x0.0p+0"
+   "0x1.732ccf116d588p+1",
+   "-0x1.0a59baf8cd454p-1"
   ],
   [
-   "0x0.0p+0",
-   "0x0.0p+0"
+   "0x1.7454b56b3f185p+1",
+   "-0x1.e633491d85b24p-2"
   ],
   [
-   "0x0.0p+0",
-   "0x0.0p+0"
+   "0x1.74d9dd13aa484p+1",
+   "-0x1.d12d6ef0af27ep-2"
   ],
   [
-   "0x0.0p+0",
-   "0x0.0p+0"
+   "0x1.741a24077cd4dp+1",
+   "-0x1.ef6d9309e2840p-2"
   ],
   [
-   "0x0.0p+0",
-   "0x0.0p+0"
+   "0x1.73c3dd8ecec74p+1",
+   "-0x1.fcfff41e42db4p-2"
   ],
   [
-   "0x0.0p+0",
-   "0x0.0p+0"
+   "0x1.7498af23aaf09p+1",
+   "-0x1.db79ca95b6b27p-2"
   ],
   [
-   "0x0.0p+0",
-   "0x0.0p+0"
+   "0x1.74f873d9dacffp+1",
+   "-0x1.cc56e662a7daep-2"
   ],
   [
-   "0x0.0p+0",
-   "0x0.0p+0"
+   "0x1.75238c5f09f47p+1",
+   "-0x1.c5849534ba2cbp-2"
   ],
   [
-   "0x0.0p+0",
-   "0x0.0p+0"
+   "0x1.7632957fbcdabp+1",
+   "-0x1.9a7885c9a0245p-2"
   ],
   [
-   "0x0.0p+0",
-   "0x0.0p+0"
+   "0x1.74b543d1b8638p+1",
+   "-0x1.d6f638d4d45fbp-2"
   ],
   [
-   "0x0.0p+0",
-   "0x0.0p+0"
+   "0x1.7505505b60dd4p+1",
+   "-0x1.ca4de7c074708p-2"
   ],
   [
    "0x1.7624fa7e1729dp+1",

@@ -61,6 +61,8 @@ class SwarmRacer(Node):
             sheep_min_height=float(self.declare_parameter("sheep_min_height", 0.55).value),
             sheep_trigger_cooldown=float(self.declare_parameter("sheep_trigger_cooldown", 8.0).value),
             sheep_max_y_span=float(self.declare_parameter("sheep_max_y_span", 1.35).value),
+            sheep_clear_edge=float(self.declare_parameter("sheep_clear_edge", 1.0).value),
+            sheep_clear_time_fast=float(self.declare_parameter("sheep_clear_time_fast", 0.3).value),
             recovery_orbit_window=float(self.declare_parameter("recovery_orbit_window", 3.0).value),
             recovery_orbit_radius=float(self.declare_parameter("recovery_orbit_radius", 1.3).value),
             recovery_stuck_time=float(self.declare_parameter("recovery_stuck_time", 1.2).value),
@@ -75,11 +77,18 @@ class SwarmRacer(Node):
         self.start_escape_guard_enable = bool(
             self.declare_parameter("start_escape_guard_enable",
                                     True).value)
+        # Candidate-only sheep pre-alert switch (preregistration on a
+        # single dense in-band frame; NOT a ControllerParams field).
+        # Default OFF: bit-identical baseline; ON only in the measurement
+        # copy.
+        self.sheep_prereg_enable = bool(
+            self.declare_parameter("sheep_prereg_enable", False).value)
         self.controller = core.ControllerCore(
             self.mount, self.params,
             start_escape_guard=(core.StartEscapeGuard()
                                 if self.start_escape_guard_enable else None),
-            hold_short_enable=True)
+            hold_short_enable=True,
+            sheep_prereg_enable=self.sheep_prereg_enable)
 
         # RViz debug visualization (dev only; OFF in every scored run).
         # When OFF no module is imported, no publisher is created and no

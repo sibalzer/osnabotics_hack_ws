@@ -67,7 +67,16 @@ class SwarmRacer(Node):
             recovery_cooldown=float(self.declare_parameter("recovery_cooldown", 0.5).value),
             recovery_hold_time=float(self.declare_parameter("recovery_hold_time", 9.0).value),
         )
-        self.controller = core.ControllerCore(self.mount, self.params)
+        # Candidate-only start-escape guard switch (NOT a ControllerParams
+        # field: the pinned characterization asdict block must stay
+        # 88-field), declared outside the ControllerParams(...) call.
+        self.start_escape_guard_enable = bool(
+            self.declare_parameter("start_escape_guard_enable",
+                                    False).value)
+        self.controller = core.ControllerCore(
+            self.mount, self.params,
+            start_escape_guard=(core.StartEscapeGuard()
+                                if self.start_escape_guard_enable else None))
 
         # RViz debug visualization (dev only; OFF in every scored run).
         # When OFF no module is imported, no publisher is created and no
@@ -436,8 +445,15 @@ class SwarmRacer(Node):
             return
         v, w = self.controller.last_command
         d = self.controller.last_debug
+        extra = ""
+        if self.start_escape_guard_enable:
+            extra = (" gg=%s mr=%s sg=%s rowok=%s lost=%s ret=%s cb=%s sd=%s"
+                      % (d.get("gg", "-"), d.get("mr", "-"),
+                         d.get("sg", "-"), d.get("rowok", "-"),
+                         d.get("lost", "-"), d.get("ret", "-"),
+                         d.get("cb", "-"), d.get("sd", "-")))
         self.get_logger().info(
-            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg n=%s L=%s R=%s k=%s kc=%s free=%s v=%s w=%s gs=%s shw=%s shsw=%s shc=%s shb=%s rec=%s rn=%s rhold=%s rb=%s rc=%s roy=%s esc=%s escx=%s shd=%s dist=%.1f"
+            "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg n=%s L=%s R=%s k=%s kc=%s free=%s v=%s w=%s gs=%s shw=%s shsw=%s shc=%s shb=%s rec=%s rn=%s rhold=%s rb=%s rc=%s roy=%s esc=%s escx=%s shd=%s dist=%.1f%s"
             % (v, w, self.pose[0], self.pose[1], self.pose[2],
                d.get("n", "-"), d.get("L", "-"), d.get("R", "-"),
                d.get("k", "-"), d.get("kc", "-"), d.get("free", "-"),
@@ -447,7 +463,7 @@ class SwarmRacer(Node):
                d.get("rn", "-"), d.get("rhold", "-"), d.get("rb", "-"),
                d.get("rc", "-"), d.get("roy", "-"), d.get("esc", "-"),
                d.get("escx", "-"), d.get("shd", "-"),
-               self.path_distance)
+               self.path_distance, extra)
         )
 
     def stop(self) -> None:

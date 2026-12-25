@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Generate the T7 off-probe fixture: the base (8603a16) controller's
-(v, w) + last_debug trajectory on the T1 stall scene, captured with the
-flags OFF (the default). The fixture is byte-exact reference data for
-``test_stillstand_hold_crawl.py::T7``: after the hold-short/crawl changes,
-a controller with both flags OFF must reproduce it bit-for-bit.
+"""Generate the T7 off-probe fixture: the regime-integration baseline
+(56e247b; default-off path bit-identical to the pinned 6ac3f0a
+sheep-contact-fix characterization harness) controller's (v, w) +
+last_debug trajectory on the T1 stall scene, captured with the two
+feature flags OFF (the defaults).  The fixture is byte-exact reference
+data for ``test_stillstand_hold1.py::T7``: with
+start_escape_guard/hold_short_enable OFF the controller must reproduce
+it bit-for-bit.
 
 Deterministic: fixed scene, no RNG, OMP/OPENBLAS/... single-threaded.
 Scene: dense crown wall in front (all arcs closed, free ~0.5), open rear,

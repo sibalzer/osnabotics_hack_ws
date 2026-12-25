@@ -68,8 +68,10 @@ class SwarmRacer(Node):
             recovery_hold_time=float(self.declare_parameter("recovery_hold_time", 9.0).value),
         )
         # Candidate-only start-escape guard switch (NOT a ControllerParams
-        # field: the pinned characterization asdict block must stay
-        # 88-field), declared outside the ControllerParams(...) call.
+        # field: the pinned characterization asdict block must not grow
+        # with the guard; the regime-integration baseline is 89-field
+        # incl. the sheep-contact fix's sheep_release_free), declared
+        # outside the ControllerParams(...) call.
         self.start_escape_guard_enable = bool(
             self.declare_parameter("start_escape_guard_enable",
                                     False).value)

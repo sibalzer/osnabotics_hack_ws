@@ -17,8 +17,9 @@ the two features' interaction is covered by the joint off/on probe.
 T7 is byte-exact: with both feature switches OFF the (v, w) + last_debug
 trajectory must reproduce the pinned off-probe fixture
 (``test/fixtures/stillstand_off_probe.json``, generated with both flags
-OFF on the still-crawl branch 8603a16, whose default-off path is
-bit-identical to the 0190a6a baseline).
+OFF against the regime-integration baseline 56e247b, whose default-off
+path is bit-identical to the pinned 6ac3f0a sheep-contact-fix
+characterization harness; see test/characterization/).
 """
 
 import dataclasses
@@ -277,8 +278,9 @@ class T7OffProbe(unittest.TestCase):
         fixture = json.loads(
             (REPO / "test" / "fixtures" /
              "stillstand_off_probe.json").read_text())
-        # params drift guard: the fixture was generated with the base
-        # ControllerParams defaults
+        # params drift guard: the fixture was generated with the
+        # ControllerParams defaults of the regime-integration baseline
+        # (56e247b, incl. the sheep-contact fix A1/B1 defaults)
         meta = fixture["meta"]
         live = dataclasses.asdict(core.ControllerParams())
         for key, val in meta["params"].items():

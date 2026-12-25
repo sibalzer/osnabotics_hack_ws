@@ -1,0 +1,45 @@
+{
+  "label": "990014",
+  "runs": [
+    "srv_corr3_a09b22c/run_34",
+    "srv_repro990014_base_0190a6a/run_04",
+    "srv_repro990014_base_0190a6a/run_06",
+    "srv_repro990014_base_0190a6a/run_08"
+  ],
+  "track": {
+    "length_m": 820.0, "width_m": 0.8,
+    "terrain_amplitude_m": 4.0, "terrain_wavelength_m": 70.0, "terrain_roughness": 3,
+    "border_rows_per_side": 1, "border_offset_m": 1.15,
+    "border_row_spacing_m": 0.85, "border_clear_zone_m": 5.0
+  },
+  "geometry": {
+    "row_start_m": 5.1,
+    "row_step_m": 0.35,
+    "row_z_m": [0.40, 0.75, 1.10],
+    "undulation_amplitude_m": 0.015,
+    "undulation_wavelength_m": 2.2,
+    "undulation_dir_deg": 20.0,
+    "far_rise": {"x0_m": 6.0, "width_m": 2.4, "amplitude_m": 0.7, "tilt_y": 0.0},
+    "bump": {"cx_m": 7.1, "cy_m": -0.35, "sx_m": 0.95, "sy_m": 0.9, "amplitude_m": 0.5},
+    "side_blocker": {"cx_m": 2.5, "cy_m": -1.8, "sx_m": 1.0, "sy_m": 1.0,
+                     "amplitude_m": 0.38},
+    "gantry": {"distance_m": 0.84, "angle_deg": 50.0, "z_lo_m": 0.35, "z_hi_m": 1.5, "step_m": 0.15}
+  },
+  "cloud": {"x_lo_m": 0.6, "x_hi_m": 12.5, "y_lim_m": 5.0, "spacing_m": 0.12},
+  "log_signature": {
+    "k0": -0.275, "k0_window": [-0.35, -0.075],
+    "free_straight_window": [5.8, 7.5],
+    "lr_target": 0.84, "lr_tol": 0.3,
+    "n_window": [1500, 6000],
+    "lgs": 0,
+    "repro_k_at_2m": -0.225,
+    "repro_escape_yaw": -0.9
+  },
+  "fixture_notes": "probe v2 (stable seed; 0190a6a core, guard off): k0 -0.15, left escape (y +1.49 by t=3s, then wall halt); side_blocker decor (loop tie-break already on -k).",
+  "sources": [
+    "run_34_a1.log",
+    "run_04_a1.log",
+    "run_1_sim.yaml",
+    "swarm-plan-startbreak test/plans/start_escape_ground_gate.md (plan c43db2d)"
+  ]
+}

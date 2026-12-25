@@ -364,6 +364,10 @@ def _update_sheep_wait(
 
 
 def _fallback(c: Any, now: float) -> tuple[float, float]:
+    if c._hold_short_enable:
+        # NO_CLOUD frame: no odometry update, the hold anchor (re-arm
+        # invariant) is stale.
+        c._hold_spot = None
     if (
         c.last_update_time is not None
         and now - c.last_update_time > c.params.stale_timeout
@@ -372,12 +376,33 @@ def _fallback(c: Any, now: float) -> tuple[float, float]:
     else:
         c.last_command = (0.0, 0.0)
     c.last_behavior_path = None
+    g = c.start_escape_guard
+    if g is not None:
+        # Candidate-only: the unguarded core keeps the previous frame's
+        # dict (stale, bit-identical baseline); the guarded core reports a
+        # fresh fallback frame so the log cannot confuse it with the last
+        # real planner frame.
+        c.last_debug = {
+            "n": 0,
+            "g": (float(c.ground_coeff[2])
+                   if c.ground_coeff is not None else None),
+            "gs": c.good_ground_streak,
+            "k": 0.0, "free": round(c.params.plan_range_m, 2),
+            "v": 0.0, "w": 0.0,
+            "lgs": c.local_ground_cells,
+            "rowok": 0, "cb": 1, "lost": 0, "ret": -1,
+            "sd": int(c._seg_start_done),
+        }
     return c.last_command
 
 
 # ---------------------------------------------------------------------------
 # The per-frame behaviour step (the recovery/orbit/sheep block of process())
 # ---------------------------------------------------------------------------
+
+# Stillstand P1: an odom chord below this does not count as progress for
+# the hold re-arm invariant (one hold per blockade episode).
+HOLD_REARM_MIN_PROGRESS_M = 0.20
 
 def _planner_issuing(c: Any, obstacles: np.ndarray) -> str:
     """Which planner branch produced this frame's command.
@@ -395,6 +420,211 @@ def _planner_issuing(c: Any, obstacles: np.ndarray) -> str:
     if c.last_command == (0.0, 0.0):
         return "planner_stop"
     return "planner_drive"
+
+
+def _start_escape_guard_step(
+    c: Any,
+    command: tuple[float, float],
+    obstacles: np.ndarray,
+    now: float,
+    pose_xy: tuple[float, float] | None,
+    pose_yaw: float | None,
+) -> tuple[tuple[float, float], bool]:
+    """Candidate-only lost-track reacquire (switch on the guard).
+
+    Runs at the TOP of ``behavior_step`` (before the sheep-wait and the
+    stuck-recovery blocks) so the bounded response owns its frames: while
+    reversing, holding the reacquire window, or halting, the recovery
+    block below cannot overwrite the response.  Returns
+    ``(command, owns_frame)``.
+
+    With a confirmed corridor pose (``c._seg_confirmed``, latched by the
+    core on bilateral-rowok frames), a lateral odometry deviation beyond
+    ``lost_lat_m`` for ``lost_streak_frames`` consecutive moving frames
+    means the track is lost: reverse at ``reverse_speed_mps`` for at most
+    ``reverse_max_s``, then hold for ``reacquire_window_s`` waiting for a
+    rowok frame back inside the lateral band (heal); when the window
+    expires, halt - but the halt heals again on a rowok frame (review
+    F2) and is TIME-LIMITED to one further reacquire budget: after
+    ``reacquire_window_s`` of halting without rowok the frame is handed
+    back (fail-open, ret=1, path "halt_timeout") so the robot never
+    stays v=0 because of the guard (48-series fix).  The guard is also
+    a START-REGION guard: once the corridor has been stably tracked -
+    rowok present for ``reacquire_window_s`` in TOTAL (cumulative, no
+    continuity; a 10-Hz rowok flicker in short bursts resets nothing,
+    review F1) - it is permanently disarmed and every frame is handed
+    back untouched (exactly the old behaviour).  The reverse is gated by the rear
+    clearance measured with the
+    stuck-recovery stop envelope (``recovery_rear_extent_m`` + margin vs
+    ``recovery_rear_min_move_m``, fail-open when the rear is clear) at
+    trigger AND re-checked every reverse frame, aborting to the reacquire
+    hold when the gap closes (review F1).  Writes the candidate debug
+    keys on guarded frames only: ``lost`` (1 while actively reversing the
+    response, else 0) and ``ret`` (-1 none, 0 lost-response incl. the
+    reacquire hold, 1 reacquired, 2 halt); bit-identical otherwise.
+    """
+    g = c.start_escape_guard
+    if g is None:
+        return command, False
+    p = c.params
+    confirmed = c._seg_confirmed
+    lat = None
+    if (confirmed is not None and pose_xy is not None
+            and pose_yaw is not None):
+        nx, ny = -math.sin(confirmed[2]), math.cos(confirmed[2])
+        lat = ((pose_xy[0] - confirmed[0]) * nx
+               + (pose_xy[1] - confirmed[1]) * ny)
+    # Start region (48-series v2 / review F1): the guard is a
+    # start-region guard.  The corridor counts as stably tracked - and
+    # the guard is permanently disarmed from then on, every frame
+    # handed back untouched (exactly the old behaviour: planner,
+    # sheep-wait, stuck recovery) - once rowok has been PRESENT for a
+    # full reacquire_window_s in TOTAL (cumulative; no continuity).  At
+    # 10 Hz the rowok evidence flickers in short bursts, so an UNBROKEN
+    # streak never completes and the strict rule never latched on
+    # 990004; counting the time rowok is present (any rowok=1 frame
+    # accumulates the frame interval, gaps reset nothing) is
+    # flicker-tolerant.  Same budget the response uses to wait for a
+    # reacquire; no fixed meter value, no new parameter.  The start
+    # escape happens in the first metres; the 48-series damage (guard
+    # halts with rowok=0, free=0.5) happened far behind that point.
+    dt = (now - c._seg_rowok_last_t
+          if c._seg_rowok_last_t is not None else 0.0)
+    c._seg_rowok_last_t = now
+    if c._seg_rowok:
+        c._seg_rowok_time += max(dt, 0.0)
+    if not c._seg_start_done and c._seg_rowok_time >= g.reacquire_window_s:
+        c._seg_start_done = True
+        # disarm: clear any in-progress response state on the latch
+        c._seg_halt = False
+        c._seg_halt_since = None
+        c._seg_lost = False
+        c._seg_lost_streak = 0
+        c._seg_reverse_until = None
+        c._seg_reacquire_until = None
+    if c._seg_start_done:
+        c.last_debug["lost"] = 0
+        c.last_debug["ret"] = -1
+        return command, False
+    if c._seg_halt:
+        # Review F2: the halt must heal, not persist.  A bilateral-rowok
+        # frame back inside the lateral band re-confirms the corridor
+        # (the core re-latches the confirmed pose on rowok frames, so the
+        # deviation is small here) and lifts the halt, handing the frame
+        # back to the planner; without rowok the halt holds (0,0).
+        if (c._seg_rowok and lat is not None
+                and abs(lat) < g.lost_lat_m):
+            c._seg_halt = False
+            c._seg_lost = False
+            c._seg_lost_streak = 0
+            c._seg_reverse_until = None
+            c._seg_reacquire_until = None
+            c._seg_halt_since = None
+            c.last_debug["lost"] = 0
+            c.last_debug["ret"] = 1
+            c.last_behavior_path = ("LOST", "reacquired")
+            return command, False
+        if c._seg_halt_since is None:
+            c._seg_halt_since = now
+        elif now - c._seg_halt_since >= g.reacquire_window_s:
+            # 48-series fix: the halt is time-limited, not terminal.
+            # After one more full window without rowok the frame is
+            # handed back (fail-open - works even with rowok=0 for
+            # good) so the robot never stays v=0 because of the guard;
+            # the normal regime chain (planner, stuck recovery, spin
+            # escape) takes over.  Worst-case guard ownership per lost
+            # episode stays bounded: reverse 2.0 s + hold 3.0 s +
+            # halt 3.0 s.
+            c._seg_halt = False
+            c._seg_halt_since = None
+            c._seg_lost = False
+            c._seg_lost_streak = 0
+            c._seg_reverse_until = None
+            c._seg_reacquire_until = None
+            c.last_debug["lost"] = 0
+            c.last_debug["ret"] = 1
+            c.last_behavior_path = ("LOST", "halt_timeout")
+            return command, False
+        c.last_debug["lost"] = 0
+        c.last_debug["ret"] = 2
+        c.last_behavior_path = ("LOST", "halt")
+        return (0.0, 0.0), True
+    if c._seg_lost:
+        if (lat is not None and c._seg_rowok
+                and abs(lat) < g.lost_lat_m):
+            # Healed: corridor evidence again inside the lateral band.
+            c._seg_lost = False
+            c._seg_lost_streak = 0
+            c._seg_reverse_until = None
+            c._seg_reacquire_until = None
+            c.last_debug["lost"] = 0
+            c.last_debug["ret"] = 1
+            c.last_behavior_path = ("LOST", "reacquired")
+            return command, False
+        if (c._seg_reverse_until is not None
+                and now < c._seg_reverse_until):
+            # Review F1: the one-shot rear check at trigger is not enough
+            # - re-measure every frame and abort to the reacquire hold
+            # when the gap falls to the stuck-recovery stop envelope
+            # (extent + margin below the minimum move); fail-open on a
+            # clear rear keeps the bounded reverse.
+            clearance = _rear_clearance(c, obstacles, p)
+            if ((clearance - p.recovery_rear_extent_m
+                 - p.recovery_rear_margin_m)
+                    < p.recovery_rear_min_move_m):
+                c._seg_reverse_until = None
+            else:
+                c.last_debug["lost"] = 1
+                c.last_debug["ret"] = 0
+                c.last_behavior_path = ("LOST", "reverse")
+                return (c._seg_reverse_v, 0.0), True
+        if c._seg_reacquire_until is None:
+            c._seg_reacquire_until = now + g.reacquire_window_s
+        if now < c._seg_reacquire_until:
+            # The response is bounded and in progress: the reverse has
+            # ended and the robot holds for the reacquire window.  The
+            # live ``lost`` flag clears; ``ret``=0 marks the in-progress
+            # response (the heal frame flips it to 1, expiry to 2).
+            c.last_debug["lost"] = 0
+            c.last_debug["ret"] = 0
+            c.last_behavior_path = ("LOST", "reacquire_hold")
+            return (0.0, 0.0), True
+        c._seg_halt = True
+        c._seg_halt_since = now
+        c._seg_lost = False
+        c._seg_reverse_until = None
+        c._seg_reacquire_until = None
+        c.last_debug["lost"] = 0
+        c.last_debug["ret"] = 2
+        c.last_behavior_path = ("LOST", "halt")
+        return (0.0, 0.0), True
+    # Not lost: count the moving-frame lateral streak (odometry only).
+    if (lat is not None and abs(command[0]) > 0.05
+            and abs(lat) > g.lost_lat_m):
+        c._seg_lost_streak += 1
+    else:
+        c._seg_lost_streak = 0
+    if c._seg_lost_streak >= g.lost_streak_frames:
+        c._seg_lost = True
+        # Review F1: the reverse budget is the stuck-recovery stop
+        # envelope - only reverse when the measured rear gap leaves
+        # extent + margin + the minimum move (fail-open when clear).
+        clearance = _rear_clearance(c, obstacles, p)
+        c._seg_reverse_ok = ((clearance - p.recovery_rear_extent_m
+                              - p.recovery_rear_margin_m)
+                             >= p.recovery_rear_min_move_m)
+        c._seg_reverse_v = (-g.reverse_speed_mps
+                            if c._seg_reverse_ok else 0.0)
+        c._seg_reverse_until = now + g.reverse_max_s
+        c._seg_reacquire_until = None
+        c.last_debug["lost"] = 1
+        c.last_debug["ret"] = 0
+        c.last_behavior_path = ("LOST", "reverse"
+                                if c._seg_reverse_ok else "hold")
+        return (c._seg_reverse_v, 0.0), True
+    c.last_debug["lost"] = 0
+    c.last_debug["ret"] = -1
+    return command, False
 
 
 def behavior_step(
@@ -416,6 +646,13 @@ def behavior_step(
     """
     p = c.params
     hold_cancelled = False
+    # Candidate-only lost-track response (guard switch): owns the frame
+    # while reversing, holding the reacquire window, or halting, so the
+    # stuck-recovery block below cannot overwrite the bounded response.
+    command, _seg_owned = _start_escape_guard_step(
+        c, command, obstacles, now, pose_xy, pose_yaw)
+    if _seg_owned:
+        return command
     # A crossing sheep blocks the corridor: wait until the body clears
     # the lane (or timeout); keep heading memory so we can resume.
     if p.sheep_wait_enable and _update_sheep_wait(
@@ -425,6 +662,10 @@ def behavior_step(
         c.last_command = (0.0, 0.0)
         c.last_debug["shw"] = 1
         c._zero_since = None
+        # The hold anchor (re-arm invariant) dies with a sheep wait: the
+        # blocked episode is over, the next hold may re-arm.
+        if c._hold_short_enable:
+            c._hold_spot = None
         # The stop is for a crossing body, not a front+rear dead end:
         # drop the aborted-reverse streak so it cannot survive the wait
         # and trigger the spin escape one cycle early on resume.
@@ -451,6 +692,10 @@ def behavior_step(
                     c._zero_since = None
                     c._recovery_hold_until = None
                     c._recovery_hold_done = False
+                    if c._hold_short_enable:
+                        # The spin ended (planner-gated cancel): a new
+                        # episode, the hold anchor is stale.
+                        c._hold_spot = None
                     c._recovery_cooldown_until = now + p.recovery_cooldown
                     c.last_debug["rec"] = 0
                     c.last_debug["esc"] = 0
@@ -468,6 +713,10 @@ def behavior_step(
             c._zero_since = None
             c._recovery_hold_until = None
             c._recovery_hold_done = False
+            if c._hold_short_enable:
+                # The spin window expired: a new episode, the hold
+                # anchor is stale.
+                c._hold_spot = None
             c._recovery_cooldown_until = now + p.recovery_cooldown
             c._pos_hist.clear()
             c._yaw_hist.clear()
@@ -635,16 +884,51 @@ def behavior_step(
             c.last_debug["rn"] = c._recovery_count
             c.last_behavior_path = ("REVERSE", "reverse_start_orbit")
             return c.last_command
+        # The hold anchor (re-arm invariant) dies with odom progress:
+        # the blockade episode is over and the next hold may re-arm.
+        if (c._hold_short_enable and c._hold_spot is not None
+                and pose_xy is not None
+                and math.hypot(pose_xy[0] - c._hold_spot[0],
+                               pose_xy[1] - c._hold_spot[1])
+                >= HOLD_REARM_MIN_PROGRESS_M):
+            c._hold_spot = None
         if stuck and now >= c._recovery_cooldown_until and not c._recovery_hold_done:
-            hold_s = (p.recovery_hold_time_early
-                      if path_distance < p.recovery_early_path
-                      else p.recovery_hold_time)
-            c._recovery_hold_until = now + hold_s
-            c.last_command = (0.0, 0.0)
-            c.last_debug["rec"] = 0
-            c.last_debug["rhold"] = 1
-            c.last_behavior_path = ("HOLD", "hold_start")
-            return c.last_command
+            if (c._hold_short_enable
+                    and c._hold_spot is not None
+                    and pose_xy is not None
+                    and math.hypot(pose_xy[0] - c._hold_spot[0],
+                                   pose_xy[1] - c._hold_spot[1])
+                    < HOLD_REARM_MIN_PROGRESS_M):
+                # Re-arm invariant: a cancelled or expired hold re-arms
+                # only after odom progress from its anchor. Without the
+                # progress the transient planner opening cancels the
+                # hold, one stuck second later a fresh hold re-arms,
+                # and the reverse never happens (run_09: 40 s rhold,
+                # 0 rec). Fall through to the reverse attempt instead.
+                c._recovery_hold_done = True
+                c.last_debug["hra"] = 1
+            else:
+                if c._hold_short_enable:
+                    # Sheep suspicion keeps the long hold; otherwise the
+                    # short hold, regardless of path distance.
+                    suspicion = (
+                        int(c.last_debug.get("shw", 0))
+                        or (int(c.last_debug.get("shc", 0))
+                            + int(c.last_debug.get("shb", 0))))
+                    hold_s = (p.recovery_hold_time
+                              if suspicion else p.recovery_hold_time_early)
+                else:
+                    hold_s = (p.recovery_hold_time_early
+                              if path_distance < p.recovery_early_path
+                              else p.recovery_hold_time)
+                c._recovery_hold_until = now + hold_s
+                if c._hold_short_enable and pose_xy is not None:
+                    c._hold_spot = (pose_xy[0], pose_xy[1])
+                c.last_command = (0.0, 0.0)
+                c.last_debug["rec"] = 0
+                c.last_debug["rhold"] = 1
+                c.last_behavior_path = ("HOLD", "hold_start")
+                return c.last_command
         if stuck and now >= c._recovery_cooldown_until and c._recovery_hold_done:
             budget = _reverse_budget(c, obstacles, p)
             if budget <= 0.0:

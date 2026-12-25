@@ -1,0 +1,13 @@
+# Stufe 1 der Regime-Kette: gemeinsame Übergangshilfen, bitgleicher Umbau
+
+**Entscheidung (2026-12-24, vom Nutzer bestätigt):** Die erste Stufe von Kandidat A konsolidiert die kopierten Übergänge in der Verhaltensschicht als private Helfer für **Reverse-Start**, **Recovery-Abort** und **Window-Expiry** (Begriffe in `docs/GLOSSARY.md`). Der Umbau ist bitgleich: Befehle, **Regime-Paare** und die Debug-Ausgabe bleiben identisch; der Zustand bleibt unter unveränderten Namen auf `ControllerCore`, und die bestehende **Regime-Kette** sowie der Debug-Vertrag (Schlüssel, Einfügereihenfolge, gepinnte Konfigurationsform) werden nicht angefasst. Regime-Objekte mit eigenem Zustand, ein typisiertes Frame-Report und die Zerlegung der Wahrnehmungs-/Planungs-Pipeline bleiben vertagt.
+
+**Kontext:** Der Architektur-Review (ADR 0001) wählt A zuerst. Die laufenden Erweiterungen Startausbruch, Stillstand/leaf_release und lost_track docken genau an dieser Kette an; die vier Reverse- und vier Abbruchkopien sowie die Window-Aufräumblöcke sollen künftig an einer Stelle gepflegt werden, ohne das gepinnte Verhalten zu ändern. Die Bitgleichheit ist über die bestehenden Charakterisierungsreferenzen und die Core-Tests nachweisbar; es kommen keine neuen Abhängigkeiten hinzu.
+
+**Considered Options:**
+- **Kopien belassen:** geringstes Risiko im Moment, aber jede neue Erweiterung wiederholt das Ritual, und Abweichungen driften unbemerkt.
+- **Alle Reverse- und Abbruchblöcke in je einen Helfer normalisieren:** würde die bewusst verschiedenen AB1–AB4-Zustände und den getrennten Reverse-Weiterlauf stillschweigend angleichen und die Bitgleichheit brechen; abgelehnt. Die Divergenzen bleiben explizit erhalten und werden erst in Stufe 2 mit neuem Nachweis vereinheitlicht.
+- **Regime-Objekte, Protokoll oder Frame-Report sofort einführen:** ändert, wo Zustand liegt bzw. den gepinnten Debug-Vertrag, und erzwingt neue Referenzen; widerspricht der Vorgabe, keine Erwartung anzupassen, und wird vertagt.
+- **Wahrnehmungs-/Planungs-Split jetzt mitnehmen:** eigener zweiter Schritt B; vermischt zwei Risikoklassen.
+
+**Consequences:** Die Umsetzung beginnt erst, wenn Startausbruch und Stillstand/leaf_release in ihren Branches committet sind, damit niemand dieselbe Kette doppelt zusammenführt. Neue Regime docken als geordnete Funktion an ihrem Erst-Owner-Prüfpunkt an, mit eigenem Eintritts- und Auslöserlabel; neue Debug-Schlüssel werden nur hinten angehängt, nie umgeordnet. Die Rechenzeit darf nicht schlechter werden (Gesamtmedian je Frame nicht über dem alten Stand); Verifikation ist ein vollständiger Charakterisierungslauf, kein Kurztest. Bitgleiche Umbauten erhalten kein neues Controller-Tag. `GLOSSARY.md` und ADRs liegen im Paket unter `docs/`, nicht im Repo-Stamm.

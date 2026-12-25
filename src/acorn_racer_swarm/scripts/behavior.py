@@ -32,6 +32,12 @@ existing name and stays hosted on ``ControllerCore``; the helpers are
 duck-typed over the controller (no properties, aliases or wrapper
 containers).
 
+The second thin seam is :func:`step` (the process() decomposition, b03):
+it runs :func:`behavior_step` on the frame's per-frame artefacts (the
+duck-typed ``frame.Frame``) with the planner's command; the regime chain,
+the pinned per-frame debug-key insertions and the trace hook are all
+unchanged, and :func:`behavior_step` stays the public seam.
+
 Ownership / state table (all hosted on ``ControllerCore``; the behaviour
 layer is the reader/writer of each):
 
@@ -1149,3 +1155,24 @@ def behavior_step(
     else:
         c.last_behavior_path = ("DRIVE", _planner_issuing(c, obstacles))
     return command
+
+
+def step(
+    c: Any,
+    f: Any,
+    command: tuple[float, float],
+) -> tuple[float, float]:
+    """The thin behaviour seam of the process() decomposition (b03).
+
+    Runs :func:`behavior_step` on the frame's per-frame artefacts -- the
+    duck-typed ``f`` is the :class:`frame.Frame` the perception phase
+    produced (``obstacles``, ``robot_pts``, ``ground_heights``, ``now``,
+    ``pose_xy``, ``pose_yaw``, ``path_distance``) and ``command`` is the
+    planner's decision command.  Everything downstream is unchanged: the
+    same regime chain and first-owner rule, the same pinned per-frame
+    debug-key insertions, the same ``c.last_behavior_path`` trace hook.
+    :func:`behavior_step` itself is unchanged and stays the public seam.
+    """
+    return behavior_step(
+        c, command, f.obstacles, f.robot_pts, f.ground_heights,
+        f.now, f.pose_xy, f.pose_yaw, f.path_distance)

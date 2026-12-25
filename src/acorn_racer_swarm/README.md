@@ -9,10 +9,22 @@ scoring and submission checklist.
 
 ## Layout
 
-- `scripts/core.py` - pure, ROS-independent controller core (numpy only).
-- `scripts/behavior.py` - ROS-independent regime-chain helpers extracted
-  from the core (sheep wait, hold/reverse/spin recovery); same observable
-  behaviour and debug-key contract.
+- `scripts/core.py` - pure, ROS-independent controller core (numpy only);
+  `process()` is the sole public facade, orchestrating perception ->
+  planner -> behaviour.
+- `scripts/frame.py` - the frozen per-frame artefact (`Frame`): only
+  per-frame results, shared read-only array references, no mutable
+  state, no debug mapping.
+- `scripts/perception.py` - the perception phase (lidar transform,
+  ground plane / local ground, obstacle extraction) returning `Frame`
+  (or `None` for the existing empty-input cases).
+- `scripts/planner.py` - the planner phase: exactly one typed seam
+  (`plan(frame) -> PlanDecision`, the only Protocol of the pipeline)
+  plus the default corridor-arc planner (`ArcPlanner`); the internal
+  adapter keyword on the core constructor is the only injection point.
+- `scripts/behavior.py` - ROS-independent regime-chain helpers (sheep
+  wait, hold/reverse/spin recovery) as the behaviour phase on the
+  `Frame`; same observable behaviour and debug-key contract.
 - `scripts/racer.py` - thin ROS 2 node `acorn_racer_swarm` that feeds lidar
   frames and planar odometry into the core and publishes the resulting Twist.
 - `scripts/debug_viz.py` - pure-python RViz debug converter (topic specs,
@@ -206,6 +218,17 @@ the 3.0 m/s straight cap with curvature/free-sight reduction and outer-wheel bou
 regime-chain seam (`behavior.behavior_step`) against both the pinned
 pre-refactor and the refactored core, with command, regime-pair, debug-key
 order and state-sentinel assertions. It is green against both references.
+
+`python3 test/test_process_seams.py` (22 tests) pins the process-seam
+contract: the frozen per-frame artefact (field contract, shared
+read-only references), the perception `None` outcomes, the single planner
+seam through the default path and a synthetic fake planner adapter
+(`PlanDecision` carries the command plus the best-arc values, no debug
+dictionary), `last_free` as planner-owned controller state rather than a
+frame field, the thin behaviour step and the unchanged `process()`
+facade. Written test-first: red on the pre-seam base, green on the seam
+candidate; the bit-identity proof lives in the external
+characterization/replay references (see `docs/adr/0003-process-seams-frame.md`).
 
 ## Batch evaluation
 

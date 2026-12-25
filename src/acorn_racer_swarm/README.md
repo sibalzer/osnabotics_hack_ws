@@ -10,6 +10,9 @@ scoring and submission checklist.
 ## Layout
 
 - `scripts/core.py` - pure, ROS-independent controller core (numpy only).
+- `scripts/behavior.py` - ROS-independent regime-chain helpers extracted
+  from the core (sheep wait, hold/reverse/spin recovery); same observable
+  behaviour and debug-key contract.
 - `scripts/racer.py` - thin ROS 2 node `acorn_racer_swarm` that feeds lidar
   frames and planar odometry into the core and publishes the resulting Twist.
 - `scripts/debug_viz.py` - pure-python RViz debug converter (topic specs,
@@ -24,9 +27,15 @@ scoring and submission checklist.
 - `test/test_debug_viz.py` - offline tests for the debug visualization.
 - `test/debug/replay_capture.py` - offline RViz replay of recorded captures.
 - `test/test_core.py` - offline unit tests for the core.
+- `test/test_behavior_transitions.py` - seam tests for the regime-chain
+  helpers (behaviour pinned against the baseline and refactored core).
+- `test/characterization/` - pinned bit-exact characterization harness and
+  runtime evidence tooling.
 - `test/configs/*.json` - run configs for the batch evaluation tool.
 - `test/dashboard/` - development-only live dashboard and screenshot tooling;
   not installed and not used during a race.
+- `docs/GLOSSARY.md` and `docs/adr/` - package-local domain vocabulary and
+  architecture decision records (single-context repo decision).
 
 ## Controller overview
 
@@ -179,7 +188,7 @@ racer.launch.py`). Simulation settings live in
 
 ## Offline tests
 
-`python3 test/test_core.py` (numpy + unittest only; 31 tests) checks mount
+`python3 test/test_core.py` (numpy + unittest only; 46 tests) checks mount
 rotation, flat/sloped ground removal, obstacle detection on slopes, corridor
 centring/steering, blocked-corridor stop, curved corridor steering, command and
 outer-wheel bounds, left/right 4.5 m-radius hairpins, maize-row gap handling,
@@ -192,6 +201,11 @@ orbit-path reverse reset/aborted-reverse escape accumulation,
 early-path hold shortening, and both
 in-place (3 s chord) and 2 m full-speed (6 s yaw sweep) orbit recovery, plus
 the 3.0 m/s straight cap with curvature/free-sight reduction and outer-wheel bound.
+
+`python3 test/test_behavior_transitions.py` (13 tests) exercises the
+regime-chain seam (`behavior.behavior_step`) against both the pinned
+pre-refactor and the refactored core, with command, regime-pair, debug-key
+order and state-sentinel assertions. It is green against both references.
 
 ## Batch evaluation
 

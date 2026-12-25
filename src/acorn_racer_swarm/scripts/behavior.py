@@ -537,6 +537,10 @@ def _update_sheep_wait(
             c._sheep_wait_start = now
             c._sheep_clear_start = None
             c._sheep_noticed += 1
+            # Direction guard: waiting on a crossing body invalidates the
+            # confirmed direction memory (fresh episode on resume).
+            if c.direction_guard is not None:
+                c.direction_guard.soft_reset()
         if c._sheep_waiting:
             waited = (now - c._sheep_wait_start
                       if c._sheep_wait_start is not None else float("inf"))
@@ -968,6 +972,10 @@ def behavior_step(
                     c.last_debug["rec"] = 0
                     c.last_debug["esc"] = 0
                     c.last_debug["escx"] = 1
+                    # Direction guard: the spin ended (planner-gated
+                    # cancel) -- a fresh episode, confirmed memory stale.
+                    if c.direction_guard is not None:
+                        c.direction_guard.soft_reset()
                     c.last_behavior_path = ("DRIVE", "spin_cancel")
                     return command
                 c.last_command = (0.0, c._escape_omega)
@@ -1038,6 +1046,27 @@ def behavior_step(
                         hold_debug=0)
                 return _start_reverse(
                     c, now, budget, p, "reverse_start_holdend")
+        # Direction guard (switch-gated, default OFF -> no claim,
+        # bit-identical baseline): after the recovery regimes, before
+        # orbit/stuck, a bounded in-place turn claims the frame when the
+        # commanded motion is >90 deg off the last confirmed forward
+        # direction (Test A) or arcs back onto the robot's own
+        # strictly-older odometry trail (Test B).
+        dg = c.direction_guard
+        if dg is not None and pose_xy is not None and pose_yaw is not None:
+            clear_ccw, clear_cw = rotational_clearances(obstacles, p)
+            dg_cmd = dg.claim(
+                now, pose_xy[0], pose_xy[1], pose_yaw,
+                command[0], command[1], c.last_free,
+                bool(c._sheep_waiting),
+                int(c.last_debug.get("shc", 0)),
+                int(c.last_debug.get("shb", 0)),
+                clear_cw, clear_ccw)
+            if dg_cmd is not None:
+                c._zero_since = None
+                c.last_command = dg_cmd
+                c.last_behavior_path = ("DRIVE", "dg_turn")
+                return c.last_command
         # Orbit / trapped-in-place detection using odometry only: moving
         # at speed but not getting anywhere for a few seconds means we
         # are circling a hazard or stuck on a wall.

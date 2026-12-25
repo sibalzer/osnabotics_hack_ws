@@ -106,6 +106,19 @@ Per lidar frame (`ControllerCore.process`):
 8. **Fallbacks** - empty/stale input stops the robot; the node withholds
    `/cmd_vel` until the first lidar clouds arrive and stops publishing motion
    if the lidar stream stalls for over ~0.8 s.
+9. **Direction guard (optional, `direction_guard_enable`, default OFF)** -
+   after a reverse/hold/spin maneuver (or in-place turn) the guard remembers
+   the last confirmed forward direction from its own odometry trail and
+   claims a bounded in-place turn `(0, ±1.6 rad/s)` when the commanded
+   motion is more than 90 deg off the confirmed nose (Test A) or the
+   planned 6 m arc swings back onto the robot's own strictly-older
+   odometry trail with opposing tangents (Test B). It re-checks every
+   0.8 s, releases when both tests are false and the forward gap exceeds
+   `stop_distance`, and latches after a full π of turning until ≥0.20 m
+   progress. It never turns while a sheep/bale/person cluster is present or
+   a rotational side is blocked, and never reads track data, ground truth
+   or seeds. OFF is bit-identical to the baseline; additive debug keys
+   `dg/dgd/dga/dgm` appear in the 1 Hz log only while ON.
 
 Declared node parameters (`declare_parameter` defaults; run-time overrides
 via `--ros-args -p name:=value`): `max_speed=3.0`, `max_turn_rate=2.5`,
@@ -116,8 +129,10 @@ via `--ros-args -p name:=value`): `max_speed=3.0`, `max_turn_rate=2.5`,
 `sheep_trigger_cooldown=8.0`, `sheep_max_y_span=1.35`,
 `recovery_orbit_window=3.0`, `recovery_orbit_radius=1.3`,
 `recovery_stuck_time=1.2`, `recovery_cooldown=0.5`, `recovery_hold_time=9.0`,
-`warmup_clouds=3`, plus the lidar mount values
-`lidar_x/lidar_y/lidar_z/lidar_roll/lidar_pitch/lidar_yaw`.
+`warmup_clouds=3`, the direction guard switch `direction_guard_enable=False`
+(constructor/ROS flag only, **not** a `ControllerParams` field — the pinned
+89-field `asdict` characterization block must not grow), plus the lidar
+mount values `lidar_x/lidar_y/lidar_z/lidar_roll/lidar_pitch/lidar_yaw`.
 
 The following constants are fixed `ControllerParams` defaults in `core.py`,
 **not** declared ROS node parameters: they cannot be overridden with
@@ -229,6 +244,14 @@ frame field, the thin behaviour step and the unchanged `process()`
 facade. Written test-first: red on the pre-seam base, green on the seam
 candidate; the bit-identity proof lives in the external
 characterization/replay references (see `docs/adr/0003-process-seams-frame.md`).
+
+`python3 test/test_direction_guard.py` (22 tests) pins the direction guard
+against the four real failure cases (run_06 hebel2, run_12 combo, run_23
+rand24, run_09 filler — 1 Hz log replay with the claimed rotation applied to
+the simulated yaw of the following frame), synthetic A/B geometry, sheep
+abort and rotational-sector blocking, latch/progress-unlatch, staleness
+reset, the 89-field `asdict` off-probe (OFF byte-identical, ON dormant) and
+a pose-driven ControllerCore integration scene.
 
 ## Batch evaluation
 

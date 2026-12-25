@@ -14,9 +14,9 @@ from dataclasses import dataclass
 import numpy as np
 
 try:
-    from . import behavior, perception, planner  # type: ignore
+    from . import behavior, perception, planner, direction_guard  # type: ignore
 except ImportError:
-    import behavior, perception, planner  # type: ignore
+    import behavior, perception, planner, direction_guard  # type: ignore
 
 # Moved to behavior.py (bit-exact extraction); re-exported so the public
 # API stays unchanged without a circular import.
@@ -237,6 +237,7 @@ class ControllerCore:
         start_escape_guard: StartEscapeGuard | None = None,
         hold_short_enable: bool = False,
         planner: planner.Planner | None = None,
+        direction_guard: direction_guard.DirectionGuard | None = None,
     ):
         self.mount = mount or LidarMount()
         self.params = params or ControllerParams()
@@ -315,6 +316,12 @@ class ControllerCore:
         # adapter the unchanged default path runs.
         self._planner = (
             planner if planner is not None else ArcPlanner(self))
+        # Direction guard (Richtungsprüfung): default OFF -> None, every
+        # seam skips it and the controller stays bit-identical.  NOT a
+        # ControllerParams field (the pinned characterization asdict
+        # block must not grow); constructed by the caller from
+        # direction_guard.DirectionGuardConfig.from_params(params).
+        self.direction_guard = direction_guard
 
     def reset(self) -> None:
         self.ground_coeff = None
@@ -362,6 +369,10 @@ class ControllerCore:
         self._seg_start_done = False
         self._gg = 0
         self.last_behavior_path = None
+        if self.direction_guard is not None:
+            # Soft reset: the guard forgets its turn/latch/arming window
+            # and confirmed directions, keeps the odometry trail + epoch.
+            self.direction_guard.soft_reset()
 
     def _rear_clearance(self, obstacles: np.ndarray, p: ControllerParams) -> float:
         # Moved to behavior.py (bit-exact extraction).
@@ -409,7 +420,29 @@ class ControllerCore:
         if f is None:
             return self._fallback(now)
         decision = self._planner.plan(f)
-        return behavior.step(self, f, decision.command)
+        # Direction guard feed (switch-gated, default OFF -> skipped):
+        # own odometry pose + the planner command; a maneuver frame is a
+        # live reverse/hold/escape window or an in-place turn.  Runs after
+        # the planner seam (last_free/debug finalization included) and
+        # before the behaviour seam, exactly where the pre-seam process()
+        # monolith did it.
+        dg = self.direction_guard
+        if dg is not None and f.pose_xy is not None and f.pose_yaw is not None:
+            pv, pw = decision.command
+            dg.feed(
+                f.now, f.pose_xy[0], f.pose_xy[1], f.pose_yaw, pv, pw,
+                (self._recovery_until is not None
+                 and f.now < self._recovery_until)
+                or (self._recovery_hold_until is not None
+                    and f.now < self._recovery_hold_until)
+                or (self._escape_until is not None
+                    and f.now < self._escape_until)
+                or (abs(pv) <= 0.3 and abs(pw) >= 0.5))
+        command = behavior.step(self, f, decision.command)
+        if dg is not None:
+            # Additive debug keys, written only while the guard is on.
+            self.last_debug.update(dg.debug())
+        return command
 
     def _find_sheep_clusters(
         self,

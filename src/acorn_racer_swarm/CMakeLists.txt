@@ -10,6 +10,9 @@ install(PROGRAMS
   scripts/frame.py
   scripts/perception.py
   scripts/planner.py
+  # Direction guard (Richtungsprüfung), switch-gated, default OFF:
+  # installed as an importable module next to core/behavior.
+  scripts/direction_guard.py
   # Debug visualization (dev only, gated by debug_viz:=false in scored runs):
   # pure-python converter + ROS binding; installed as importable modules.
   scripts/debug_viz.py

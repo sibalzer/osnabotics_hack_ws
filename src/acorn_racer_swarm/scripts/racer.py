@@ -20,9 +20,10 @@ from sensor_msgs.msg import Imu, PointCloud2
 from sensor_msgs_py import point_cloud2
 
 try:
-    from . import core  # type: ignore
+    from . import core, direction_guard  # type: ignore
 except ImportError:  # pragma: no cover - installed script mode
     import core  # type: ignore
+    import direction_guard  # type: ignore
 
 
 class SwarmRacer(Node):
@@ -74,11 +75,26 @@ class SwarmRacer(Node):
         # outside the ControllerParams(...) call.
         self.start_escape_guard_enable = bool(
             self.declare_parameter("start_escape_guard_enable",
-                                    False).value)
+                                    True).value)
+        # Direction guard (Richtungsprüfung) switch: after a maneuver it
+        # remembers the last confirmed forward direction and claims a
+        # bounded turn when a commanded motion is >90 deg off it or arcs
+        # onto the robot's own older odometry trail.  NOT a
+        # ControllerParams field (the pinned characterization asdict
+        # block must not grow); default OFF -> bit-identical baseline.
+        self.direction_guard_enable = bool(
+            self.declare_parameter("direction_guard_enable",
+                                    True).value)
         self.controller = core.ControllerCore(
             self.mount, self.params,
             start_escape_guard=(core.StartEscapeGuard()
-                                if self.start_escape_guard_enable else None))
+                                if self.start_escape_guard_enable else None),
+            hold_short_enable=True,
+            direction_guard=(
+                direction_guard.DirectionGuard(
+                    direction_guard.DirectionGuardConfig.from_params(
+                        self.params))
+                if self.direction_guard_enable else None))
 
         # RViz debug visualization (dev only; OFF in every scored run).
         # When OFF no module is imported, no publisher is created and no
@@ -454,6 +470,11 @@ class SwarmRacer(Node):
                          d.get("sg", "-"), d.get("rowok", "-"),
                          d.get("lost", "-"), d.get("ret", "-"),
                          d.get("cb", "-"), d.get("sd", "-")))
+        if self.direction_guard_enable:
+            # Additive segment, emitted only while the guard is ON.
+            extra = (extra + " dg=%s dgd=%s dga=%s dgm=%s"
+                     % (d.get("dg", "-"), d.get("dgd", "-"),
+                        d.get("dga", "-"), d.get("dgm", "-")))
         self.get_logger().info(
             "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg n=%s L=%s R=%s k=%s kc=%s free=%s v=%s w=%s gs=%s shw=%s shsw=%s shc=%s shb=%s rec=%s rn=%s rhold=%s rb=%s rc=%s roy=%s esc=%s escx=%s shd=%s dist=%.1f%s"
             % (v, w, self.pose[0], self.pose[1], self.pose[2],

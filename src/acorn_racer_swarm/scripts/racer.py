@@ -61,6 +61,8 @@ class SwarmRacer(Node):
             sheep_min_height=float(self.declare_parameter("sheep_min_height", 0.55).value),
             sheep_trigger_cooldown=float(self.declare_parameter("sheep_trigger_cooldown", 8.0).value),
             sheep_max_y_span=float(self.declare_parameter("sheep_max_y_span", 1.35).value),
+            sheep_clear_edge=float(self.declare_parameter("sheep_clear_edge", 1.0).value),
+            sheep_clear_time_fast=float(self.declare_parameter("sheep_clear_time_fast", 0.3).value),
             recovery_orbit_window=float(self.declare_parameter("recovery_orbit_window", 3.0).value),
             recovery_orbit_radius=float(self.declare_parameter("recovery_orbit_radius", 1.3).value),
             recovery_stuck_time=float(self.declare_parameter("recovery_stuck_time", 1.2).value),
@@ -75,11 +77,31 @@ class SwarmRacer(Node):
         self.start_escape_guard_enable = bool(
             self.declare_parameter("start_escape_guard_enable",
                                     True).value)
+        # Candidate-only sheep pre-alert switch (preregistration on a
+        # single dense in-band frame; NOT a ControllerParams field).
+        # MEASUREMENT COPY: default ON (the candidate ships this OFF for
+        # bit-identical baseline behaviour).
+        self.sheep_prereg_enable = bool(
+            self.declare_parameter("sheep_prereg_enable", True).value)
+        # Sheep short release (candidate-only): a latched sheep wait
+        # releases early once the persistent "corridor free" interval
+        # (no trigger-band cluster AND no blocking-band candidate AND
+        # free >= sheep_release_free) has held for SHEEP_SHORT_CLEAR_S
+        # (behavior).  NOT a ControllerParams field: the pinned
+        # characterization asdict block must not grow with the switch,
+        # and the OFF path stays bit-identical to the base.
+        # MEASUREMENT COPY: default ON (the candidate ships this OFF for
+        # bit-identical baseline behaviour).
+        self.sheep_short_release_enable = bool(
+            self.declare_parameter("sheep_short_release_enable",
+                                    True).value)
         self.controller = core.ControllerCore(
             self.mount, self.params,
             start_escape_guard=(core.StartEscapeGuard()
                                 if self.start_escape_guard_enable else None),
-            hold_short_enable=True)
+            hold_short_enable=True,
+            sheep_prereg_enable=self.sheep_prereg_enable,
+            sheep_short_release_enable=self.sheep_short_release_enable)
 
         # RViz debug visualization (dev only; OFF in every scored run).
         # When OFF no module is imported, no publisher is created and no
@@ -168,9 +190,11 @@ class SwarmRacer(Node):
         # line at dist=0.0, then silence while clouds/odom flowed).
         self.timer = self._create_steady_timer(0.05, self._publish_command)
         self.get_logger().info(
-            "Swarm racer ready (speed<=%.2f m/s, lidar range %.1f m, filter %.2f, sheep_wait=%s)"
+            "Swarm racer ready (speed<=%.2f m/s, lidar range %.1f m, filter %.2f, "
+            "sheep_wait=%s, sheep_prereg=%s, sheep_short_release=%s)"
             % (self.params.max_speed, self.params.max_range,
-               self.params.steering_filter, self.params.sheep_wait_enable)
+               self.params.steering_filter, self.params.sheep_wait_enable,
+               self.sheep_prereg_enable, self.sheep_short_release_enable)
         )
 
     def _create_steady_timer(self, period: float, callback):
@@ -455,6 +479,10 @@ class SwarmRacer(Node):
                          d.get("sg", "-"), d.get("rowok", "-"),
                          d.get("lost", "-"), d.get("ret", "-"),
                          d.get("cb", "-"), d.get("sd", "-")))
+        if self.sheep_short_release_enable:
+            # Guarded like the start-escape extras: the token appears in
+            # the 1 Hz log only when the candidate switch is on.
+            extra += (" sfr=%s" % d.get("sfr", "-"))
         self.get_logger().info(
             "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg n=%s L=%s R=%s k=%s kc=%s free=%s v=%s w=%s gs=%s shw=%s shsw=%s shc=%s shb=%s rec=%s rn=%s rhold=%s rb=%s rc=%s roy=%s esc=%s escx=%s shd=%s dist=%.1f%s"
             % (v, w, self.pose[0], self.pose[1], self.pose[2],

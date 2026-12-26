@@ -100,12 +100,13 @@ class ControllerParams:
     sheep_min_y_span: float = 0.55
     sheep_max_y_span: float = 1.35
     sheep_min_aspect: float = 1.55
-    # A1: 0.65 missed the measured 780 m graze offset (cy = -0.75..-0.84):
-    # the wait never latched (shc = shb = 0 on every approach frame) and the
-    # generic deceleration law stopped the robot inside the contact zone
-    # (free 0.5-0.75 m at touch).  0.85 covers the measured band with
-    # margin; the close band (sheep_close_y) still decides blocking.
-    sheep_trigger_y: float = 0.85
+    # A2: 0.85 (A1) still missed the measured graze offsets 0.87-1.15 m
+    # (F1 band miss, 8 of 14 unrecognised contacts).  1.2 covers the largest
+    # tested offset (1.13 m + 0.06 m grid tolerance = 1.19 m) and stays
+    # strictly inside the blocking band (sheep_close_y 1.35), so every
+    # triggered body is a potential blocker.  The close band still decides
+    # blocking; the trigger band only starts the wait.
+    sheep_trigger_y: float = 1.2
     sheep_close_y: float = 1.35
     sheep_confirm_frames: int = 2
     sheep_min_x: float = 1.2
@@ -113,6 +114,25 @@ class ControllerParams:
     # 0.6 s of cluster absence let the wait end while the lane was still
     # blocked and the generic law re-crept the robot into the contact zone.
     sheep_clear_time: float = 2.5
+    # Motion-coupled release tail, trend-keyed: the full 2.5 s absence
+    # tail above applies by default.  It shortens to
+    # sheep_clear_time_fast = 3 x dt (one frame more than the tier-1
+    # confirm latency) only when the body is measurably leaving the lane:
+    # the last two blocking sightings show strictly growing |cy|
+    # (magnitude -- the lane is symmetric, so a body leaving at +cy or -cy
+    # both show growing |cy|; a body running inward past the edge shows a
+    # decreasing trend and never takes the fast tail) and the last is
+    # at/near the band edge (|cy| >= sheep_clear_edge).  A single sighting
+    # or a decreasing trend keeps the conservative tail (flicker gaps
+    # 0.31-0.6 s must be held).  A body leaving the blocking band while
+    # moving outward cannot re-enter it within the fast tail, and if it
+    # did, the trigger re-arms immediately (no cooldown after a
+    # non-timeout release) and re-latches on the next in-band frame.  No
+    # release condition references a sheep speed or crossing duration; the
+    # lane-free decision stays the planner's measured free distance
+    # (sheep_release_free).
+    sheep_clear_edge: float = 1.0
+    sheep_clear_time_fast: float = 0.3
     sheep_min_hold: float = 0.0
     sheep_wait_timeout: float = 15.0
     sheep_trigger_cooldown: float = 8.0
@@ -254,7 +274,9 @@ class ControllerCore:
         params: ControllerParams | None = None,
         start_escape_guard: StartEscapeGuard | None = None,
         hold_short_enable: bool = False,
+        sheep_short_release_enable: bool = False,
         planner: planner.Planner | None = None,
+        sheep_prereg_enable: bool = False,
     ):
         self.mount = mount or LidarMount()
         self.params = params or ControllerParams()
@@ -278,6 +300,33 @@ class ControllerCore:
         self._sheep_clear_start: float | None = None
         self._sheep_noticed = 0
         self._sheep_cooldown_until = 0.0
+        # |cy| of the last (and the one before the last) blocking cluster
+        # sighting (the release tail is coupled to the |cy| *trend* across
+        # them: growing magnitude = leaving the lane; see sheep_clear_edge).
+        # -1.0 = "no previous sighting yet".
+        self._sheep_prev_block_cy = -1.0
+        self._sheep_last_block_cy = 0.0
+        # Sheep pre-alert (preregistration) candidate state: constructor-
+        # only switch (no ControllerParams field; the characterization
+        # structure gate pins the dataclass asdict).  Default OFF: no
+        # state, no debug key, bit-identical baseline.  When on, a dense
+        # single in-band frame arms ``_sheep_prereg`` (frame counter of
+        # the sensor window) and holds v=0 at the existing clear line
+        # while armed; it never latches a wait by itself (tier-1
+        # 2-frame confirm only); see behavior._update_sheep_wait.
+        self._sheep_prereg_enable = bool(sheep_prereg_enable)
+        self._sheep_prereg: int | None = None
+        # Sheep short release (candidate-only, default OFF): releases a
+        # latched wait early once the PERSISTENT "corridor free"
+        # interval (no trigger-band cluster AND no blocking-band
+        # candidate AND planner free distance >= sheep_release_free)
+        # has held for SHEEP_SHORT_CLEAR_S (behavior).  NOT a
+        # ControllerParams field: the pinned characterization asdict
+        # block must not grow with the switch.  Inert when False -- the
+        # base release path never reads _sheep_free_since, so the OFF
+        # run stays bit-identical.
+        self._sheep_short_release_enable = bool(sheep_short_release_enable)
+        self._sheep_free_since: float | None = None
         self._zero_since: float | None = None
         self._recovery_until: float | None = None
         self._recovery_hold_until: float | None = None
@@ -363,6 +412,16 @@ class ControllerCore:
         self._sheep_clear_start = None
         self._sheep_noticed = 0
         self._sheep_cooldown_until = 0.0
+        # |cy| of the last (and the one before the last) blocking cluster
+        # sighting (the release tail is coupled to the |cy| *trend* across
+        # them: growing magnitude = leaving the lane; see sheep_clear_edge).
+        # -1.0 = "no previous sighting yet".
+        self._sheep_prev_block_cy = -1.0
+        self._sheep_last_block_cy = 0.0
+        self._sheep_prereg = None
+        # Sheep short release state (see __init__; the enable flag
+        # itself is constructor configuration and is not reset).
+        self._sheep_free_since = None
         self._zero_since = None
         self._recovery_until = None
         self._recovery_hold_until = None
@@ -459,11 +518,14 @@ class ControllerCore:
         now: float,
         path_distance: float,
         ground_heights: np.ndarray | None = None,
+        pose_xy: tuple[float, float] | None = None,
+        pose_yaw: float | None = None,
     ) -> bool:
         # Moved to behavior.py (bit-exact extraction).
         return behavior._update_sheep_wait(
             self, robot_pts, plane, now, path_distance,
-            ground_heights=ground_heights)
+            ground_heights=ground_heights,
+            pose_xy=pose_xy, pose_yaw=pose_yaw)
 
     def _fallback(self, now: float) -> tuple[float, float]:
         # Moved to behavior.py (bit-exact extraction).

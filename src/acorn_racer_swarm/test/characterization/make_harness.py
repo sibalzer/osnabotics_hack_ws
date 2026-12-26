@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Materialise the PINNED controller code (commit 6ac3f0a) into a temp harness.
+"""Materialise the PINNED controller code (see HARNESS_COMMIT) into a temp
+harness.
 
 The behavior-refactor characterization must record baselines against the
 pinned commit -- not against the live worktree, which may carry uncommitted
@@ -8,9 +9,9 @@ or later commits.  This tool recreates the exact pinned sources via
 into ``test/characterization/temp/harness/`` and pins every file by its git
 blob SHA-1:
 
-    scripts/core.py             ad627f2e1984ec6175f284c58d27cddcd673f8e1
-    scripts/behavior.py         38c6490f015bbcce7b57676830335cffde9d9e10
-    scripts/racer.py            629836a8535f4939abff88b13bdfe4289fbfc36f
+    scripts/core.py             217bcf358ddc1309d1f33ac764e1415750a4eff8
+    scripts/behavior.py         4c166c8a208861907d9884dde26edfedaae040e2
+    scripts/racer.py            edc2df01b395d210f7a7e803bea5109ba258e0ce
     test/debug/replay_capture.py 5e34b6415d01dab953ed3891ad8a9baf12e4b2e2
 
 The blob hashes are the identity of the git objects themselves, so the
@@ -39,21 +40,27 @@ import subprocess
 import sys
 from pathlib import Path
 
-# 6ac3f0a8dcd3361846b12229c0903a2acd0b3b64 = the sheep-contact fix commit
-# (A1 trigger band 0.85 m + B1 clear 2.5 s / free gate 3.5 m) on top of the
-# Part-B behaviour refactor, i.e. the d3aeda6 behaviour as a bit-exact
-# extraction into scripts/behavior.py plus the fix.  The pinned core is
-# POST-refactor (it does ``from . import behavior``), so behavior.py is
-# pinned alongside core.py and the replay tools load the harness through a
-# synthetic package binding (see replay_reference.py) exactly like
+# 3e6dae6cc31f883318dfabd3695549422c1a65ee = the final wip/sheep-fix
+# commit: the single-frame tier-2 latch that 486059d added was REMOVED
+# (8-recording decision replay: nodrop winner -- 0 new false latches on
+# the measured series, structural guarantee of a missing single-frame
+# path), keeping the A2 trigger band 1.2 m + tier-1 2-consecutive-frame
+# confirm + trend-keyed release tail (fast 0.3 s only when the last two
+# blocking sightings show strictly growing |cy| and the last is >= 1.0
+# m, else the conservative 2.5 s tail) on top of 6ac3f0a (A1 band 0.85
+# m + B1 clear 2.5 s / free gate 3.5 m) and the Part-B behaviour
+# refactor.  The pinned core is POST-refactor (it does
+# ``from . import behavior``), so behavior.py is pinned alongside
+# core.py and the replay tools load the harness through a synthetic
+# package binding (see replay_reference.py) exactly like
 # replay_reference_v2.py loads the live core.
-HARNESS_COMMIT = "6ac3f0a8dcd3361846b12229c0903a2acd0b3b64"
+HARNESS_COMMIT = "3e6dae6cc31f883318dfabd3695549422c1a65ee"
 
 #: relpath under the package root -> expected git blob SHA-1.
 PINNED_FILES = {
-    "scripts/core.py": "ad627f2e1984ec6175f284c58d27cddcd673f8e1",
-    "scripts/behavior.py": "38c6490f015bbcce7b57676830335cffde9d9e10",
-    "scripts/racer.py": "629836a8535f4939abff88b13bdfe4289fbfc36f",
+    "scripts/core.py": "217bcf358ddc1309d1f33ac764e1415750a4eff8",
+    "scripts/behavior.py": "4c166c8a208861907d9884dde26edfedaae040e2",
+    "scripts/racer.py": "edc2df01b395d210f7a7e803bea5109ba258e0ce",
     "test/debug/replay_capture.py": "5e34b6415d01dab953ed3891ad8a9baf12e4b2e2",
 }
 

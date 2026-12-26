@@ -60,10 +60,18 @@ layer is the reader/writer of each):
     ``_sheep_streak``          consecutive frames the crossing body
                                triggered
     ``_sheep_waiting``         whether the sheep wait is latched
+    ``_sheep_prereg_enable``   candidate switch (constructor-only, OFF =
+                               bit-identical baseline)
+    ``_sheep_prereg``          armed pre-alert frame counter (single dense
+                               in-band frame; None when inactive/expired)
     ``_sheep_wait_start``      wait latch timestamp
     ``_sheep_clear_start``     cluster-absence release timer start
     ``_sheep_noticed``         latched-wait counter (debug)
     ``_sheep_cooldown_until``  trigger cooldown after a timeout release
+    ``_sheep_prev_block_cy``   |cy| of the previous blocking sighting
+                                (-1.0 = none; release-tail trend key)
+    ``_sheep_last_block_cy``   |cy| of the last blocking sighting
+                                (release-tail trend key)
     ``_zero_since``            zero-speed timestamp: when the robot last
                                stood still (stuck detection; cleared by
                                reverse runs and by transitions)
@@ -518,6 +526,76 @@ def _find_sheep_clusters(
     return clusters
 
 
+# ---------------------------------------------------------------------------
+# Sheep pre-alert (preregistration) — candidate switch
+# ``sheep_prereg_enable`` (constructor-only, default OFF, NOT a
+# ControllerParams field; ON only in the measurement copy).
+#
+# The nodrop contract has no single-frame latch: the removed tier-2
+# (commit 486059d, ``sheep_single_frame_min_points``) latched one dense
+# in-band frame immediately and produced three measured false latches on
+# static look-alikes in the 8-recording replay, so it was dropped.  Case
+# run_32 shows the residual: a sheep crossing visible in ONE 10 Hz frame
+# (n43, xy 4.85 -1.08 0.69 1.11, shc=1) whose near-range return then
+# degrades to nothing (next 1 Hz samples shc=0) — no wait, generic law
+# into the contact zone (free 0.5-0.75 m, touched 5.16 s after the
+# sighting).
+#
+# The ON path arms a PRE-ALERT on that same dense single frame (never a
+# wait): it holds the robot at the existing clear line (planner free <
+# sheep_release_free) for a frame-counted sensor window and expires with
+# no effect.  A wait latches while the pre-alert is armed ONLY through
+# the unchanged tier-1 2-consecutive-frame confirm — the pre-alert itself
+# confirms nothing (no single-frame latch, no fragment/motion confirm).
+# An earlier variant also confirmed from a motion fragment near the
+# odometry-predicted arm centre (>= 2 x sheep_cell apparent
+# world-centroid displacement); the 18-recording replay REFUTED it: the
+# static wall/terrain cluster t3r1 (n54, xy 1.49 -0.97 0.58 1.33)
+# "moved" >= 0.60 m of apparent centroid displacement by window/ground
+# clipping alone and latched a 10.5 s false wait (t3r1, i=1221), so the
+# fragment confirmation is removed and tier-1 is the only confirm.
+# OFF: nothing of this runs (no state, no debug key) — bit-identical.
+# ---------------------------------------------------------------------------
+
+#: arm point minimum of the removed tier-2 latch (486059d
+#: ``sheep_single_frame_min_points`` = 42 = 1.5 x the 28-pt cluster gate
+#: minimum; measured decisive sheep frames 42-184 pts, measured hay/wall
+#: specks 35-36 pts).  run_32 sighting n43 >= 42.
+SHEEP_PREREG_ARM_POINTS = 42
+#: sensor-frame window: 20 frames = 2.0 s at the 10 Hz lidar rate — the
+#: measured 1 Hz sample spacing is 1.000-1.156 s across the three 96-run
+#: series (10-11.6 frames) plus one sampling interval.  Frame-counted,
+#: not a wall-clock/crossing time.
+SHEEP_PREREG_FRAMES = 20
+
+# Sheep short release (candidate switch, default OFF; see
+# ControllerCore._sheep_short_release_enable): the PERSISTENT "corridor
+# free" interval -- no trigger-band cluster (shc == 0) AND no
+# blocking-band candidate (shb == 0) AND the planner's free distance
+# >= sheep_release_free on the SAME frame -- must hold this long
+# before the non-timeout release may fire early.
+# A visibility commitment, NOT a sheep time: the measured lidar
+# absence gaps are 0.31-0.6 s (980 m flicker), scenario B pins 0.7 s,
+# and the widest measured cloud gap is 0.94 s (run07/run11) -- 1.0 s
+# is above every measured absence, so a flickering in-band body (gap
+# < 1.0 s), any trigger-band re-entry, or any blocking-band candidate
+# (a body still in the band, sheep_trigger_y < |cy| <=
+# sheep_close_y) breaks the interval before the release can mature.
+# The run_85 fix: the original rule keyed only to the trigger band
+# let the interval mature while the candidate sat in the blocking
+# band, and the first band-empty flicker frame then released the
+# stopped robot prematurely (full speed against the re-entering body
+# -> contact).  A value of sheep_clear_time (2.5 s) would reproduce
+# the baseline tail exactly and shorten nothing on the measured
+# corpus; 1.0 s shortens the tail-dominant waits (t3r2: 9.57 s ->
+# ~8.0 s in the 10 Hz replay) while the flicker protection of the 2.5 s
+# tail stays in force via the interval semantics.  The 15 s timeout,
+# the 8 s trigger cooldown and the base tail (2.5 s, or the
+# trend-keyed fast tail when the body is measurably leaving the lane)
+# are untouched; the switch invents no new tail rule.
+SHEEP_SHORT_CLEAR_S = 1.0
+
+
 def _update_sheep_wait(
     c: Any,
     robot_pts: np.ndarray,
@@ -525,6 +603,8 @@ def _update_sheep_wait(
     now: float,
     path_distance: float,
     ground_heights: np.ndarray | None = None,
+    pose_xy: tuple[float, float] | None = None,
+    pose_yaw: float | None = None,
 ) -> bool:
     p = c.params
     clusters = _find_sheep_clusters(c, robot_pts, plane, ground_heights)
@@ -538,25 +618,86 @@ def _update_sheep_wait(
     # While already waiting, stay stopped until the body has moved well
     # beyond the corridor edge (not merely out of the centre band).
     blocking = [cc for cc in clusters if abs(cc["cy"]) <= p.sheep_close_y]
+    prereg_on = bool(c._sheep_prereg_enable)
+    if prereg_on and c._sheep_prereg is not None:
+        # Frame-counted sensor window of the pre-alert: expires quietly
+        # after SHEEP_PREREG_FRAMES frames (no cooldown, no state change).
+        c._sheep_prereg += 1
+        if c._sheep_prereg >= SHEEP_PREREG_FRAMES:
+            c._sheep_prereg = None
     if path_distance >= p.sheep_min_path:
         if trigger and now >= c._sheep_cooldown_until:
             c._sheep_streak += 1
         else:
             c._sheep_streak = 0
+        # (The pre-S3 tier-2 single-frame latch is REMOVED in this
+        # variant: it is what produced the three measured false latches
+        # on static look-alikes.  The tier-1 two-frame confirm is the
+        # ONLY confirm, also with the pre-alert switch ON: the pre-alert
+        # itself never latches, and its earlier motion-fragment confirm
+        # is removed — the 18-recording replay showed the static wall
+        # cluster t3r1 false-confirming through apparent centroid
+        # displacement (window/ground clipping), a 10.5 s false wait.)
         if (not c._sheep_waiting
-                and c._sheep_streak >= p.sheep_confirm_frames
-                and now >= c._sheep_cooldown_until):
+                and c._sheep_streak >= p.sheep_confirm_frames):
             c._sheep_waiting = True
             c._sheep_wait_start = now
             c._sheep_clear_start = None
+            c._sheep_free_since = None
             c._sheep_noticed += 1
+            # Remember where the body was last seen: the release tail
+            # below is coupled to the |cy| trend across the last two
+            # blocking sightings (magnitude growth = leaving the lane;
+            # the lane is symmetric, so the sign of cy is irrelevant).
+            c._sheep_prev_block_cy = -1.0
+            c._sheep_last_block_cy = (
+                max(abs(cc["cy"]) for cc in blocking) if blocking else 0.0)
+            # A tier-1 latch also disarms an armed pre-alert (the
+            # sighting the pre-alert tracked is what the wait now owns).
+            if prereg_on:
+                c._sheep_prereg = None
         if c._sheep_waiting:
             waited = (now - c._sheep_wait_start
                       if c._sheep_wait_start is not None else float("inf"))
             timed_out = waited >= p.sheep_wait_timeout
             hold_done = waited >= p.sheep_min_hold
+            if c._sheep_short_release_enable:
+                # Persistent "corridor free" interval for the short
+                # release (candidate switch only; the base path below
+                # never reads _sheep_free_since): the interval breaks
+                # on ANY trigger-band cluster (shc > 0), on ANY
+                # blocking-band candidate (shb > 0) or on a free
+                # distance below sheep_release_free, so a flickering
+                # in-band body (absence gap < SHEEP_SHORT_CLEAR_S), a
+                # trigger-band re-entry, or a body still in the
+                # blocking band (sheep_trigger_y < |cy| <=
+                # sheep_close_y) resets it before the release can
+                # mature.  The run_85 fix: the original rule keyed only
+                # to the trigger band let the interval mature while the
+                # candidate sat in the blocking band, and the first
+                # band-empty flicker frame then released the stopped
+                # robot prematurely (run_85: full speed against the
+                # re-entering body -> contact).  The trend-keyed base
+                # tail, the 15 s timeout and the 8 s cooldown stay the
+                # base behaviour for everything this switch does not
+                # cover; the switch invents no new tail rule.
+                if (not trigger and not blocking
+                        and c.last_free >= p.sheep_release_free):
+                    if c._sheep_free_since is None:
+                        c._sheep_free_since = now
+                else:
+                    c._sheep_free_since = None
             if blocking and not timed_out:
                 c._sheep_clear_start = None
+                # Shift the blocking-sighting pair: the release tail below
+                # is coupled to the |cy| *trend* across the last two
+                # sightings.  Only blocking-band sightings (|cy| <=
+                # sheep_close_y) update it.  Magnitude, not sign: the lane
+                # is symmetric, so a body leaving at +cy or -cy both show
+                # growing |cy|; a body running inward past the edge shows a
+                # decreasing trend and must never take the fast tail.
+                c._sheep_prev_block_cy = c._sheep_last_block_cy
+                c._sheep_last_block_cy = max(abs(cc["cy"]) for cc in blocking)
             elif not hold_done and not timed_out:
                 # Latch the hold: lidar visibility of the crossing body can
                 # drop for frames while it stands / walks out of the lane.
@@ -570,24 +711,86 @@ def _update_sheep_wait(
                 # while the body still blocks the lane let the deceleration
                 # law re-creep the stopped robot into the contact zone
                 # (980 m run_10 touched at free 0.75, still fully stopped).
+                # Motion coupling, trend-keyed: the fast tail
+                # (sheep_clear_time_fast = 3 x dt, one frame more than the
+                # tier-1 confirm latency) is taken only when the body is
+                # measurably *leaving* the lane, i.e. the last two blocking
+                # sightings show strictly growing |cy| (magnitude -- the
+                # lane is symmetric, a body leaving at +cy or -cy both show
+                # growing |cy|) and the last is at/near the band edge
+                # (|cy| >= sheep_clear_edge).  A single sighting or a
+                # decreasing trend (the body running inward past the edge,
+                # or jitter) keeps the full sheep_clear_time: the body may
+                # be standing mid-lane with a flickering return (measured
+                # absence gaps 0.31-0.6 s; scenario B's 0.7 s gaps must be
+                # held).  A body leaving the 1.35 m band while moving
+                # outward cannot re-enter it within the fast tail, and if
+                # it did, the trigger re-arms immediately (no cooldown after
+                # a non-timeout release) and re-latches on the next in-band
+                # frame.  No release condition references a sheep speed or
+                # a crossing duration.
+                leaving = (c._sheep_last_block_cy >= p.sheep_clear_edge
+                           and c._sheep_prev_block_cy >= 0.0
+                           and c._sheep_last_block_cy > c._sheep_prev_block_cy)
+                clear_tail = (
+                    p.sheep_clear_time_fast
+                    if leaving
+                    else p.sheep_clear_time)
+                # The short release (candidate switch only) needs the
+                # PERSISTENT interval above to have held for
+                # SHEEP_SHORT_CLEAR_S; it coexists with the trend-keyed
+                # base tail (unchanged base rule) -- the switch invents
+                # no new tail rule.
+                short_ok = (
+                    c._sheep_short_release_enable
+                    and c._sheep_free_since is not None
+                    and now - c._sheep_free_since >= SHEEP_SHORT_CLEAR_S)
                 if (timed_out
-                        or (now - c._sheep_clear_start
-                            >= p.sheep_clear_time
+                        or short_ok
+                        or (now - c._sheep_clear_start >= clear_tail
                             and c.last_free >= p.sheep_release_free)):
                     c._sheep_waiting = False
                     c._sheep_wait_start = None
                     c._sheep_clear_start = None
+                    c._sheep_free_since = None
                     c._sheep_streak = 0
+                    c._sheep_prev_block_cy = -1.0
+                    c._sheep_last_block_cy = 0.0
+                    # A wait release also disarms any pre-alert (defensive:
+                    # the latch already clears it; the switch-OFF state is
+                    # None either way).
+                    c._sheep_prereg = None
                     if timed_out:
                         # Static look-alike (hay/foliage) kept us blocked;
                         # do not re-latch immediately on every frame.
                         c._sheep_cooldown_until = now + p.sheep_trigger_cooldown
+        elif (prereg_on and c._sheep_prereg is None
+              and now >= c._sheep_cooldown_until
+              and pose_xy is not None and pose_yaw is not None):
+            # Arm the pre-alert on a dense single frame (removed tier-2
+            # threshold); it never starts a wait by itself.  The sighting
+            # itself stays in the ``shd`` cluster summary; the armed state
+            # is only the frame counter of the sensor window.  (The pose
+            # gate is fail-open: no pose, no pre-alert.)
+            dense = [cc for cc in trigger
+                     if cc["n"] >= SHEEP_PREREG_ARM_POINTS]
+            if dense:
+                c._sheep_prereg = 0
     else:
         c._sheep_streak = 0
     c.last_debug["shw"] = int(c._sheep_waiting)
     c.last_debug["shsw"] = c._sheep_noticed
     c.last_debug["shc"] = len(trigger)
     c.last_debug["shb"] = len(blocking)
+    if (c._sheep_short_release_enable and c._sheep_waiting):
+        # How long the persistent "corridor free" interval has held (the
+        # short-release maturity).  Candidate switch only and only while
+        # waiting: the OFF path never writes the key, so the pinned
+        # per-frame debug key lists (T7 off-probe, characterization) stay
+        # bit-identical.
+        c.last_debug["sfr"] = (
+            round(now - c._sheep_free_since, 3)
+            if c._sheep_free_since is not None else None)
     if clusters:
         # Compact candidate summary for debugging false triggers.
         c.last_debug["shd"] = " | ".join(
@@ -596,6 +799,10 @@ def _update_sheep_wait(
                 cc["cx"], cc["cy"], cc["xspan"], cc["yspan"])
             for cc in sorted(clusters, key=lambda cc: cc["n"], reverse=True)[:2]
         )
+    if prereg_on:
+        # Pre-alert telemetry, written ONLY with the switch ON (the OFF
+        # debug-key set and order stay bit-identical).
+        c.last_debug["shpr"] = int(c._sheep_prereg is not None)
     return c._sheep_waiting
 
 
@@ -1010,6 +1217,10 @@ def behavior_step(
     7.  REVERSE -- stuck with the hold already done: a rear abort goes
         to AB4 or a reverse start opens (both claim).
     8.  DRIVE -- the tail hands the planner command back (claims).
+        Candidate-only SHEEP_PREREG hold: with the pre-alert switch ON
+        and an armed pre-alert, a planner free below sheep_release_free
+        claims the tail with v=0 and the ``("SHEEP_PREREG", "prereg_stop")``
+        pair (switch OFF: never taken).
 
     The Stage-1 transition helpers :func:`_start_reverse`,
     :func:`_abort_recovery` and :func:`_window_expiry` hold the
@@ -1046,7 +1257,8 @@ def behavior_step(
     # the lane (or timeout); keep heading memory so we can resume.
     if p.sheep_wait_enable and _update_sheep_wait(
         c, robot_pts, c.ground_coeff, now, float(path_distance),
-        ground_heights=ground_heights
+        ground_heights=ground_heights,
+        pose_xy=pose_xy, pose_yaw=pose_yaw
     ):
         c.last_command = (0.0, 0.0)
         c.last_debug["shw"] = 1
@@ -1270,6 +1482,19 @@ def behavior_step(
                     clear_hold_done=True)
             return _start_reverse(
                 c, now, budget, p, "reverse_start_stuck")
+    # Candidate-only sheep pre-alert hold (switch ON): a single dense
+    # in-band frame is under suspicion (the pre-alert is armed) and the
+    # corridor is not clear at the existing release line -> hold here
+    # instead of letting the generic law creep into the contact zone.
+    # Placed after the recovery blocks so the short pre-alert stop cannot
+    # arm the stuck hold/reverse machinery; the planner's forward command
+    # is still what the stuck detector saw.
+    if (c._sheep_prereg_enable and c._sheep_prereg is not None
+            and c.last_free < p.sheep_release_free):
+        c.last_debug["rec"] = 0
+        c.last_command = (0.0, 0.0)
+        c.last_behavior_path = ("SHEEP_PREREG", "prereg_stop")
+        return c.last_command
     c.last_debug["rec"] = 0
     if hold_cancelled:
         c.last_behavior_path = ("DRIVE", "hold_cancel")

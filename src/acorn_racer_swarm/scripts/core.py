@@ -254,6 +254,7 @@ class ControllerCore:
         params: ControllerParams | None = None,
         start_escape_guard: StartEscapeGuard | None = None,
         hold_short_enable: bool = False,
+        kurvenlinie_enable: bool = False,
         planner: planner.Planner | None = None,
     ):
         self.mount = mount or LidarMount()
@@ -300,6 +301,15 @@ class ControllerCore:
         # takes over immediately (additive ``hra`` debug).
         self._hold_short_enable = bool(hold_short_enable)
         self._hold_spot: tuple[float, float] | None = None
+        # Kurvenlinie (a) candidate switch (spec 5): NOT a
+        # ControllerParams field (the pinned characterization asdict
+        # block must not grow); constructor-only flag, default OFF ->
+        # bit-identical baseline.  The ON state is the kv/kvn
+        # deviation-episode bookkeeping (kv deadband 0.1 m/s, episode
+        # gap 2.0 s) -- ON-only debug, it never feeds a command.
+        self.kurvenlinie_enable = bool(kurvenlinie_enable)
+        self._kurvenlinie_kvn = 0
+        self._kurvenlinie_last_dev_t: float | None = None
         self.start_escape_guard = start_escape_guard
         # Start-escape guard state (candidate-only; inert when the guard
         # switch is off -> bit-identical baseline).
@@ -376,6 +386,10 @@ class ControllerCore:
         self._escape_omega = 0.0
         self._escape_count = 0
         self._hold_spot = None
+        # Kurvenlinie (a) ON-only episode state (spec 5: init/reset in
+        # __init__/reset; the switch itself is constructor-fixed).
+        self._kurvenlinie_kvn = 0
+        self._kurvenlinie_last_dev_t = None
         self._seg_confirmed = None
         self._seg_rowok = 0
         self._seg_lost = False

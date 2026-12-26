@@ -255,6 +255,118 @@ def plan_corridor_arcs(
     return curvatures, free, scores
 
 
+def kurvenlinie_d_cmd(
+    kappa: float, obstacles: np.ndarray, p: Any,
+) -> float:
+    """Kurvenlinie (b): smallest lateral distance of the commanded arc.
+
+    The Spec 4.2 (b) measurement: the minimum distance of the actually
+    commanded constant-curvature arc ``kappa`` (the steering-filter blend
+    of ``best_kappa``/``prev_kappa``) to the obstacle points over the
+    first 3 m of travel -- the arc sampled on the EXISTING
+    ``plan_step_m`` grid, j=0..12 (``12*plan_step_m`` = 3 m; the Gate-M
+    measurement window, no new controller constant per the Spec 4.4
+    checklist) -- with the Gate-M distance definition (minimum Euclidean
+    distance to the raw obstacle points; the Spec's "im bestehenden
+    Gitter/aufgeblähten Zellen" wording vs point distance is documented
+    in the offline report).  ``inf`` for an empty cloud (open space: no
+    bound).  Read-only: no controller state is touched.
+    """
+    if obstacles.size == 0 or obstacles.shape[0] == 0:
+        return float("inf")
+    # First 3 m = 12*plan_step_m on the existing grid (j=0..12, Spec 4.4).
+    n = 12
+    s = np.arange(n + 1.0) * p.plan_step_m
+    k = float(kappa)
+    if abs(k) < 1e-6:
+        xs = s
+        ys = np.zeros_like(s)
+    else:
+        xs = np.sin(k * s) / k
+        ys = (1.0 - np.cos(k * s)) / k
+    dx = obstacles[:, 0][None, :] - xs[:, None]
+    dy = obstacles[:, 1][None, :] - ys[:, None]
+    return float(np.min(np.hypot(dx, dy)))
+
+
+# Kurvenlinie b2 v2 thresholds -- DERIVED OFFLINE from the 18-clip
+# replay cohort (29,510 frames, ~10 Hz, RACER params; the full
+# derivation, distribution, horizon sensitivity, gap statistics and the
+# M2a gates are in
+# kurvenlinie_v06_b2_implementation.md, v2
+# section; NOT hand-set runtime thresholds):
+KURVENLINIE_D_HI_M = 0.3916  # 5th percentile of d_cmd over the v2
+                             # cohort: FAST frames (v_law > v_lo + 0.1 =
+                             # 1.6 m/s; v_law = the existing speed law's
+                             # output, outer-wheel clamp included)
+                             # WITHOUT a following stop (|v_law| <= 0.05
+                             # m/s within H = 2.0 s, the stop-window GAP;
+                             # frames in the final H of a clip censored,
+                             # n = 228) on the UNMODIFIED v0.6 (OFF)
+                             # trajectory (derive replay; per-clip (n,v,w)
+                             # sha asserted equal to the OFF run).
+                             # Cohort n = 15,739, min 0.0228 / P1
+                             # 0.326876 / P5 0.3916 / median 0.8214 / max
+                             # 8.2877 m, empirical fraction d_cmd <= d_hi
+                             # = 0.050130, gap fraction 0.034586.  H
+                             # sensitivity: P5(1.5 s) 0.3887 / P5(5.0 s)
+                             # 0.40046 / P5(inf) 0.398375.  External
+                             # Claude check on the same OFF trajectory
+                             # (v >= 2.5, no stop in 2 s): n 15,722, P1
+                             # 0.3295, P5 0.3925, median 0.8218 (his
+                             # published 15,722 / 0.330 / 0.393 / 0.822
+                             # -- reproduced to 3 decimals).  WHY v1 WAS
+                             # WRONG: v1's 0.019 m came from the |v| >
+                             # 0.05 cohort, which included
+                             # reverse/crawl frames where the cap cannot
+                             # brake at all (every FREE frame with
+                             # d_cmd <= 0.019 m had v < 2 m/s); it
+                             # degenerated the ramp to a binary cap
+                             # (d_hi < d_lo) and failed both M2a gates
+                             # (speed ratio 0.99992, stop-brake 0/318).
+                             # Structural facts at the RACER set: d_hi
+                             # 0.3916 m > d_lo = path_half_width +
+                             # plan_margin_m = 0.34 m (the ramp interval
+                             # [d_lo, d_hi] is NON-EMPTY -- v1's
+                             # degeneracy is gone) and d_hi < 0.65 m (the
+                             # 1.3 m fixed lane, d_cmd ~= 0.65 m, stays
+                             # neutral).
+KURVENLINIE_V_LO_M_S = 1.5  # linear-cap floor at d_lo =
+                             # path_half_width + plan_margin_m (0.34 m at
+                             # the RACER set; no new constant).  The
+                             # existing v-law's braking distance from
+                             # 1.5 m/s is v_lo*(slow-stop)/v_max = 1.30 m
+                             # ~= stop_distance + d_lo = 1.24 m (4.8 %),
+                             # i.e. consistent with the existing stop
+                             # logic -- no new threshold.
+
+
+def kurvenlinie_v_cap(d_cmd: float, v_ref: float, p: Any) -> float:
+    """Kurvenlinie b2 v2 speed cap (the Spec "min(existing v,
+    v_cap)"): never raises, i.e. <= v_ref everywhere.
+
+    v_cap is anchored at v_max = p.max_speed (3.0 m/s RACER): no
+    intervention for ``d_cmd >= KURVENLINIE_D_HI_M`` (returns v_ref);
+    linear from ``KURVENLINIE_V_LO_M_S`` at ``d_lo =
+    path_half_width + plan_margin_m`` (0.34 m at the RACER set) to
+    v_max at ``d_hi`` (the derived 5% cohort percentile, 0.3916 m);
+    floor v_lo below d_lo.  ``d_hi > d_lo`` at the RACER set, so the
+    regular ramp branch is the active one (v1's degenerate ramp is
+    gone -- see the constant's derivation comment).
+    """
+    d_lo = p.path_half_width + p.plan_margin_m
+    d_hi = KURVENLINIE_D_HI_M
+    if d_cmd <= d_lo:
+        raw = KURVENLINIE_V_LO_M_S
+    elif d_cmd < d_hi:
+        raw = (KURVENLINIE_V_LO_M_S
+               + (p.max_speed - KURVENLINIE_V_LO_M_S)
+               * (d_cmd - d_lo) / (d_hi - d_lo))
+    else:
+        return v_ref
+    return min(v_ref, raw)
+
+
 def _start_gate_active(
     c: Any, path_distance: float, straight_free: float
 ) -> int:
@@ -312,6 +424,11 @@ def command_from_obstacles(
                 c, path_distance, p.plan_range_m)
             c.last_debug["rowok"] = int(c._seg_rowok)
             c.last_debug["cb"] = 0
+        if c.kurvenlinie_enable:
+            # Kurvenlinie (b) ON-only keys (Spec 5): open space has no
+            # obstacles -> no bound, kv = 0.  OFF writes no kv/kvn.
+            c.last_debug["kv"] = 0
+            c.last_debug["kvn"] = int(c._kurvenlinie_kvn)
         return PlanDecision(
             command=c.last_command, best_kappa=0.0,
             best_free=float(p.plan_range_m))
@@ -366,6 +483,11 @@ def command_from_obstacles(
         c.last_command = (0.0, 0.0)
         c.last_debug["v"] = 0.0
         c.last_debug["w"] = 0.0
+        if c.kurvenlinie_enable:
+            # Stop path: v = 0 is always within any bound -> kv = 0
+            # (ON-only keys, Spec 5; OFF writes no kv/kvn).
+            c.last_debug["kv"] = 0
+            c.last_debug["kvn"] = int(c._kurvenlinie_kvn)
         return PlanDecision(
             command=c.last_command, best_kappa=best_kappa, best_free=best_free)
 
@@ -374,7 +496,34 @@ def command_from_obstacles(
         kappa * v_clear, -p.max_turn_rate, p.max_turn_rate))
     # Respect the outer-wheel clamp: v + k*|omega| <= max_speed.
     v_cap = p.max_speed - p.k_outer_wheel * abs(omega_target)
-    v = float(min(v_clear, max(0.0, v_cap)))
+    v_law = float(min(v_clear, max(0.0, v_cap)))
+    # Kurvenlinie (b2), Spec b2: bound the speed by the commanded
+    # (blended) arc's smallest lateral distance d_cmd to the obstacles
+    # over the first 3 m -- no intervention above d_hi, linear down to
+    # v_lo at d_lo = path_half_width + plan_margin_m (see
+    # kurvenlinie_v_cap).  Derived thresholds, never raises.  ON only;
+    # OFF keeps the bit-exact law (v == v_law).  The cap touches nothing
+    # else (best_free / last_free / arc choice / stop path stay as-is).
+    v = v_law
+    if c.kurvenlinie_enable:
+        d_cmd = kurvenlinie_d_cmd(kappa, obstacles, p)
+        # ON-only debug (same pattern as kv/kvn; OFF writes no d_cmd key):
+        # the commanded-arc distance the cap consumes (b2 derivation and
+        # forensics).  No command influence.
+        c.last_debug["d_cmd"] = round(d_cmd, 4)
+        v = float(min(v_law, kurvenlinie_v_cap(d_cmd, v_law, p)))
+        # kv (Spec 5): 1 when this frame deviates from the v0.x law by
+        # more than the 0.1 m/s deadband; kvn counts the deviation
+        # episodes (a new episode needs > 2 s since the last deviating
+        # frame; ON-only state, cleared in reset()).
+        kv = 1 if (v_law - v) > 0.1 else 0
+        if kv:
+            last_dev_t = c._kurvenlinie_last_dev_t
+            if (last_dev_t is None) or (now - last_dev_t > 2.0):
+                c._kurvenlinie_kvn += 1
+            c._kurvenlinie_last_dev_t = now
+        c.last_debug["kv"] = kv
+        c.last_debug["kvn"] = int(c._kurvenlinie_kvn)
     omega = float(np.clip(kappa * v, -p.max_turn_rate, p.max_turn_rate))
     c.prev_kappa = kappa
     c.filtered_omega = omega

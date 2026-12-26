@@ -75,11 +75,18 @@ class SwarmRacer(Node):
         self.start_escape_guard_enable = bool(
             self.declare_parameter("start_escape_guard_enable",
                                     True).value)
+        # Kurvenlinie (b2) MEASUREMENT COPY: switch default ON -- the
+        # only difference from candidate ac8c5ca (Spec 5): declared
+        # OUTSIDE ControllerParams(...); OFF bit-identical v0.6 baseline;
+        # pinned 89-field asdict block does not grow.
+        self.kurvenlinie_enable = bool(
+            self.declare_parameter("kurvenlinie_enable", True).value)
         self.controller = core.ControllerCore(
             self.mount, self.params,
             start_escape_guard=(core.StartEscapeGuard()
                                 if self.start_escape_guard_enable else None),
-            hold_short_enable=True)
+            hold_short_enable=True,
+            kurvenlinie_enable=self.kurvenlinie_enable)
 
         # RViz debug visualization (dev only; OFF in every scored run).
         # When OFF no module is imported, no publisher is created and no
@@ -168,9 +175,10 @@ class SwarmRacer(Node):
         # line at dist=0.0, then silence while clouds/odom flowed).
         self.timer = self._create_steady_timer(0.05, self._publish_command)
         self.get_logger().info(
-            "Swarm racer ready (speed<=%.2f m/s, lidar range %.1f m, filter %.2f, sheep_wait=%s)"
+            "Swarm racer ready (speed<=%.2f m/s, lidar range %.1f m, filter %.2f, sheep_wait=%s)%s"
             % (self.params.max_speed, self.params.max_range,
-               self.params.steering_filter, self.params.sheep_wait_enable)
+               self.params.steering_filter, self.params.sheep_wait_enable,
+               " kurvenlinie=ON" if self.kurvenlinie_enable else "")
         )
 
     def _create_steady_timer(self, period: float, callback):
@@ -455,6 +463,11 @@ class SwarmRacer(Node):
                          d.get("sg", "-"), d.get("rowok", "-"),
                          d.get("lost", "-"), d.get("ret", "-"),
                          d.get("cb", "-"), d.get("sd", "-")))
+        # Kurvenlinie (b) ON-only keys appended AFTER the guard suffix
+        # (Spec 5; OFF logs byte-identical, no kv/kvn suffix).
+        if self.kurvenlinie_enable:
+            extra += (" kv=%s kvn=%s"
+                       % (d.get("kv", "-"), d.get("kvn", "-")))
         self.get_logger().info(
             "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg n=%s L=%s R=%s k=%s kc=%s free=%s v=%s w=%s gs=%s shw=%s shsw=%s shc=%s shb=%s rec=%s rn=%s rhold=%s rb=%s rc=%s roy=%s esc=%s escx=%s shd=%s dist=%.1f%s"
             % (v, w, self.pose[0], self.pose[1], self.pose[2],

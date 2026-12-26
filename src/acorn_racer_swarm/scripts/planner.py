@@ -276,6 +276,54 @@ def _start_gate_active(
                and straight_free >= g.start_gate_free_straight_min_m)
 
 
+def _rl_outside_choice(
+    c: Any,
+    curvatures: np.ndarray,
+    free: np.ndarray,
+    scores: np.ndarray,
+    best_idx: int,
+    sg: int,
+) -> int | None:
+    """The rankloop v0.6 one-shot outside-arc choice, shared by the
+    planner bias block and the behaviour-side veto-frame drive (ON
+    only; returns ``None`` when the switch is off).
+
+    Outside = the side opposite the last chosen curvature when it was
+    curved, else the side with more forward-permitted arcs (the
+    planner's own free grid, counted over the existing arc set; a tie
+    takes the left, k > 0).  A side arc is |k| >= half a curvature
+    step (the float-dust "straight" element, a linspace residue of
+    ~3e-16 that sorts as k > 0, is never counted nor a candidate) and
+    needs forward permission (``free > stop_distance``); while the
+    start gate is active its |k| bound applies.  Returns the best
+    qualifying arc's index -- always different from ``best_idx`` (the
+    baseline choice is masked out, so a finite argmax can only land
+    elsewhere) -- or ``None`` when no qualified outside arc exists on
+    this frame's grid.  All parameters are existing planner
+    parameters (no new threshold)."""
+    p = c.params
+    if not c._rl_enable:
+        return None
+    rl_k_min = 0.5 * p.plan_k_step
+    if abs(c.prev_kappa) >= p.plan_k_step:
+        rl_side = -1.0 if c.prev_kappa > 0.0 else 1.0
+    else:
+        rl_ok = free > p.stop_distance
+        rl_left = int(rl_ok[curvatures >= rl_k_min].sum())
+        rl_right = int(rl_ok[curvatures <= -rl_k_min].sum())
+        rl_side = 1.0 if rl_left >= rl_right - 1e-6 else -1.0
+    rl_cand = ((curvatures >= rl_k_min) if rl_side > 0.0
+               else (curvatures <= -rl_k_min)) \
+        & (free > p.stop_distance)
+    g = c.start_escape_guard
+    if sg and g is not None:
+        rl_cand &= np.abs(curvatures) <= g.start_gate_max_curv
+    rl_cand[best_idx] = False
+    if not rl_cand.any():
+        return None
+    return int(np.argmax(np.where(rl_cand, scores, -np.inf)))
+
+
 def command_from_obstacles(
     c: Any, obstacles: np.ndarray, now: float,
     path_distance: float = 0.0,
@@ -290,12 +338,18 @@ def command_from_obstacles(
     longitudinal speed, the outer-wheel clamp) write exactly the same
     controller state as the inlined code, and the returned decision
     carries the command value the function just wrote to
-    ``c.last_command``.
+    ``c.last_command``.  One ON-only deviation (rankloop v0.6): with
+    ``_rl_enable`` on and the ``_rl_alt_pending`` latch armed, the
+    corridor branch may re-pick the best existing outside arc (see the
+    bias block); both branches reset the ``_rl_alt_arc_frame`` marker
+    so it reflects this frame only.  With the switch off the decision
+    is bit-identical to the extraction.
     """
     p = c.params
     g = c.start_escape_guard
     if obstacles.size == 0 or obstacles.shape[0] == 0:
         # Open space (e.g. start/finish clear zone): keep heading and drive.
+        c._rl_alt_arc_frame = False
         c.prev_kappa *= 0.6
         c.filtered_omega = 0.0
         c.last_command = (float(p.max_speed), 0.0)
@@ -317,6 +371,7 @@ def command_from_obstacles(
             best_free=float(p.plan_range_m))
 
     curvatures, free, scores = plan_corridor_arcs(obstacles, p)
+    c._rl_alt_arc_frame = False
     best_idx = int(np.argmax(scores))
     # Candidate-only start gate: after the FULL scoring (baseline debug
     # values computed unchanged), suppress extreme escape arcs by
@@ -327,6 +382,28 @@ def command_from_obstacles(
         mask = np.abs(curvatures) <= g.start_gate_max_curv
         if mask.any():
             best_idx = int(np.argmax(np.where(mask, scores, -np.inf)))
+    # Rankloop v0.6 one-shot outside preference (ON only, armed by the
+    # behaviour-side vetoed-attempt wait): the shared choice
+    # (:func:`_rl_outside_choice`) prefers the best EXISTING arc on the
+    # outside side -- opposite the last chosen curvature when it was
+    # curved, otherwise the side with more forward-permitted arcs (the
+    # planner's own free grid, counted over the existing arc set; a tie
+    # takes the left, k > 0) -- provided the candidate has forward
+    # permission (free > stop_distance).  A side arc is |k| >= half a
+    # curvature step: the float-dust "straight" element (linspace
+    # residue ~3e-16, which sorts as k > 0) is never counted nor a
+    # candidate.  The existing grid, the free/speed law and the start
+    # gate stay untouched; the marker latches only when the choice
+    # actually changed (the behaviour-side finalize consumes the
+    # pending latch when the arc is issued as a drive).  The same
+    # choice is re-decided on the veto frame itself when the memory
+    # vetoes (see :func:`rl_outside_arc`).
+    if c._rl_enable and c._rl_alt_pending:
+        rl_alt = _rl_outside_choice(c, curvatures, free, scores,
+                                    best_idx, sg)
+        if rl_alt is not None:
+            best_idx = rl_alt
+            c._rl_alt_arc_frame = True
     best_kappa = float(curvatures[best_idx])
     best_free = float(free[best_idx])
     c.last_free = best_free
@@ -383,6 +460,63 @@ def command_from_obstacles(
     c.last_command = (v, omega)
     return PlanDecision(
         command=c.last_command, best_kappa=best_kappa, best_free=best_free)
+
+
+def rl_outside_arc(
+    c: Any,
+    obstacles: np.ndarray,
+    path_distance: float,
+) -> tuple[float, float, float, float] | None:
+    """The rankloop v0.6 veto-frame outside arc (ON only).
+
+    Re-decides the one-shot outside preference on the veto frame's own
+    planner grid -- the same grid the planner just scored this frame,
+    streamed through the unchanged :func:`plan_corridor_arcs` -- and,
+    when a qualified outside arc is available NOW (the existing side
+    rule, the existing forward-permission mask, no new threshold),
+    returns ``(kappa, free, v, omega)`` of the best one with the
+    existing free-distance speed law and the outer-wheel clamp
+    applied: the command the veto frame issues immediately as a
+    forward drive (the bounded wait is the no-qualified-arc case
+    only).  Returns ``None`` when the switch is off, the grid is
+    empty, no qualified outside arc exists, or the law would not
+    yield an effective forward speed (v <= 0.05: the bounded wait
+    then applies, fail-safe)."""
+    p = c.params
+    if not c._rl_enable or obstacles.size == 0 or obstacles.shape[0] == 0:
+        return None
+    curvatures, free, scores = plan_corridor_arcs(obstacles, p)
+    best_idx = int(np.argmax(scores))
+    g = c.start_escape_guard
+    sg = _start_gate_active(
+        c, path_distance, float(free[len(curvatures) // 2]))
+    if sg:
+        mask = np.abs(curvatures) <= g.start_gate_max_curv
+        if mask.any():
+            best_idx = int(np.argmax(np.where(mask, scores, -np.inf)))
+    idx = _rl_outside_choice(c, curvatures, free, scores, best_idx, sg)
+    if idx is None:
+        return None
+    kappa = float(curvatures[idx])
+    arc_free = float(free[idx])
+    if arc_free <= p.stop_distance:
+        return None
+    # The existing free-distance speed law (corridor branch, verbatim):
+    if arc_free >= p.slow_distance:
+        v_clear = p.max_speed
+    else:
+        frac = (arc_free - p.stop_distance) / (
+            p.slow_distance - p.stop_distance)
+        v_clear = p.max_speed * frac
+    # Curvature-matched steering + outer-wheel clamp (verbatim):
+    omega_target = float(np.clip(
+        kappa * v_clear, -p.max_turn_rate, p.max_turn_rate))
+    v_cap = p.max_speed - p.k_outer_wheel * abs(omega_target)
+    v = float(min(v_clear, max(0.0, v_cap)))
+    omega = float(np.clip(kappa * v, -p.max_turn_rate, p.max_turn_rate))
+    if v <= 0.05:
+        return None
+    return kappa, arc_free, v, omega
 
 
 class ArcPlanner:

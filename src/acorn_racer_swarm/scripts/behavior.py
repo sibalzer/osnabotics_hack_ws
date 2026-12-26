@@ -17,10 +17,11 @@ characterization tools in ``--live`` mode).
 Import contract: this module works both as a top-level module next to
 ``core.py`` (``import behavior`` from ``scripts/``) and as a package
 module (``from . import behavior``); it therefore imports nothing from
-``core`` -- only stdlib, numpy and the pure ``side_distances`` helper
-from the sibling ``planner`` module (3a-v2 lost-track trigger gate).
-``planner`` itself imports only stdlib, numpy and ``frame`` and never
-imports ``behavior`` -- no cycle.
+``core`` -- only stdlib, numpy and the sibling ``planner`` module
+(3a-v2 lost-track trigger gate via ``side_distances``, and the
+rankloop v0.6.1 veto-frame outside-arc decision via
+``planner.rl_outside_arc``).  ``planner`` itself imports only stdlib,
+numpy and ``frame`` and never imports ``behavior`` -- no cycle.
 
 Stage-1 transition helpers (regime-transition consolidation, candidate A):
 :func:`_start_reverse`, :func:`_abort_recovery` and :func:`_window_expiry`
@@ -104,8 +105,10 @@ from typing import Any
 import numpy as np
 
 try:
+    from . import planner  # type: ignore
     from .planner import side_distances  # type: ignore
 except ImportError:
+    import planner  # type: ignore
     from planner import side_distances  # type: ignore
 
 
@@ -425,6 +428,197 @@ def _window_expiry(c: Any, now: float, p: Any) -> None:
     c.prev_kappa = 0.0
     c.filtered_omega = 0.0
     c._omega_initialized = False
+
+
+# ---------------------------------------------------------------------------
+# Rankloop v0.6 helpers (odometry same-site reverse memory)
+# ---------------------------------------------------------------------------
+
+def _rl_pose_invalid(pose_xy: tuple[float, float] | None,
+                      pose_yaw: float | None) -> bool:
+    """Fail-open predicate: the frame's pose is missing or non-finite.
+
+    Any absent component (``pose_xy`` None, ``pose_yaw`` None) or any
+    non-finite component disqualifies the pose for the rankloop memory;
+    the candidate then behaves exactly like the baseline on that frame
+    (no reset, no latch, no veto)."""
+    if pose_xy is None or pose_yaw is None:
+        return True
+    return not (math.isfinite(pose_xy[0]) and math.isfinite(pose_xy[1])
+                and math.isfinite(pose_yaw))
+
+
+def _rl_discard(c: Any) -> None:
+    """Clear the whole rankloop memory (fail-open / reset transition)."""
+    c._rl_anchor = None
+    c._rl_hits = 0
+    c._rl_waiting = False
+    c._rl_alt_pending = False
+
+
+def _rl_observe(c: Any, now: float,
+                pose_xy: tuple[float, float] | None,
+                pose_yaw: float | None) -> None:
+    """Reset the memory ONLY on forward progress past the anchor.
+
+    The stored anchor heading defines forward: a forward odometry
+    projection strictly beyond ``recovery_orbit_radius`` from the anchor
+    discards the memory (a shorter creep keeps it); the comparison is
+    purely geometric, no timestamp is needed.  A missing/NaN pose fails
+    open (discard) instead of resetting on a bad reading.  Inert while
+    the switch is off (the anchor never latches) and while no anchor is
+    stored."""
+    if c._rl_anchor is None:
+        return
+    if _rl_pose_invalid(pose_xy, pose_yaw):
+        _rl_discard(c)
+        return
+    ax, ay, ayaw = c._rl_anchor
+    proj = ((pose_xy[0] - ax) * math.cos(ayaw)
+            + (pose_xy[1] - ay) * math.sin(ayaw))
+    if proj > c.params.recovery_orbit_radius:
+        _rl_discard(c)
+
+
+def _rl_gate(c: Any, pose_xy: tuple[float, float] | None,
+             pose_yaw: float | None) -> bool:
+    """The veto gate: True exactly when a reverse attempt at the anchor
+    is the third identical attempt.
+
+    The attempt pose must sit within ``recovery_orbit_radius`` of a
+    stored anchor that already holds two executed starts (the two
+    quiet singles/doubles of the baseline run untouched).  A
+    missing/NaN pose fails open: the memory is discarded and the
+    attempt runs unchanged (baseline exactly)."""
+    if not (c._rl_enable and c._rl_anchor is not None
+            and c._rl_hits >= 2):
+        return False
+    if _rl_pose_invalid(pose_xy, pose_yaw):
+        _rl_discard(c)
+        return False
+    ax, ay, _ayaw = c._rl_anchor
+    return (math.hypot(pose_xy[0] - ax, pose_xy[1] - ay)
+            <= c.params.recovery_orbit_radius)
+
+
+def _rl_veto_wait(c: Any, now: float,
+                  p: Any, obstacles: np.ndarray,
+                  path_distance: float) -> tuple[float, float]:
+    """The vetoed-attempt transition: the mirror of the reverse-start
+    bookkeeping WITHOUT the reverse.
+
+    The safety partition stays strictly in front (the budget aborts
+    fire first, unchanged).  When the memory vetoes the third attempt
+    at the anchor instead of opening a reverse window, the veto frame
+    first re-decides the one-shot outside preference on its OWN
+    planner grid (``planner.rl_outside_arc`` -- the existing side
+    rule, the existing forward-permission mask, no new threshold).
+    If a qualified outside arc (``free > stop_distance``) is
+    available NOW, the veto frame IS that one-shot alternative drive
+    (``rl_alt``): the existing free/speed law command, no (0, 0)
+    frame, no wait deadline -- the latch stays armed so the
+    following planner frames keep the arc until one of them issues it
+    as the frame's own command (the rlx=2 consumption frame).  Only
+    when NO qualified arc is available at the veto does the frame take
+    the bounded wait on the existing hold machinery (``rl_wait``):
+    the hold deadline is the existing ``recovery_hold_time`` (cancel
+    on a forward gap), the cooldown re-arms past its end, the
+    streak/history/zero-timestamp bookkeeping runs like a start, and
+    the memory latches the wait and the one-shot alt-arc preference.
+    The reverse counter is NOT incremented on either branch (the
+    banned third attempt must not bump ``rn``)."""
+    c._recovery_until = None
+    c._rb_streak = 0
+    c._escape_count = 0
+    c._recovery_hold_done = False
+    c._zero_since = None
+    c._pos_hist.clear()
+    c._yaw_hist.clear()
+    alt = planner.rl_outside_arc(c, obstacles, path_distance)
+    if alt is not None:
+        _kappa, _arc_free, v, omega = alt
+        c._rl_waiting = False
+        c._rl_alt_pending = True
+        c._rl_alt_arc_frame = True
+        c._recovery_hold_until = None
+        c._recovery_cooldown_until = now + p.recovery_cooldown
+        c.last_command = (v, omega)
+        c.last_debug["rec"] = 0
+        c.last_debug["v"] = round(v, 2)
+        c.last_debug["w"] = round(omega, 2)
+        c.last_behavior_path = ("DRIVE", "rl_alt")
+        return c.last_command
+    c._recovery_hold_until = now + p.recovery_hold_time
+    c._recovery_cooldown_until = (now + p.recovery_hold_time
+                                  + p.recovery_cooldown)
+    c._rl_waiting = True
+    c._rl_alt_pending = True
+    c._rl_alt_arc_frame = False
+    c.last_command = (0.0, 0.0)
+    c.last_debug["rec"] = 0
+    c.last_behavior_path = ("HOLD", "rl_wait")
+    return c.last_command
+
+
+def _rl_note_start(c: Any, pose_xy: tuple[float, float] | None,
+                   pose_yaw: float | None) -> None:
+    """Record an executed reverse start at the anchor (the memory's
+    only input).
+
+    A start within ``recovery_orbit_radius`` of the stored anchor
+    re-affirms it (the hit count grows: 1 -> 2 arms the veto); a start
+    farther away re-anchors (a new episode, the hit count restarts at
+    1); a missing/NaN pose fails open (discard).  Every executed start
+    clears the one-shot alt-arc latch: the pending preference belongs
+    to the vetoed attempt, not to a start that did run."""
+    c._rl_alt_pending = False
+    if not c._rl_enable:
+        return
+    if _rl_pose_invalid(pose_xy, pose_yaw):
+        _rl_discard(c)
+        return
+    px, py, pyaw = (float(pose_xy[0]), float(pose_xy[1]),
+                    float(pose_yaw))
+    if c._rl_anchor is None:
+        c._rl_anchor = (px, py, pyaw)
+        c._rl_hits = 1
+        return
+    ax, ay, _ayaw = c._rl_anchor
+    if math.hypot(px - ax, py - ay) <= c.params.recovery_orbit_radius:
+        c._rl_hits += 1
+    else:
+        c._rl_anchor = (px, py, pyaw)
+        c._rl_hits = 1
+
+
+def _rl_finalize_debug(c: Any, issued: tuple[float, float],
+                       command: tuple[float, float]) -> None:
+    """The per-frame rankloop debug keys (ON only, appended LAST after
+    every planner and behaviour key of the frame).
+
+    ``rl``   anchor stored (1) or not (0);
+    ``rlx``  3 while the bounded wait latches, 2 on a frame where the
+             one-shot outside arc is issued as a forward drive -- the
+             planner-driven frame (issued == command, which consumes
+             the pending latch) or the behaviour-side veto-frame drive
+             (``("DRIVE", "rl_alt")``, which leaves the latch armed so
+             the following planner frames keep the arc), else 0;
+    ``rln``  the executed-start hit count at the anchor."""
+    if not c._rl_enable:
+        return
+    rlx = 0
+    if c._rl_waiting:
+        rlx = 3
+    elif (c._rl_alt_arc_frame and c.last_behavior_path is not None
+          and c.last_behavior_path[0] == "DRIVE"
+          and (issued == command
+               or c.last_behavior_path == ("DRIVE", "rl_alt"))):
+        if c.last_behavior_path != ("DRIVE", "rl_alt"):
+            c._rl_alt_pending = False
+        rlx = 2
+    c.last_debug["rl"] = 1 if c._rl_anchor is not None else 0
+    c.last_debug["rlx"] = rlx
+    c.last_debug["rln"] = c._rl_hits
 
 
 # ---------------------------------------------------------------------------
@@ -1026,7 +1220,9 @@ def behavior_step(
     frame; the behaviour layer appends its keys without rewriting or
     removing a planner key, and writes each of its keys at most once per
     frame -- the per-frame key set and INSERTION ORDER are pinned by the
-    characterizations and must not drift.
+    characterizations and must not drift.  The rankloop v0.6 keys
+    (``rl``/``rlx``/``rln``, ON only) are appended last of all by the
+    behaviour seam :func:`step` (see its docstring).
     """
     p = c.params
     hold_cancelled = False
@@ -1064,6 +1260,11 @@ def behavior_step(
         return c.last_command
     c.last_debug.setdefault("shw", 0)
     if p.recovery_enable:
+        # Rankloop v0.6: the memory observes the odom pose once per
+        # frame (forward progress past the anchor resets it; a
+        # missing/NaN pose fails open) before any reverse attempt of
+        # the frame; inert with the switch off or no stored anchor.
+        _rl_observe(c, now, pose_xy, pose_yaw)
         # Bounded in-place spin escape (see _maybe_start_escape). While
         # the spin window is active hold the spin command unless the
         # planner just found a forward gap this frame (planner-gated
@@ -1138,6 +1339,7 @@ def behavior_step(
                 c._recovery_hold_until = None
                 c._recovery_hold_done = False
                 c._rb_streak = 0
+                c._rl_waiting = False
                 hold_cancelled = True
             elif now < c._recovery_hold_until:
                 c.last_command = (0.0, 0.0)
@@ -1157,8 +1359,12 @@ def behavior_step(
                         clear_zero_since=True,
                         clear_hold_done=True,
                         hold_debug=0)
-                return _start_reverse(
+                if _rl_gate(c, pose_xy, pose_yaw):
+                    return _rl_veto_wait(c, now, p, obstacles, path_distance)
+                cmd = _start_reverse(
                     c, now, budget, p, "reverse_start_holdend")
+                _rl_note_start(c, pose_xy, pose_yaw)
+                return cmd
         # Orbit / trapped-in-place detection using odometry only: moving
         # at speed but not getting anywhere for a few seconds means we
         # are circling a hazard or stuck on a wall.
@@ -1213,8 +1419,12 @@ def behavior_step(
                     c, obstacles, now, p,
                     spin_issuing="abort_ab3_spin",
                     abort_issuing="abort_ab3")
-            return _start_reverse(
+            if _rl_gate(c, pose_xy, pose_yaw):
+                return _rl_veto_wait(c, now, p, obstacles, path_distance)
+            cmd = _start_reverse(
                 c, now, budget, p, "reverse_start_orbit")
+            _rl_note_start(c, pose_xy, pose_yaw)
+            return cmd
         # The hold anchor (re-arm invariant) dies with odom progress:
         # the blockade episode is over and the next hold may re-arm.
         if (c._hold_short_enable and c._hold_spot is not None
@@ -1268,8 +1478,12 @@ def behavior_step(
                     spin_issuing="abort_ab4_spin",
                     abort_issuing="abort_ab4",
                     clear_hold_done=True)
-            return _start_reverse(
+            if _rl_gate(c, pose_xy, pose_yaw):
+                return _rl_veto_wait(c, now, p, obstacles, path_distance)
+            cmd = _start_reverse(
                 c, now, budget, p, "reverse_start_stuck")
+            _rl_note_start(c, pose_xy, pose_yaw)
+            return cmd
     c.last_debug["rec"] = 0
     if hold_cancelled:
         c.last_behavior_path = ("DRIVE", "hold_cancel")
@@ -1293,7 +1507,14 @@ def step(
     same regime chain and first-owner rule, the same pinned per-frame
     debug-key insertions, the same ``c.last_behavior_path`` trace hook.
     :func:`behavior_step` itself is unchanged and stays the public seam.
+
+    After the regime chain, the rankloop v0.6 finalize (ON only) appends
+    the ``rl``/``rlx``/``rln`` debug keys last -- with the switch off
+    the frame leaves this seam exactly as the baseline (the finalize
+    returns without a single write).
     """
-    return behavior_step(
+    cmd = behavior_step(
         c, command, f.obstacles, f.robot_pts, f.ground_heights,
         f.now, f.pose_xy, f.pose_yaw, f.path_distance)
+    _rl_finalize_debug(c, c.last_command, cmd)
+    return cmd

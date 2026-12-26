@@ -255,6 +255,7 @@ class ControllerCore:
         start_escape_guard: StartEscapeGuard | None = None,
         hold_short_enable: bool = False,
         planner: planner.Planner | None = None,
+        rankloop_memory_enable: bool = False,
     ):
         self.mount = mount or LidarMount()
         self.params = params or ControllerParams()
@@ -344,6 +345,26 @@ class ControllerCore:
         # adapter the unchanged default path runs.
         self._planner = (
             planner if planner is not None else ArcPlanner(self))
+        # Rangierschleife v0.6 (rankloop): odometry same-site reverse
+        # memory.  Constructor-only switch (NOT a ControllerParams field;
+        # the pinned 89-field asdict stays unchanged) -- the first and the
+        # second executed reverse start at a stored anchor run exactly
+        # like the baseline; only the THIRD identical reverse attempt at
+        # the same spot (two executed starts within
+        # ``recovery_orbit_radius`` of the anchor) is vetoed: the
+        # existing safety partition stays strictly in front, then either
+        # a one-shot preference for a qualifying existing outside arc
+        # (``_rl_alt_pending``, planner seam) or a bounded wait on the
+        # existing hold machinery (``_rl_waiting``).  The memory resets
+        # ONLY on forward odometry progress > ``recovery_orbit_radius``
+        # along the anchor heading and fails open on missing/NaN pose.
+        # Inert when off (bit-identical baseline).
+        self._rl_enable = bool(rankloop_memory_enable)
+        self._rl_anchor: tuple[float, float, float] | None = None
+        self._rl_hits = 0
+        self._rl_waiting = False
+        self._rl_alt_pending = False
+        self._rl_alt_arc_frame = False
 
     def reset(self) -> None:
         self.ground_coeff = None
@@ -393,6 +414,11 @@ class ControllerCore:
         self._seg_last_kappa = 0.0
         self._gg = 0
         self.last_behavior_path = None
+        self._rl_anchor = None
+        self._rl_hits = 0
+        self._rl_waiting = False
+        self._rl_alt_pending = False
+        self._rl_alt_arc_frame = False
 
     def _rear_clearance(self, obstacles: np.ndarray, p: ControllerParams) -> float:
         # Moved to behavior.py (bit-exact extraction).

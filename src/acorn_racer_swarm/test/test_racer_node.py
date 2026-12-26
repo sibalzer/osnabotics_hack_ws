@@ -26,6 +26,7 @@ Run: python3 test/test_racer_node.py  (or under pytest)
 
 from __future__ import annotations
 
+import ast
 import enum
 import sys
 import time
@@ -678,6 +679,79 @@ class CloudQoSReliableDepth1Tests(unittest.TestCase):
         self.assertEqual(node._cloud_qos_mode, "best_effort")
         self.assertEqual(
             len([s for s in node.subs if s.topic == "/ouster/points"]), 1)
+
+
+class ShoulderReturnNodeTests(unittest.TestCase):
+    """The shoulder_return_enable switch (v0.6 port of the v0.7 spec,
+    sheep-prereg elements OUT).  Node-level contract:
+
+    * declared via declare_parameter OUTSIDE the pinned ControllerParams
+      call (the 89-field pin must not grow), ROS default OFF (False);
+    * passed to the controller as a constructor kwarg;
+    * the only node-visible effect: the ON-only ' sr=.. srx=.. srn=..'
+      suffix on the 1 Hz cmd line (the guard extra); OFF lines must stay
+      byte-identical to the base.
+    """
+
+    @staticmethod
+    def _cmd_lines(node):
+        return [msg for level, msg in node.logger.records
+                if level == "info" and "cmd=(" in msg]
+
+    def test_switch_declared_outside_controllerparams(self):
+        text = (REPO / "scripts" / "racer.py").read_text()
+        tree = ast.parse(text)
+        declared, core_kwargs, params_kwargs = [], [], []
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "declare_parameter"
+                    and len(node.args) >= 2
+                    and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value == "shoulder_return_enable"):
+                declared.append(node)
+            if (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in ("ControllerCore",
+                                           "ControllerParams")
+                    and any(kw.arg == "shoulder_return_enable"
+                            for kw in node.keywords)):
+                (core_kwargs if node.func.attr == "ControllerCore"
+                 else params_kwargs).append(node)
+        self.assertEqual(len(declared), 1,
+                         "the switch is declared exactly once via "
+                         "declare_parameter")
+        self.assertIsInstance(declared[0].args[1], ast.Constant,
+                              "the declare_parameter default is a literal")
+        self.assertIs(declared[0].args[1].value, False,
+                      "the ROS default is OFF (False)")
+        self.assertEqual(len(params_kwargs), 0,
+                         "the switch must NOT be a ControllerParams "
+                         "keyword (the 89-field pin must not grow)")
+        self.assertEqual(len(core_kwargs), 1,
+                         "the switch is passed to the controller as a "
+                         "constructor kwarg")
+
+    def test_off_cmd_line_has_no_shoulder_suffix(self):
+        node = make_racer()
+        good_cloud_decoder()
+        feed(node, clouds=[1798024700.0])
+        lines = self._cmd_lines(node)
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn(" sr=", lines[0],
+                        "with the switch OFF the 1 Hz cmd line must stay "
+                        "byte-identical to the base (no shoulder suffix)")
+
+    def test_on_cmd_line_ends_with_sr_suffix(self):
+        node = make_racer(overrides={"shoulder_return_enable": True})
+        good_cloud_decoder()
+        feed(node, clouds=[1798024700.0])
+        lines = self._cmd_lines(node)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].endswith(" sr=0 srx=0 srn=0"),
+                        "with the switch ON the cmd line gains the "
+                        "shoulder suffix; a fresh open-space drive keeps "
+                        "all three counters at 0: %r" % lines[0])
 
 
 if __name__ == "__main__":

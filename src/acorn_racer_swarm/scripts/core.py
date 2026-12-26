@@ -255,6 +255,7 @@ class ControllerCore:
         start_escape_guard: StartEscapeGuard | None = None,
         hold_short_enable: bool = False,
         planner: planner.Planner | None = None,
+        shoulder_return_enable: bool = False,
     ):
         self.mount = mount or LidarMount()
         self.params = params or ControllerParams()
@@ -300,6 +301,28 @@ class ControllerCore:
         # takes over immediately (additive ``hra`` debug).
         self._hold_short_enable = bool(hold_short_enable)
         self._hold_spot: tuple[float, float] | None = None
+        # Shoulder-return (v0.6 port of the v0.7 spec): the bounded,
+        # lidar-validated reverse arc at the hold-start entry frame.
+        # Constructor-only flag (no ControllerParams field; the 89-field
+        # pin must not grow) -- when off, none of the state below is ever
+        # read or written and the regime chain is bit-identical.
+        self._shoulder_on = bool(shoulder_return_enable)
+        #   _sr_latch        armed (1 from the trigger frame until re-arm)
+        #   _sr_n            stages triggered (debug srn; never decreases)
+        #   _sr_stage_rn    _recovery_count at the trigger (re-arm (a))
+        #   _sr_srx         per-frame event code (2 trigger / 1 search
+        #                    fail / 3 rear abort / 4 timeout persist;
+        #                    5 only on the success frame)
+        #   _sr_target      swept cell (dy, dth, fmax) of the active arc
+        #   _sr_anchor      (x, y, yaw) odom pose at the trigger
+        #   _sr_until       deadline of the active arc window
+        self._sr_latch = False
+        self._sr_n = 0
+        self._sr_stage_rn = 0
+        self._sr_srx = 0
+        self._sr_target: tuple[float, float, float] | None = None
+        self._sr_anchor: tuple[float, float, float] | None = None
+        self._sr_until: float | None = None
         self.start_escape_guard = start_escape_guard
         # Start-escape guard state (candidate-only; inert when the guard
         # switch is off -> bit-identical baseline).
@@ -376,6 +399,15 @@ class ControllerCore:
         self._escape_omega = 0.0
         self._escape_count = 0
         self._hold_spot = None
+        # Shoulder-return state (re-arm (d): reset clears the stage; the
+        # constructor flag _shoulder_on is not resettable).
+        self._sr_latch = False
+        self._sr_n = 0
+        self._sr_stage_rn = 0
+        self._sr_srx = 0
+        self._sr_target = None
+        self._sr_anchor = None
+        self._sr_until = None
         self._seg_confirmed = None
         self._seg_rowok = 0
         self._seg_lost = False

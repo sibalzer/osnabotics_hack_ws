@@ -18,9 +18,11 @@ Import contract: this module works both as a top-level module next to
 ``core.py`` (``import behavior`` from ``scripts/``) and as a package
 module (``from . import behavior``); it therefore imports nothing from
 ``core`` -- only stdlib, numpy and the pure ``side_distances`` helper
-from the sibling ``planner`` module (3a-v2 lost-track trigger gate).
-``planner`` itself imports only stdlib, numpy and ``frame`` and never
-imports ``behavior`` -- no cycle.
+from the sibling ``planner`` module (3a-v2 lost-track trigger gate),
+plus a lazy (function-local) import of ``plan_corridor_arcs`` for the
+shoulder-return sweep that runs only when the constructor switch
+``shoulder_return_enable`` is ON.  ``planner`` itself imports only
+stdlib, numpy and ``frame`` and never imports ``behavior`` -- no cycle.
 
 Stage-1 transition helpers (regime-transition consolidation, candidate A):
 :func:`_start_reverse`, :func:`_abort_recovery` and :func:`_window_expiry`
@@ -94,6 +96,22 @@ layer is the reader/writer of each):
                                ``_seg_last_kappa`` at trigger and
                                re-seeds it on LOST-episode handbacks
                                (3a-v2 curve view)
+    ``_shoulder_on``           shoulder-return switch (constructor
+                               flag; OFF = bit-identical baseline)
+    ``_sr_latch`` / ``_sr_n`` /
+    ``_sr_stage_rn`` / ``_sr_srx`` /
+    ``_sr_target`` / ``_sr_anchor`` /
+    ``_sr_until``              shoulder-return stage state (debug
+                               ``sr`` / ``srn`` / ``srx``): the latch,
+                               the stage counter (trigger = srn growth),
+                               the reverse counter at the trigger
+                               (re-arm (a)), the per-frame event code
+                               (2 trigger / 1 search fail / 3 rear
+                               abort / 4 timeout persist; 5 only on the
+                               success frame), the swept cell
+                               (dy, dth, fmax), the trigger anchor
+                               (x, y, yaw) and the deadline of the
+                               active arc window
 """
 
 from __future__ import annotations
@@ -278,6 +296,102 @@ def _maybe_start_escape(
     c.filtered_omega = 0.0
     c._omega_initialized = False
     return True
+
+
+# ---------------------------------------------------------------------------
+# Shoulder-return (v0.6 port of the v0.7 spec; the constructor flag
+# ``shoulder_return_enable`` on ControllerCore switches the whole regime,
+# OFF = bit-identical baseline).  A bounded, lidar-validated reverse arc
+# at the hold-start entry frame that breaks the shoulder row-lattice
+# trap instead of Hold -> (Rear-Abort) -> Spin.  The trigger gates run
+# in spec order (see the 5.5 chain position on :func:`behavior_step`);
+# the sweep, the arc law and the state/seam live here.
+# ---------------------------------------------------------------------------
+
+# Sweep grid: dy in -0.4..+0.4 m x dth in -20..+20 deg (9x5), one static
+# pass per trigger frame (no re-sweep on the arc frames).
+_SR_DY_STEPS_M = (-0.4, -0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3, 0.4)
+_SR_DTH_STEPS_DEG = (-20, -11, 0, 11, 20)
+# Trigger gates (spec 2): last_free band max and the |L - R| / 2 offset
+# floor.
+_SR_FREE_MAX_M = 0.75
+_SR_OFFSET_MIN_M = 0.40
+# A swept cell qualifies at >= last_free + 0.5 m of free arc.
+_SR_QUALIFY_MARGIN_M = 0.5
+# Success floor: trigger band max 0.75 + margin 0.5 -- the recovered
+# forward gap an active arc hands back on (spec 5: "mit erholtem free").
+_SR_SUCCESS_FREE_M = 1.25
+# The arc's hard duration bound is the parameter recovery_reverse_time
+# (1.4 s default): the deadline is the nominal value from the trigger
+# (spec 5: "Dauer <= recovery_reverse_time"); the per-frame rear budget
+# only rear-aborts at <= 0, it never shrinks the deadline.
+# The arc law's lateral normalisation: the |dy| error over the sweep
+# span.  (The yaw side is constant-rate: the cell's full dth over the
+# arc duration -- |dth| <= 20 deg over 1.4 s stays under
+# max_turn_rate.)
+_SR_DY_FULL_M = 0.40
+
+
+def _sr_sweep(c: Any, obstacles: np.ndarray, p: Any
+              ) -> tuple[float, float, float, bool]:
+    """The static 9x5 shoulder sweep (spec 4) on the current cloud.
+
+    Cell transform: ``py = y - dy`` then a rotation by ``R(-dth)``, i.e.
+    the candidate pose is ``(y_a + dy, yaw_a - dth)``.  The metric is the
+    ``plan_corridor_arcs`` max free arc; the tie-break is ``|dy|`` then
+    ``|dth|`` (strict ``>``, so the first max cell wins); a cell
+    qualifies at ``fmax >= last_free + 0.5``.  Returns
+    ``(dy, dth, fmax, qualified)``.
+    """
+    try:
+        from .planner import plan_corridor_arcs  # type: ignore
+    except ImportError:  # installed script mode
+        from planner import plan_corridor_arcs  # type: ignore
+    lf = c.last_free
+    best = None
+    for dy in _SR_DY_STEPS_M:
+        for dth in (math.radians(a) for a in _SR_DTH_STEPS_DEG):
+            c_, s_ = math.cos(-dth), math.sin(-dth)
+            px, py = obstacles[:, 0], obstacles[:, 1] - dy
+            ox = c_ * px - s_ * py
+            oy = s_ * px + c_ * py
+            _cv, free, _sc = plan_corridor_arcs(
+                np.column_stack((ox, oy)), p)
+            fmax = float(free.max())
+            key = (fmax, -abs(dy), -abs(dth))
+            if best is None or key > best[0]:
+                best = (key, dy, dth, fmax)
+    _key, dy, dth, fmax = best
+    return dy, dth, fmax, bool(fmax >= lf + _SR_QUALIFY_MARGIN_M)
+
+
+def _sr_arc_command(c: Any, p: Any,
+                    pose_y: float, pose_yaw: float
+                    ) -> tuple[float, float]:
+    """The bounded differential reverse arc command (spec 5).
+
+    Drives the current pose toward the swept target pose of the active
+    stage: ``v`` is the lateral error ``pose_y - (y_a + dy)`` over the
+    0.40 m sweep span, capped at ``recovery_reverse_speed`` (exactly 0.0
+    when the lateral error is 0); ``w`` is the constant-rate turn that
+    completes the cell's yaw ``(-dth)`` over the arc's nominal duration
+    (``recovery_reverse_time``) -- the arc rotates the robot from the
+    anchor pose into the swept
+    cell's bearing, and the constant rate is what keeps the arc turning
+    for the whole window (a settling proportional law would arrive after
+    one frame and the S1 arc pins ``w > 0`` on every arc frame).  The
+    bound is structural: |dth| <= 20 deg over 1.4 s never exceeds
+    ``max_turn_rate``.  ``pose_yaw`` is the pose record (the rate is
+    anchor-fixed); reads the anchor 3-tuple ``(x, y, yaw)`` (x is the
+    pose record, the law drives on y and the anchor-fixed rate) and the
+    target; writes nothing.
+    """
+    _x_a, y_a, _yaw_a = c._sr_anchor
+    dy_t, dth_t, _fmax = c._sr_target
+    dy_err = pose_y - (y_a + dy_t)
+    v = -p.recovery_reverse_speed * min(abs(dy_err) / _SR_DY_FULL_M, 1.0)
+    w = -dth_t / p.recovery_reverse_time
+    return v, w
 
 
 # ---------------------------------------------------------------------------
@@ -1005,6 +1119,17 @@ def behavior_step(
         reverse start opens (both claim).
     5.  REVERSE -- the orbit/stuck start: a rear abort goes to AB3 or a
         reverse start opens (both claim).
+    5.5 SHOULDER RETURN -- constructor switch (``_shoulder_on``) only,
+        OFF the position is inert and the chain is bit-identical: an
+        active arc is continued (success / rear abort AB1 / deadline /
+        issue, all claim except the fail-open deadline), or on the
+        hold-start entry frame the trigger gates + the static 9x5 sweep
+        either claim the frame with the bounded reverse arc (srx=2) or
+        record the search fail (srx=1, not claimed).  The per-frame
+        ``sr``/``srx``/``srn`` status write sits after the start-escape
+        guard (before position 1); the re-arm checks (reverse start,
+        forward gap without an active arc) run there, and the SHEEP_WAIT
+        claim clears the stage behind it.
     6.  HOLD -- stuck with the hold not yet done: enter the hold
         (claims).
     7.  REVERSE -- stuck with the hold already done: a rear abort goes
@@ -1042,6 +1167,32 @@ def behavior_step(
         # issued command to last_command like every other regime.
         c.last_command = command
         return command
+    # Shoulder-return per-frame status (constructor switch, ON only):
+    # the re-arm checks run BEFORE the regime chain, then the sr/srx/srn
+    # keys are written (inserted after the planner keys and before any
+    # other behaviour key).  Event frames (trigger / rear abort /
+    # timeout / success at the 5.5 chain position) re-assert the keys
+    # in-chain after this write ran, so the event code wins on its own
+    # frame and the persistence codes hold until the next re-arm.
+    #   (a) a new reverse start (the reverse counter moved on) re-arms;
+    #   (b) a forward gap with no active arc window releases the latch;
+    #   (c) the SHEEP_WAIT claim frame clears the state (behind the
+    #       status write, so the claim frame keeps the pre-clear codes);
+    #   (d) reset() clears the stage (core.reset).
+    if c._shoulder_on:
+        if (c._sr_latch
+                and (c._recovery_count != c._sr_stage_rn
+                     or (command[0] > p.recovery_zero_speed
+                        and c._sr_until is None))):
+            c._sr_latch = False
+            c._sr_srx = 0
+            c._sr_stage_rn = 0
+            c._sr_until = None
+            c._sr_target = None
+            c._sr_anchor = None
+        c.last_debug["sr"] = int(c._sr_latch)
+        c.last_debug["srx"] = int(c._sr_srx)
+        c.last_debug["srn"] = int(c._sr_n)
     # A crossing sheep blocks the corridor: wait until the body clears
     # the lane (or timeout); keep heading memory so we can resume.
     if p.sheep_wait_enable and _update_sheep_wait(
@@ -1061,6 +1212,18 @@ def behavior_step(
         c._rb_streak = 0
         c.last_debug["rec"] = 0
         c.last_behavior_path = ("SHEEP_WAIT", "sheep_wait")
+        # Re-arm (c): a sheep wait is a crossing body, not a static dead
+        # end, so the blocked episode ends the shoulder stage.  The clear
+        # runs after the per-frame status write above, so the claim frame
+        # itself still reports the pre-clear codes (the clear shows from
+        # the next frame).
+        if c._shoulder_on:
+            c._sr_latch = False
+            c._sr_srx = 0
+            c._sr_stage_rn = 0
+            c._sr_until = None
+            c._sr_target = None
+            c._sr_anchor = None
         return c.last_command
     c.last_debug.setdefault("shw", 0)
     if p.recovery_enable:
@@ -1215,6 +1378,145 @@ def behavior_step(
                     abort_issuing="abort_ab3")
             return _start_reverse(
                 c, now, budget, p, "reverse_start_orbit")
+        # 5.5 SHOULDER RETURN (constructor switch, ON only): the bounded,
+        # lidar-validated reverse arc at the hold-start entry frame (the
+        # frame the baseline assigns to position 6; invariant 2: the
+        # trigger never fires on a position-7 frame, where the hold-spot
+        # exclusion below closes the gate -- a stuck pose never moved
+        # from the hold anchor).
+        #
+        #   Role A (active arc, the trigger frame is an arc frame):
+        #   success (recovered forward gap) -> rear abort (AB1
+        #   verbatim, the latch stays armed) -> deadline (timeout,
+        #   fail-open fall-through) -> issue the bounded arc.
+        #
+        #   Role B (not yet latched): the trigger gates in spec order --
+        #   shw == 0 and shb == 0 (this frame's last_debug), the chain
+        #   ``stuck`` variable, last_free <= 0.75, valid odometry, the
+        #   |L - R| / 2 >= 0.40 offset, the hold-spot (hra) exclusion --
+        #   then the static 9x5 sweep: a qualified cell claims the frame
+        #   with the arc (srx=2), a search fail records srx=1 and is NOT
+        #   claimed (the baseline hold proceeds).
+        #
+        # The per-frame sr/srx/srn status write ran after the start-
+        # escape guard above; every branch here re-asserts the event
+        # codes in-chain after that write.
+        if c._shoulder_on:
+            if c._sr_latch and c._sr_until is not None:
+                # A. active arc frame.
+                if (command[0] > p.recovery_zero_speed
+                        and c.last_free >= _SR_SUCCESS_FREE_M):
+                    # Success: the recovered forward gap clears the
+                    # success floor -- hand the planner command back
+                    # (the spin-cancel shape); srx=5 on this frame only,
+                    # the stage is cleared behind it.
+                    c.last_debug["rec"] = 0
+                    c.last_debug["sr"] = 1
+                    c.last_debug["srx"] = 5
+                    c.last_debug["srn"] = c._sr_n
+                    c.last_behavior_path = ("DRIVE", "shoulder_cancel")
+                    c._sr_latch = False
+                    c._sr_srx = 0
+                    c._sr_until = None
+                    c._sr_target = None
+                    c._sr_anchor = None
+                    return command
+                budget = _reverse_budget(c, obstacles, p)
+                if budget <= 0.0:
+                    # Rear abort (AB1 verbatim): the abort owns the
+                    # frame; srx=3 persists until the next re-arm and
+                    # the latch stays armed (the stage is spent).
+                    c._sr_srx = 3
+                    c._sr_until = None
+                    c._sr_target = None
+                    c._sr_anchor = None
+                    c.last_debug["sr"] = 1
+                    c.last_debug["srx"] = 3
+                    c.last_debug["srn"] = c._sr_n
+                    return _abort_recovery(
+                        c, obstacles, now, p,
+                        spin_issuing="abort_ab1_spin",
+                        abort_issuing="abort_ab1",
+                        clear_reverse_window=True,
+                        clear_zero_since=True,
+                        clear_movement_histories=True)
+                if (now >= c._sr_until
+                        or pose_xy is None or pose_yaw is None):
+                    # Deadline (or odometry lost, fail-open): the
+                    # timeout code srx=4 persists until the next
+                    # re-arm; fall through to the baseline.
+                    c._sr_srx = 4
+                    c._sr_until = None
+                    c._sr_target = None
+                    c._sr_anchor = None
+                    c._recovery_cooldown_until = now + p.recovery_cooldown
+                    c.last_debug["sr"] = 1
+                    c.last_debug["srx"] = 4
+                    c.last_debug["srn"] = c._sr_n
+                else:
+                    # Issue the bounded arc toward the swept target
+                    # pose.  The deadline is the nominal
+                    # recovery_reverse_time from the trigger (spec 5:
+                    # "Dauer <= recovery_reverse_time"); the per-frame
+                    # rear budget only rear-aborts at <= 0 -- it does
+                    # NOT shrink the deadline (and there is no rear
+                    # check on the trigger frame itself).
+                    v, w = _sr_arc_command(c, p, pose_xy[1], pose_yaw)
+                    c.last_command = (v, w)
+                    c.last_debug["rec"] = 1
+                    c.last_debug["sr"] = 1
+                    c.last_debug["srx"] = c._sr_srx
+                    c.last_debug["srn"] = c._sr_n
+                    c.last_behavior_path = ("REVERSE", "shoulder_arc")
+                    return c.last_command
+            elif (not c._sr_latch
+                    and stuck
+                    and int(c.last_debug.get("shw", 0)) == 0
+                    and int(c.last_debug.get("shb", 0)) == 0
+                    and c.last_free <= _SR_FREE_MAX_M
+                    and pose_xy is not None
+                    and pose_yaw is not None):
+                left, right = side_distances(obstacles, p)
+                if (abs(left - right) / 2.0 >= _SR_OFFSET_MIN_M
+                        and not (c._hold_short_enable
+                                 and c._hold_spot is not None
+                                 and math.hypot(
+                                     pose_xy[0] - c._hold_spot[0],
+                                     pose_xy[1] - c._hold_spot[1])
+                                 < HOLD_REARM_MIN_PROGRESS_M)):
+                    dy_t, dth_t, fmax_t, qual = _sr_sweep(
+                        c, obstacles, p)
+                    c._sr_latch = True
+                    c._sr_n += 1
+                    c._sr_stage_rn = c._recovery_count
+                    if qual:
+                        # Trigger (claim): the bounded reverse arc
+                        # replaces the hold-start entry; the arc law is
+                        # issued at the anchor (no rear check on this
+                        # frame).
+                        c._sr_target = (dy_t, dth_t, fmax_t)
+                        c._sr_anchor = (pose_xy[0], pose_xy[1],
+                                        pose_yaw)
+                        c._sr_until = now + p.recovery_reverse_time
+                        # srx=2 is frame-local: this frame's debug dict
+                        # carries the 2, but the state stays 0, so the
+                        # per-frame status write on the arc frames
+                        # reports 0 (the per-frame srx pins).
+                        c.last_debug["sr"] = 1
+                        c.last_debug["srx"] = 2
+                        c.last_debug["srn"] = c._sr_n
+                        c.last_debug["rec"] = 1
+                        v, w = _sr_arc_command(c, p, pose_xy[1], pose_yaw)
+                        c.last_command = (v, w)
+                        c.last_behavior_path = ("REVERSE", "shoulder_arc")
+                        return c.last_command
+                    # Search fail: srx=1, NOT claimed -- the baseline
+                    # hold proceeds (fall through); the latch persists
+                    # until the next re-arm.
+                    c._sr_srx = 1
+                    c.last_debug["sr"] = 1
+                    c.last_debug["srx"] = 1
+                    c.last_debug["srn"] = c._sr_n
         # The hold anchor (re-arm invariant) dies with odom progress:
         # the blockade episode is over and the next hold may re-arm.
         if (c._hold_short_enable and c._hold_spot is not None

@@ -30,6 +30,6 @@ Transport, generated track files or evaluator reports.
 |---|---|---|
 | `swarm-v0.6-startguard` | Start guard and short recovery hold | <img src="docs/screenshots/swarm-v0.6-startguard_gazebo_1.jpg" width="140" alt="Gazebo view"> <img src="docs/screenshots/swarm-v0.6-startguard_rviz_1.jpg" width="140" alt="RViz view"><br><img src="docs/screenshots/swarm-v0.6-startguard_sheep.gif" width="180" alt="Sheep wait and release"> |
 
-Technical details: [docs/details.md](docs/details.md) · [GLOSSARY](docs/GLOSSARY.md) · [Decisions](docs/adr/)
+Technical details: [docs/details.md](docs/details.md) · [CHANGELOG](docs/CHANGELOG.md) · [GLOSSARY](docs/GLOSSARY.md) · [Decisions](docs/adr/)
 
 Behavior states and transitions: [docs/state_machine.md](docs/state_machine.md).

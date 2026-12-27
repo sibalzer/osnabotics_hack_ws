@@ -1,6 +1,6 @@
-# ACORN swarm controller — state machine (v0.6)
+# ACORN swarm controller — state machine (v0.7)
 
-**Version.** Tag `swarm-v0.6-startguard` (published snapshot `4dd7259`). This page is derived from the controller code in `scripts/behavior.py`, `core.py`, `perception.py`, `planner.py` and `racer.py`; every arrow is traced in the collapsed source map. Numbers are effective v0.6 defaults, listed in the collapsed tables at the end.
+**Version.** Target tag `swarm-v0.7-sheep-package` (publication tag set by Claude; no local commit hash). This page is derived from the v0.7 controller code in `scripts/behavior.py`, `core.py`, `perception.py`, `planner.py` and `racer.py`; the changed sheep arrows are traced in the v0.7 source map and unchanged legacy arrows keep the archived v0.6 traces. Numbers are effective v0.7 defaults, listed in the collapsed tables at the end.
 
 A frame walks the first-owner chain: the first claiming branch sets `last_command` and `last_behavior_path = (entry, issuing)` and returns immediately. Expired windows, a hold cancel and a guard handback fall through to lower ranks in the same frame. `NO_CLOUD` frames have `last_behavior_path = None`.
 
@@ -9,8 +9,8 @@ A frame walks the first-owner chain: the first claiming branch sets `last_comman
 stateDiagram-v2
     direction LR
     Drive --> SheepWait : sheep blocks lane
-    SheepWait --> Drive : sheep gone
-    SheepWait --> Drive : timeout 15 s
+    SheepWait --> Drive : lane clear
+    SheepWait --> Drive : timeout
     Drive --> Hold : blocked ahead
     Drive --> Reverse : circling detected
     Hold --> Drive : path reopened
@@ -30,6 +30,8 @@ stateDiagram-v2
     state "Lost track<br/>(start guard)" as Lost
     state "No sensor data" as NoData
 ```
+
+Sheep wait v0.7 overview: a trigger confirms on 2 frames (3 when either frame touched the band edge `|cy|>sheep_clear_edge=1.0 m`); a timeout release sets the next wait to `7.5 s` instead of `15.0 s` (full `15.0 s` back on a normal release or `≥20 m` own path distance) and anchors the last blocking spot in the world for `90 s` within `1.0 m`, suppressing only the identical stationary rest object while a moving sheep still holds; the normal absence tail is `2.5 s`, shortened to `0.3 s` only for a strictly leaving body; a single dense frame arms a 20-frame pre-alert that holds at the release line but never latches.
 
 ## Rank order in `behavior_step`
 ```mermaid
@@ -56,15 +58,10 @@ flowchart TB
     OR -->|"yes"| ORR["Reverse or abort"]
     ST -->|"no"| DR
     ST -->|"yes"| STR["Hold / reverse / abort"]
-    DR["8 drive tail<br/>owns frame?"] --> DMY["no further check"]
-    DR -->|"yes"| DRR["Planner command"]
-    %% hidden layout spacer, not a control transition
-    classDef inv fill:none,stroke:none,color:transparent;
-    class DMY inv
-    linkStyle 14 opacity:0
+    DR["8 drive tail<br/>owns frame?"] -->|"pre-alert ON, armed<br/>and last_free < 3.5 m"| PRS["Sheep pre-alert stop"]
+    DR -->|"otherwise"| DRR["Planner command"]
 ```
-
-The eight checks are the exact evaluation order; a `yes` claims the frame and returns, a `no` continues down. The `stuck` box groups the two code checks: hold start while `hold_done` is false, then restart reverse/AB4 once it is true; the drive tail always owns its frame (only its yes branch exists). A hold window that is not active, or is cancelled by a forward gap above 0.08, takes the `no` path into the orbit check and falls through to lower ranks.
+The eight checks are the exact evaluation order; a `yes` claims the frame and returns, a `no` continues down. The `stuck` box groups the two code checks: hold start while `hold_done` is false, then restart reverse/AB4 once it is true; the drive tail always owns its frame and first returns a `SHEEP_PREREG` pre-alert stop when that switch is ON, the pre-alert is armed and planner `last_free<3.5 m`, otherwise the planner command. A hold window that is not active, or is cancelled by a forward gap above 0.08, takes the `no` path into the orbit check and falls through to lower ranks.
 
 ## Case 1 — normal driving
 ```mermaid
@@ -74,7 +71,6 @@ flowchart TB
     Arcs -->|"free corridor"| Move["Steer and scale speed"]
     Arcs -->|"stop band hit"| Stop["Planner stop"]
 ```
-
 With no obstacle points the planner issues `(3.0, 0)` and free travel 10.0 m; otherwise it scores constant-curvature arcs `k∈[−0.35, 0.35]` from 0.5 m to 10.0 m, blends curvature at `steering_filter=0.55`, and steers `omega=kappa·v` clamped to ±2.5 rad/s with outer-wheel cap `v+0.186·|omega|≤3.0`. The plan drives only when free travel exceeds `stop_distance=0.90 m` and scales linearly to 3.0 m/s at `slow_distance=3.5 m`; `v_clear≤0.05` yields `(0,0)` and `DRIVE/planner_stop`, while the early start gate restricts arcs to `|k|≤0.1` when active. A frame with no earlier claim reaches the rank-8 tail and returns the planner command as `DRIVE/planner_open`, `DRIVE/planner_drive` or `DRIVE/planner_stop`; a cancelled hold yields `DRIVE/hold_cancel` there when nothing later claims.
 
 ![rows](screenshots/swarm-v0.6-startguard_gazebo_1.jpg) ![debug view](screenshots/swarm-v0.6-startguard_rviz_1.jpg)
@@ -88,7 +84,6 @@ flowchart TB
     Hold -->|"ends, rear free"| Reverse["Reverse"]
     Hold -->|"ends, rear blocked"| Abort["Zero or spin abort"]
 ```
-
 When the chosen arc's free travel is at most 0.90 m the planner stops; after `command[0]≤0.08` lasts 1.2 s, a cooldown-open stuck frame with `hold_done=False` enters `HOLD/hold_start`. With the shipped short-hold switch the hold lasts 9.0 s only with debug sheep evidence (`shw` or `shc+shb`), otherwise 1.5 s; a forward gap above 0.08 cancels it and falls through (`DRIVE/hold_cancel` at the tail if nothing later claims), while expiry sets `hold_done=True` and calls `reverse_start_holdend` when `_reverse_budget>0` or AB2 else. The shared rear corridor check caps reverse at 1.4 s and aborts at zero budget when less than 0.15 m of allowed motion remains (0.29 + 0.15 m envelope).
 
 ## Case 3 — reverse window and its abort
@@ -99,7 +94,6 @@ flowchart TB
     Rev -->|"rear blocked, spin armed"| Spin["Spin escape"]
     Rev -->|"rear blocked, no spin"| Zero["Zero command, cooldown"]
 ```
-
 `_start_reverse` opens the window for `_reverse_budget` (at most 1.4 s), sets cooldown to window end plus 0.5 s, increments `recovery_count`, clears `_zero_since` and odometry histories, and issues `(−1.2, 0)`. Each active frame is `reverse_run`, clamping the deadline to `now+budget` without clearing histories or the counter; when budget reaches zero (the rear clearance stop envelope fails), AB1 clears the deadline, zero timestamp and histories. AB1 then arms `_maybe_start_escape` after the required abort streak (`SPIN/abort_ab1_spin`) or zeroes on 0.5 s cooldown (`DRIVE/abort_ab1`); at deadline expiry `_window_expiry` clears histories and steering and the chain continues at rank 5 (hold) and lower ranks.
 
 ## Case 4 — start guard and start protection
@@ -131,19 +125,27 @@ flowchart TB
 
 With a confirmed pose, `lost_streak_frames=3` moving frames (`|command[0]|>0.05`) with lateral deviation `|lat|>lost_lat_m=1.0 m` and both side-sector distances above 4.5 m trigger `_seg_lost` and latch `prev_kappa`; the response starts at −0.5 m/s with return steering when the rear is clear, `rowok=0` and off-axis, otherwise −1.2 m/s straight reverse, or zero-motion `LOST/hold` when the rear gap is below 0.59 m. Active lost frames recheck the rear every frame; when the reverse ends, the return crosses `|lat|<1.0`, or the rear closes, they enter a 3.0 s reacquire hold steering at `clip(kappa·0.5, ±escape_spin_rate)` followed by a 3.0 s halt. Heal (`rowok` inside `|lat|<1.0`) or halt timeout clears the episode, restores `prev_kappa` from the latched curvature and returns unowned so the chain resumes at rank 2 (sheep) and lower ranks; cumulative rowok time of 3.0 s preempts and disarms.
 
-## Case 6 — sheep hold, release and timeout
+## Case 6 — sheep pre-alert, hold, release, timeout and anchor
 ```mermaid
+%%{init: {"flowchart": {"nodeSpacing": 18, "rankSpacing": 22, "padding": 5}}}%%
 flowchart TB
-    See["Sheep-like cluster"] -->|"second frame"| Confirm["Confirm wait"]
-    Confirm -->|"blocking body"| Wait["Stop in lane"]
-    Wait -->|"body gone"| Timer["Clear timer"]
-    Timer -->|"body back"| Wait
-    Timer -->|"lane clear 2.5 s"| Drive["Drive again"]
-    Wait -->|"timeout 15 s"| Out["Timeout release, 8 s cooldown"]
-    Out -->|"same frame"| Drive
+    Trig["Trigger frame<br/>cx≥1.2 m, |cy|≤1.2 m<br/>path≥85 m, no cooldown"] -->|"dense ≥42 pts"| Pre["Arm pre-alert<br/>20 frames (2.0 s);<br/>quiet expire at 20 frames"]
+    Pre -->|"free < 3.5 m"| PStop["SHEEP_PREREG stop<br/>(0,0)"]
+    Trig --> Conf["Tier-1 confirm<br/>2 frames centre;<br/>3 at band edge"]
+    Conf --> Check{"Fresh anchor r≤1 m, ≤90 s<br/>and identical stationary<br/>world point set?"}
+    Check -->|"yes"| Supp["Suppress: streak reset,<br/>no wait (shsx)"]
+    Check -->|"no: none, drift/new"| Latch
+    Latch["SHEEP_WAIT (0,0)<br/>limit 15 s;<br/>7.5 s if stagger armed"] --> Wait["Stay stopped while blocking<br/>|cy|≤1.35 m; refresh last block"]
+    Wait -->|"gone / hold done"| Timer["Absence timer<br/>|cy| trend of last two blocks"]
+    Timer -->|"blocking back"| Wait
+    Timer -->|"clear"| Tail["Tail 0.3 s if leaving<br/>(|cy|≥1.0 & growing)<br/>else 2.5 s"]
+    Tail -->|"last_free ≥ 3.5 m"| Rel["Normal release:<br/>disarm stagger (15 s),<br/>no anchor"]
+    Latch -->|"waited ≥ limit"| TO["Timeout release:<br/>8 s cooldown; anchor<br/>world spot; arm stagger<br/>(next 7.5 s); 15 s back:<br/>normal release or ≥20 m<br/>own path (not waiting)"]
+    Rel --> Drive["Same-frame fallthrough:<br/>rank 3 spin → lower ranks → tail"]
+    TO --> Drive
 ```
 
-A lane-centred low cluster (`cx≥1.2 m`, `|cy|≤0.85 m`, height 0.55–0.90 m, density thresholds in the collapsed tables) counts only after `sheep_min_path=85.0 m` and outside the trigger cooldown; two consecutive trigger frames latch `SHEEP_WAIT` with command `(0,0)`. While waiting, blocking clusters (`|cy|≤1.35 m`) keep `_sheep_clear_start` unset; a non-blocking frame releases after `sheep_clear_time=2.5 s` with planner `last_free≥sheep_release_free=3.5 m` and no cooldown, whereas `waited≥15.0 s` releases even while blocked and sets an 8.0 s trigger cooldown. `sheep_min_hold=0.0` makes the early hold guard immediate; release returns false from `_update_sheep_wait`, so the same frame falls through after rank 2 to rank 3 (spin) and lower ranks.
+A lane-centred low cluster (`cx≥1.2 m`, `|cy|≤sheep_trigger_y=1.2 m`, height 0.55–0.90 m, density thresholds in the collapsed tables) counts only after `sheep_min_path=85.0 m` and outside the trigger cooldown; with `sheep_min_hold=0.0`, two consecutive trigger frames latch `SHEEP_WAIT` `(0,0)`, or three consecutive frames when either confirm frame touched the band edge (`|cy|>sheep_clear_edge=1.0 m`). A single dense frame (`≥42` trigger points) arms the `20`-frame (`≈2.0 s` at 10 Hz) pre-alert, which holds `(0,0)` at the drive tail as `SHEEP_PREREG/prereg_stop` while planner `last_free<3.5 m`, expires quietly after 20 frames and never latches by itself; a latch clears it. While waiting, blocking clusters (`|cy|≤sheep_close_y=1.35 m`) keep the absence timer unset and refresh the last block sighting; a normal release needs `last_free≥sheep_release_free=3.5 m` and the tail `sheep_clear_time=2.5 s` (`0.3 s` fast tail only when the last two blocking sightings have last `|cy|≥1.0 m` and strictly growing `|cy|`, i.e. leaving the lane), whereas a timeout at the effective limit (`15.0 s`, or `7.5 s` after a timeout until a normal release or `≥20 m` own `path_distance` while not waiting) releases even while blocked, sets an `8.0 s` cooldown, arms the halved next limit and anchors the last blocking sighting in the world (`radius 1.0 m`, `window 90 s`); inside that anchor a later trigger latches only when it is not the identical stationary world point set (point identity `≤1e-6`, no drift or new anchor-near cluster), so a moving real sheep still holds (0 contacts in the moving-anchor test).
 
 ![blocking body ahead](screenshots/swarm-v0.6-startguard_gazebo_3.jpg) ![sheep hold sequence](screenshots/swarm-v0.6-startguard_sheep.gif)
 
@@ -197,35 +199,65 @@ flowchart TB
 Every `_abort_recovery` call increments `_rb_streak`; with `escape_enable=True` and streak at least `escape_after_rb=2`, `_maybe_start_escape` chooses the freer full 15–180° side (rear corridor excluded), alternates ties, and after `escape_max_repeats=3` alternates every cycle, setting a 0.8 s window and omega clipped to ±1.6 and ±max_turn_rate while clearing hold, histories and steering. While active, forward command at most 0.08 holds `SPIN/spin_hold` with `(0, escape_omega)`; forward above 0.08 cancels immediately to `DRIVE/spin_cancel` returning the planner command and keeping histories, while expiry runs `_window_expiry` and falls through after rank 3 to rank 4. AB1–AB4 share `_abort_recovery` but keep their deliberate explicit clear sets (AB1 window/zero/history, AB2 zero/hold and debug clear, AB3 no extra operation, AB4 `hold_done`); they always write `rec=0` and `rb=1`, optionally `rhold` (AB2 writes `0`), and `esc=1` only when the spin arms, in pinned order.
 
 <details>
-<summary>Code defaults, thresholds and branch details (v0.6)</summary>
+<summary>Code defaults, thresholds and branch details (v0.7)</summary>
 
-All line numbers refer to tag `swarm-v0.6-startguard` in the published snapshot (`4dd7259`). Values in `racer.py` are declared node defaults and override matching `ControllerParams` values; fixed `ControllerParams`/`StartEscapeGuard` defaults come from `core.py`.
+All line numbers refer to the v0.7 source tree in this package (target tag `swarm-v0.7-sheep-package`). Values in `racer.py` are declared node defaults and override matching `ControllerParams` values; fixed `ControllerParams`/`StartEscapeGuard` defaults come from `core.py`.
 
 | Group | Effective defaults and source |
 |---|---|
-| Node / publish | timer 0.05 s wall and steady clock (`racer.py:169,176-189`); `warmup_clouds=3` (`137`); `stale_timeout=0.6` (`core.py:79`) and `_stale_limit=max(0.8, stale_timeout)=0.8` (`racer.py:134`); `cloud_qos_fallback_s=2.0` (`racer.py:113-114`); startup watchdog 10.0 s (`154-155`); lidar stamp time, zero-stamp node clock (`342-348`) |
-| Planner / speed | `max_speed=3.0`, `max_turn_rate=2.5` (racer override; core default 3.5), `steering_filter=0.55`, `path_half_width=0.32`, `slow_distance=3.5`, `stop_distance=0.90` (`racer.py:40-58`, `core.py:57-88`); `plan_k_max=0.35`, `plan_k_step=0.025`, `plan_range_m=10.0`, `plan_step_m=0.25`, `plan_first_m=0.5`, `plan_cell_m=0.10`, `plan_margin_m=0.02`, `plan_curvature_penalty=0.15`, `plan_balance_weight=0.5` (`core.py:80-89`); `k_outer_wheel=0.35/(2·0.94)≈0.18617` (`core.py:60`); heading grid 90° ±2.5° legacy only (`core.py:67-68`); open space command `(max_speed,0)`, `last_free=10.0` (`planner.py:297-317`) |
-| Sheep wait | `sheep_wait_enable=True`, `sheep_min_path=85.0`, `sheep_confirm_frames=2`, `sheep_clear_time=2.5`, `sheep_release_free=3.5`, `sheep_min_hold=0.0`, `sheep_min_x=1.2`, `sheep_min_height=0.55`, `sheep_max_height=0.90`, `sheep_trigger_y=0.85`, `sheep_close_y=1.35`, `sheep_trigger_cooldown=8.0`, `sheep_wait_timeout=15.0`, `sheep_cell=0.30`, min cell points 3, min cells 5, min points 28, x span ≤0.72, y span 0.55–1.35, aspect ≥1.55·max(x,0.12) (`racer.py:54-63`, `core.py:90-125`); cluster region x 1.2–10.5 m, `|y|≤3.2 m` (`behavior.py:434-518`) |
-| Recovery / hold | enabled (`racer.py:40-69`, core default `True`); `recovery_zero_speed=0.08`, `recovery_stuck_time=1.2` (racer override; core 1.0), `recovery_reverse_speed=1.2`, `recovery_reverse_time=1.4`, `recovery_cooldown=0.5`, `recovery_hold_time=9.0`, `recovery_hold_time_early=1.5`, `recovery_early_path=100.0`, stuck-after-hold limit 0.35 (`behavior.py:1195`, `core.py:127-137`); `hold_short_enable=True` (`racer.py:78-82`), `HOLD_REARM_MIN_PROGRESS_M=0.20` (`behavior.py:641`); `recovery_count`, histories, zero timestamp cleared by `_start_reverse` (`289-325`) |
-| Rear corridor / orbit | rear check `True`, extent 0.29, margin 0.15, half width 0.25, min move 0.15 (`core.py:138-143`); band limit `1.2·1.4+0.29+0.15=2.12 m` (`behavior.py:150-178`); chord window 3.0 s, radius 1.3 m (`racer.py:64-65`); yaw orbit enabled, window 6.0 s, min sweep 2.4 rad, radius 1.2–4.0 m, min speed 0.5 m/s, chord tolerance 0.15·arc (`core.py:144-151`, `behavior.py:181-222`) |
-| Spin escape | `escape_enable=True`, `escape_after_rb=2`, `escape_spin_time=0.8`, `escape_spin_rate=1.6`, `escape_max_repeats=3` (`core.py:152-167`); swept side sectors 15–180° excluding direct rear corridor `x≤−0.08, |y|≤0.25` with `max_range=12.0` fallback (`behavior.py:117-143`); omega clipped to `±max_turn_rate`, `escape_until=now+0.8`, cooldown until window end+0.5 (`225-280`) |
-| Start guard | `start_escape_guard_enable=True` default, guard absent when off (`racer.py:75-82`); `start_gate_max_dist_m=6.0`, `start_gate_max_curv=0.1`, `start_gate_free_straight_min_m=6.0`, `far_gate_lo_factor=0.75` × `ground_range=9.0` = 6.75 m, `far_gate_hi_m=10.0`, `far_gate_phantom_min_cells=2`, rowok min points 4, x span 2.5 m, distance 1.0–4.5 m, lateral 2.0 m, sectors 15°–100°, `lost_lat_m=1.0`, `lost_streak_frames=3`, `reverse_speed_mps=1.2`, `reverse_max_s=2.0`, `reacquire_window_s=3.0`, `return_speed_mps=0.5`, `return_kp=2.0` (`core.py:195-245`) |
-| Start guard wire thresholds | cumulative rowok time uses `max(now−last_t,0)` on rowok frames and disarms at 3.0 s (`behavior.py:770-788`); confirmed pose latched on rowok frames (`perception.py:531-552`); far gate residual threshold 0.08 = `local_ground_planar_tol` (`core.py:183-192`), phantom height `min_height=0.30` (`perception.py:287-326,477-519`) |
-| AB1–AB4 explicit operations | `_abort_recovery` core `behavior.py:328-403`: AB1 call `1113-1122` clears reverse deadline, `_zero_since`, histories; AB2 call `1151-1159` clears `_zero_since`, `hold_done`, writes `rhold=0`; AB3 call `1211-1215` no extra operation; AB4 call `1264-1270` clears `hold_done`; all emit `rec=0`, optional `rhold`, `rb=1`, optional `esc=1` and spin if `_maybe_start_escape` returns true |
-| Window expiries / cancel | `_window_expiry` resets cooldown `now+0.5`, zero_since, pos/yaw histories, heading/kappa/filtered omega/init (`behavior.py:406-427`); spin cancel returns planner command and keeps histories/steering (`1074-1093`); spin expiry clears spin/hold/anchor and falls through (`1099-1109`); reverse expiry clears its window and falls through (`1131-1132`) |
+| Node / publish | timer 0.05 s wall and steady clock (`racer.py:220,235-248`); `warmup_clouds=3` (`188`); `stale_timeout=0.6` (`core.py:79`) and `_stale_limit=max(0.8, stale_timeout)=0.8` (`racer.py:185`); `cloud_qos_fallback_s=2.0` (`racer.py:164-165`); startup watchdog 10.0 s (`racer.py:205-206`); lidar stamp time, zero-stamp node clock (`racer.py:401-407`) |
+| Planner / speed | `max_speed=3.0`, `max_turn_rate=2.5` (racer override; core default 3.5), `steering_filter=0.55`, `path_half_width=0.32`, `slow_distance=3.5`, `stop_distance=0.90` (`racer.py:40-53`, `core.py:57-88`); `plan_k_max=0.35`, `plan_k_step=0.025`, `plan_range_m=10.0`, `plan_step_m=0.25`, `plan_first_m=0.5`, `plan_cell_m=0.10`, `plan_margin_m=0.02`, `plan_curvature_penalty=0.15`, `plan_balance_weight=0.5` (`core.py:80-88`); `k_outer_wheel=0.35/(2·0.94)≈0.18617` (`core.py:60`); heading grid 90° ±2.5° legacy only (`core.py:67-68`); open space command `(max_speed,0)`, `last_free=10.0` (`planner.py:297-317`) |
+| Sheep wait | `sheep_wait_enable=True`, `sheep_min_path=85.0`, `sheep_confirm_frames=2`, `sheep_clear_time=2.5`, `sheep_clear_time_fast=0.3`, `sheep_clear_edge=1.0`, `sheep_release_free=3.5`, `sheep_min_hold=0.0`, `sheep_min_x=1.2`, `sheep_min_height=0.55`, `sheep_max_height=0.90`, `sheep_trigger_y=1.2`, `sheep_close_y=1.35`, `sheep_trigger_cooldown=8.0`, `sheep_wait_timeout=15.0`, `sheep_cell=0.30`, min cell points 3, min cells 5, min points 28, x span ≤0.72, y span 0.55–1.35, aspect ≥1.55·max(x,0.12) (`racer.py:54-65`, `core.py:90-145`); cluster region x 1.2–10.5 m, `|y|≤3.2 m` (`behavior.py:450-545`) |
+| Sheep package v0.7 | node switches default ON and wired: `sheep_prereg_enable`, `sheep_static_rehold_enable` (+ `window=90.0`, `radius=1.0`), `sheep_edge_confirm_enable`, `sheep_timeout_decay_enable` (+ `reset_path=20.0`) (`racer.py:80-133`); `ControllerCore` kwargs default OFF (legacy bit path) (`core.py:276-284`); pre-alert arm points 42, frames 20 (`behavior.py:583,588`), reset path 20.0 (`597`); identity eps `1e-6` (`644`) |
+| Sheep v0.7 transitions | pre-alert arm/expiry (`behavior.py:_update_sheep_wait 817-823,1031-1042`), tail stop (`behavior_step 1771-1776`); trigger list `810-813`; edge gate `_sheep_edge_confirm_ok 600-629`, confirm `853-857`; timeout stagger latch `867-871`, `timed_out 896-899`, arm/reset `979-985,1051-1056`; anchor transform `886-893,994-1023`; moving observation `_sheep_static_rehold_observe 669-735`, identity match `_sheep_static_cluster_identical 655-666`, suppress `_sheep_static_rehold_suppress 737-793`; release tail `943-952`, timeout cooldown `989` |
+| Recovery / hold | enabled (`racer.py:40-70`, core default `True`); `recovery_zero_speed=0.08`, `recovery_stuck_time=1.2` (racer override; core 1.0), `recovery_reverse_speed=1.2`, `recovery_reverse_time=1.4`, `recovery_cooldown=0.5`, `recovery_hold_time=9.0`, `recovery_hold_time_early=1.5`, `recovery_early_path=100.0`, stuck-after-hold limit 0.35 (`behavior.py:1686`, `core.py:147-155`); `hold_short_enable=True` (`racer.py:122-126`), `HOLD_REARM_MIN_PROGRESS_M=0.20` (`behavior.py:1127`); `recovery_count`, histories, zero timestamp cleared by `_start_reverse` (`305-341`) |
+| Rear corridor / orbit | rear check `True`, extent 0.29, margin 0.15, half width 0.25, min move 0.15 (`core.py:158-163`); band limit `1.2·1.4+0.29+0.15=2.12 m` (`behavior.py:166-194`); chord window 3.0 s, radius 1.3 m (`racer.py:66-67`); yaw orbit enabled, window 6.0 s, min sweep 2.4 rad, radius 1.2–4.0 m, min speed 0.5 m/s, chord tolerance 0.15·arc (`core.py:164-171`, `behavior.py:197-238`) |
+| Spin escape | `escape_enable=True`, `escape_after_rb=2`, `escape_spin_time=0.8`, `escape_spin_rate=1.6`, `escape_max_repeats=3` (`core.py:177-187`); swept side sectors 15–180° excluding direct rear corridor `x≤−0.08, |y|≤0.25` with `max_range=12.0` fallback (`behavior.py:133-159`); omega clipped to `±max_turn_rate`, `escape_until=now+0.8`, cooldown until window end+0.5 (`241-296`) |
+| Start guard | `start_escape_guard_enable=True` default, guard absent when off (`racer.py:77-79`); `start_gate_max_dist_m=6.0`, `start_gate_max_curv=0.1`, `start_gate_free_straight_min_m=6.0`, `far_gate_lo_factor=0.75` × `ground_range=9.0` = 6.75 m, `far_gate_hi_m=10.0`, `far_gate_phantom_min_cells=2`, rowok min points 4, x span 2.5 m, distance 1.0–4.5 m, lateral 2.0 m, sectors 15°–100°, `lost_lat_m=1.0`, `lost_streak_frames=3`, `reverse_speed_mps=1.2`, `reverse_max_s=2.0`, `reacquire_window_s=3.0`, `return_speed_mps=0.5`, `return_kp=2.0` (`core.py:215-265`) |
+| Start guard wire thresholds | cumulative rowok time uses `max(now−last_t,0)` on rowok frames and disarms at 3.0 s (`behavior.py:1256-1261`); confirmed pose latched on rowok frames (`perception.py:531-552`); far gate residual threshold 0.08 = `local_ground_planar_tol` (`core.py:212`), phantom height `min_height=0.30` (`perception.py:287-326,477-519`) |
+| AB1–AB4 explicit operations | `_abort_recovery` core `behavior.py:344-420`: AB1 call `1607-1613` clears reverse deadline, `_zero_since`, histories; AB2 call `1644-1650` clears `_zero_since`, `hold_done`, writes `rhold=0`; AB3 call `1703-1706` no extra operation; AB4 call `1757-1761` clears `hold_done`; all emit `rec=0`, optional `rhold`, `rb=1`, optional `esc=1` and spin if `_maybe_start_escape` returns true |
+| Window expiries / cancel | `_window_expiry` resets cooldown `now+0.5`, zero_since, pos/yaw histories, heading/kappa/filtered omega/init (`behavior.py:422-443`); spin cancel returns planner command and keeps histories/steering (`1566-1584`); spin expiry clears spin/hold/anchor and falls through (`1590-1600`); reverse expiry clears its window and falls through (`1622-1623`) |
 
 </details>
 
 <details>
-<summary>Source map — every diagram arrow (v0.6 tag swarm-v0.6-startguard)</summary>
+<summary>v0.7 source map — changed sheep arrows (tag swarm-v0.7-sheep-package)</summary>
 
-Line numbers refer to tag `swarm-v0.6-startguard` in the published snapshot. Every diagram arrow has a row below; targets are in the text of the arrow column.
+Line numbers refer to the v0.7 source tree in this package. Targets are in the text of the arrow column; unchanged legacy arrows keep the archived v0.6 map below.
 
 | ID | Diagram arrow | Code evidence (function: lines) |
 |---|---|---|
-| OV-01 | Overview `Drive → Sheep wait: sheep blocks lane` | `behavior.py:_update_sheep_wait 541-552` trigger/latch; `behavior_step 1047-1064` claims `SHEEP_WAIT` (path set 1063, return 1064) |
-| OV-02 | `Sheep wait → Drive: sheep gone` | `_update_sheep_wait 573-580` clear release; `behavior_step 1047-1065` continues chain |
-| OV-03 | `Sheep wait → Drive: timeout 15 s` | `_update_sheep_wait 553-584` `waited>=15.0` release and cooldown; `behavior_step 1047-1065` continues |
+| OV-01 | Overview `Drive → Sheep wait: sheep blocks lane` | `behavior.py:_update_sheep_wait 810-813` trigger list, `824-831` streak/edge memory, `853-885` latch; `behavior_step 1537-1555` claims `("SHEEP_WAIT","sheep_wait")` |
+| OV-02 | Overview `Sheep wait → Drive: lane clear` | `_update_sheep_wait 943-952` tail threshold, release `953-985`; `behavior_step 1537-1556` continues |
+| OV-03 | Overview `Sheep wait → Drive: timeout` | `_update_sheep_wait 896-899` effective limit, `950-952` timeout release, `979-1023` stagger arm + anchor; `behavior_step 1537-1556` continues |
+| RK-03 | Rank `sheep wait → yes: Sheep stop` | `behavior_step 1537-1555` claims `SHEEP_WAIT/sheep_wait`; `_update_sheep_wait 853-885` latches |
+| RK-04 | Rank `sheep wait → no: spin window` | `_update_sheep_wait 1085` returns waiting bool; `behavior_step 1556+` continues |
+| RK-15 | Rank `drive tail → otherwise: Planner command` | `behavior_step 1777-1782`; `_planner_issuing 1129-1145` |
+| RK-16 | Rank `drive tail → pre-alert ON, armed and last_free < 3.5 m: Sheep pre-alert stop` | `behavior_step 1771-1776`; arm `_update_sheep_wait 1031-1042`, expiry `817-823` |
+| C6-01 | C6 `Trigger frame → dense ≥42 pts: Arm pre-alert (quiet expire at 20 frames)` | `_update_sheep_wait 1031-1042` dense list; constants `583,588`; expiry `817-823`; `shpr` `1081-1084` |
+| C6-02 | C6 `Arm pre-alert → free < 3.5 m: SHEEP_PREREG stop (0,0)` | `behavior_step 1771-1776`; `sheep_release_free=3.5` `core.py:145` |
+| C6-03 | C6 `Trigger frame → Tier-1 confirm (2 frames centre / 3 at band edge)` | `_update_sheep_wait 810-813` trigger, `824-831` streak and edge pair; `_sheep_edge_confirm_ok 600-629`; condition `853-857`; `_find_sheep_clusters 450-545` |
+| C6-04 | C6 `Tier-1 confirm → Fresh anchor r≤1 m, ≤90 s and identical stationary world point set?` | `_sheep_static_rehold_suppress 771-792`; `_sheep_static_rehold_observe 693-734`; defaults `racer.py:96-101`, `core.py:280-281` |
+| C6-05 | C6 `Fresh anchor …? → yes: Suppress (streak reset, no wait, shsx)` | `_sheep_static_rehold_suppress 781-791`; identity `_sheep_static_rehold_observe 722-734`, `_sheep_static_cluster_identical 655-666`, `_SHEEP_STATIC_IDENTITY_EPS` `644` |
+| C6-06 | C6 `Fresh anchor …? → no: none, drift/new: SHEEP_WAIT (0,0)` | `_sheep_static_rehold_suppress 771-792` False; `_sheep_static_rehold_observe 721-733` moving; latch `_update_sheep_wait 853-885`, limit `867-871` |
+| C6-07 | C6 `SHEEP_WAIT (0,0) → Stay stopped while blocking |cy|≤1.35 m; refresh last block` | `_update_sheep_wait 810-816` blocking list, `885-911`; last-block refresh `886-893`; claim `behavior_step 1537-1555` |
+| C6-08 | C6 `Stay stopped → gone / hold done: Absence timer` | `_update_sheep_wait 900-918`: `hold_done` threshold, `901` blocking guard, init `_sheep_clear_start` `916-918` |
+| C6-09 | C6 `Absence timer → blocking back: Stay stopped` | `_update_sheep_wait 901-911` clears clear_start/refresh pair; `912-915` hold_done false resets clear_start |
+| C6-10 | C6 `Absence timer → clear: Tail 0.3 s leaving else 2.5 s` | `_update_sheep_wait 916-949`; `leaving` `943-945`; tail `946-949`; `core.py:117-135`, `racer.py:64-65` |
+| C6-11 | C6 `Tail → last_free ≥ 3.5 m: Normal release (disarm stagger 15 s, no anchor)` | `_update_sheep_wait 950-952`; release `953-985` (disarm `983-985`); anchor only in timeout branch `986-1023` |
+| C6-12 | C6 `SHEEP_WAIT (0,0) → waited ≥ limit: Timeout release (8 s cooldown; anchor world spot; arm stagger; 15 s back on normal release or ≥20 m own path)` | `_update_sheep_wait 896-899` timeout, `979-985` arm, `986-1030` cooldown `989` + anchor `1012-1023`; reset `1051-1056` (not waiting `1043-1050`); constant `597`, defaults `core.py:284`, `racer.py:119-121` |
+| C6-13 | C6 `Normal release → Same-frame fallthrough` | `_update_sheep_wait 953-985` clears waiting, returns `1085`; `behavior_step 1537-1556` continues |
+| C6-14 | C6 `Timeout release → Same-frame fallthrough` | `_update_sheep_wait 953-1030` clears waiting, returns `1085`; `behavior_step 1537-1556` continues |
+
+</details>
+
+<details>
+<summary>Legacy source map — unchanged diagram arrows (v0.6 tag swarm-v0.6-startguard)</summary>
+
+Line numbers in this archived table are the published v0.6 traces for the legacy diagrams that v0.7 did not change. Every legacy arrow has a row below, except the changed overview, rank-order and Case 6 arrows moved to the v0.7 map above; targets are in the text of the arrow column.
+
+| ID | Diagram arrow | Code evidence (function: lines) |
+|---|---|---|
 | OV-04 | `Drive → Hold: blocked ahead` | `planner.py:command_from_obstacles 340-341,363-370` stop; `behavior_step 1188-1197` stuck; `1226-1262` hold_start |
 | OV-05 | `Drive → Reverse: circling detected` | `behavior_step 1165-1187` orbit detectors; `1209-1217` orbit claim -> `_start_reverse` |
 | OV-06 | `Hold → Drive: path reopened` | `behavior_step 1136-1141` forward >0.08 cancel; tail `1273-1278`, label `DRIVE/hold_cancel` at `1274-1275` when `hold_cancelled` |
@@ -239,8 +271,6 @@ Line numbers refer to tag `swarm-v0.6-startguard` in the published snapshot. Eve
 | OV-14 | `No sensor data → Drive: data returns` | `racer.py:_cloud_callback 321-381` next valid cloud calls `controller.process`; latches resume in chain |
 | RK-01 | Rank `start guard → yes: Lost response` | `behavior_step 1036-1044`; `_start_escape_guard_step 789-911,927-963` owns |
 | RK-02 | Rank `start guard → no: sheep wait` | `_start_escape_guard_step 742-744,785-788,964-966` passes; `behavior_step 1047` |
-| RK-03 | Rank `sheep wait → yes: Sheep stop` | `behavior_step 1047-1064` claims `("SHEEP_WAIT","sheep_wait")` |
-| RK-04 | Rank `sheep wait → no: spin window` | `behavior_step 1047-1065` waiting false/disabled continues |
 | RK-05 | Rank `spin window → yes: Spin or cancel` | `behavior_step 1072-1098` active spin window; hold `1094-1098` or cancel `1074-1093` both claim |
 | RK-06 | Rank `spin window → no: reverse window` | `behavior_step 1099-1109` no active window or expiry cleanup; continues `1110` |
 | RK-07 | Rank `reverse window → yes: Reverse or abort` | `behavior_step 1110-1130` reverse_run or abort `1113-1122`; both claim |
@@ -251,7 +281,6 @@ Line numbers refer to tag `swarm-v0.6-startguard` in the published snapshot. Eve
 | RK-12 | Rank `orbit check → no: stuck check` | `behavior_step 1209` false or no orbit claim; continues to `1226` |
 | RK-13 | Rank `stuck check → yes: Hold / reverse / abort` | `behavior_step 1188-1197,1226-1262` hold start/HRA; `1263-1272` reverse_start_stuck or AB4 |
 | RK-14 | Rank `stuck check → no: drive tail` | `behavior_step 1263` false / no stuck claim -> tail `1273-1278` |
-| RK-15 | Rank `drive tail → yes: Planner command` | `behavior_step 1273-1278`; `_planner_issuing 643-658` |
 | C1-01 | C1 `Obstacle points? → none: Open drive` | `planner.py:command_from_obstacles 297-317` open branch `(max_speed,0)`, `last_free=10.0` |
 | C1-02 | C1 `Obstacle points? → present: Score corridor arcs` | `planner.py:plan_corridor_arcs 140-255`; `command_from_obstacles 319-332` |
 | C1-03 | C1 `Score corridor arcs → free corridor: Steer and scale speed` | `command_from_obstacles 334-385`: blend 0.55, `v_clear` 340-347, steering/outer-wheel clamp 372-385 |
@@ -277,13 +306,6 @@ Line numbers refer to tag `swarm-v0.6-startguard` in the published snapshot. Eve
 | C5-05 | C5 `Reacquire hold → window expires: Halt` | `_start_escape_guard_step 902-911` sets `_seg_halt`, `halt_since=now`, `(0,0)`, path `LOST/halt` |
 | C5-06 | C5 `Reacquire hold → rows return inside: Normal chain` | same `840-855` heal branch precedes hold and returns unowned |
 | C5-07 | C5 `Halt → heal or timeout: Normal chain` | `_start_escape_guard_step 795-810` heal or `813-835` `now-halt_since>=3.0` fail-open; restores `prev_kappa`, returns unowned |
-| C6-01 | C6 `Sheep-like cluster → second frame: Confirm wait` | `behavior.py:_update_sheep_wait 541-552` path≥85, trigger list `534-537`, cooldown, `_sheep_streak>=2`; `_find_sheep_clusters 434-518` |
-| C6-02 | C6 `Confirm wait → blocking body: Stop in lane` | `_update_sheep_wait 546-564` latch and blocking list `540`; `behavior_step 1047-1064` claims `(0,0)` `SHEEP_WAIT/sheep_wait` |
-| C6-03 | C6 `Stop in lane → body gone: Clear timer` | `_update_sheep_wait 564-566` initialises `_sheep_clear_start=now` when not blocking, hold done, not timeout |
-| C6-04 | C6 `Clear timer → body back: Stop in lane` | `_update_sheep_wait 558-563` blocking or below `sheep_min_hold` resets `_sheep_clear_start=None`; still waiting |
-| C6-05 | C6 `Clear timer → lane clear 2.5 s: Drive again` | `_update_sheep_wait 573-580` elapsed≥2.5 and `last_free>=3.5`; `behavior_step 1047-1065` continues |
-| C6-06 | C6 `Stop in lane → timeout 15 s: Timeout release, 8 s cooldown` | `_update_sheep_wait 553-584` `waited>=15.0`; sets `_sheep_cooldown_until=now+8.0` at `581-584` |
-| C6-07 | C6 `Timeout release → same frame: Drive again` | `_update_sheep_wait 577-584` returns false; `behavior_step 1047-1065` continues same frame; cooldown gate at `542,548` |
 | C7-01 | C7 `Valid cloud arrives → first clouds: Warmup` | `racer.py:_cloud_callback 321-379`; `warmup_clouds=3` at `137`; `_publish_command 407-410` no `/cmd_vel` before warmup |
 | C7-02 | C7 `Warmup → three clouds: Publish last command` | `racer.py:_cloud_callback 376-379`; `_publish_command 411-423`; steady timer `169` |
 | C7-03 | C7 `Publish last command → stream stalls: No cloud: zero Twist` | `racer.py:_publish_command 412-418`; `_stale_limit=max(0.8,0.6)=0.8` at `134` |

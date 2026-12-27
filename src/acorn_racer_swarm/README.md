@@ -18,7 +18,7 @@ ros2 launch acorn_maize_racer_gazebo acorn_race_eval.launch.py \
 
 ## Sensors and topics
 
-Sensors: 32-line LiDAR on `/ouster/points` (sensor QoS), odometry `/odom`,
+Sensors: 32-line LiDAR on `/ouster/points` (reliable, depth 1, with best-effort fallback), odometry `/odom`,
 reserved IMU `/imu/data`; cameras are disabled in `config/sensors.yaml`.
 The controller subscribes only to robot sensors and publishes `/cmd_vel`
 (`geometry_msgs/Twist`). It does not use Gazebo pose/state topics, Gazebo
@@ -31,3 +31,5 @@ Transport, generated track files or evaluator reports.
 | `swarm-v0.6-startguard` | Start guard and short recovery hold | <img src="docs/screenshots/swarm-v0.6-startguard_gazebo_1.jpg" width="140" alt="Gazebo view"> <img src="docs/screenshots/swarm-v0.6-startguard_rviz_1.jpg" width="140" alt="RViz view"><br><img src="docs/screenshots/swarm-v0.6-startguard_sheep.gif" width="180" alt="Sheep wait and release"> |
 
 Technical details: [docs/details.md](docs/details.md) · [GLOSSARY](docs/GLOSSARY.md) · [Decisions](docs/adr/)
+
+Behavior states and transitions: [docs/state_machine.md](docs/state_machine.md).

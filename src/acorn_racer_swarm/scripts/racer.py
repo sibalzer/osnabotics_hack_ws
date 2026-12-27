@@ -74,11 +74,12 @@ class SwarmRacer(Node):
         # outside the ControllerParams(...) call.
         self.start_escape_guard_enable = bool(
             self.declare_parameter("start_escape_guard_enable",
-                                    False).value)
+                                    True).value)
         self.controller = core.ControllerCore(
             self.mount, self.params,
             start_escape_guard=(core.StartEscapeGuard()
-                                if self.start_escape_guard_enable else None))
+                                if self.start_escape_guard_enable else None),
+            hold_short_enable=True)
 
         # RViz debug visualization (dev only; OFF in every scored run).
         # When OFF no module is imported, no publisher is created and no

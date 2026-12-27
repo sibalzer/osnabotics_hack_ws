@@ -2,7 +2,7 @@
 """Startfix lost-return red/green tests (plan: test/plans/
 startfix_lost_return_fix.md).
 
-run_06 (srv_filler_v04_rand48_996, seed 996006, score 4.901 m) failed
+run_06 (a recorded filler series, score 4.901 m) failed
 because the lost-track Guard's bounded response was COMPUTED but never
 SENT: ``behavior._start_escape_guard_step`` returns the guard command,
 ``behavior_step`` returns it, but no guard branch ever writes
@@ -21,7 +21,7 @@ axis-perpendicular heading), not an in-place 1.2 m/s reverse; the
 existing paths (rowok=1 or on the confirmed axis) stay untouched.
 
 All tests are deterministic, offline (no Gazebo, no network) and use
-only the controller's own inputs: the 990014 fixture cloud (V3 suite),
+only the controller's own inputs: the recorded start-escape fixture cloud (V3 suite),
 odometry poses reconstructed from the run_06 log geometry, and pinned
 state-machine presets.  No ground truth, no track files, no seeds.
 
@@ -164,7 +164,7 @@ class StartfixLostReturnTest(unittest.TestCase):
 
     # -- 2: end-to-end invariant on every frame -----------------------
     def test_sent_equals_returned_all_frames_replay(self):
-        """990014 replay with the V3-test-3 offset (lost event fires):
+        """Recorded start-escape replay with the V3-test-3 offset (lost event fires):
         on EVERY frame the published value (last_command) must equal
         the process() return value -- the node's only source is
         last_command (racer._publish_command)."""
@@ -251,7 +251,7 @@ class StartfixLostReturnTest(unittest.TestCase):
 
     # -- 4: return along the last confirmed odom pose -----------------
     def test_lost_response_returns_along_confirmed_pose(self):
-        """990014 replay, lost episodes: the rowok=0 return runs along
+        """Recorded start-escape replay, lost episodes: the rowok=0 return runs along
         the LAST CONFIRMED ODOM POSE (odometry only): it steers the
         heading back onto the confirmed yaw (P gain inside the existing
         spin budget, rate-clamped -> the heading error to the confirmed

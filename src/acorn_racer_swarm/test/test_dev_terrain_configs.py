@@ -6,7 +6,7 @@ Checks (no ROS/Gazebo needed):
   2. 4 distinct base configs, each repeated exactly 3 times with
      <base>_r1/_r2/_r3 labels and byte-identical sim params per base.
   3. Every run is a full 180 s run (time_limit == 180.0).
-  4. Seeds are fresh: 4 pairwise-distinct seeds from 990001-990004,
+  4. Seeds are fresh: 4 pairwise-distinct evaluation seeds,
      disjoint from every seed used by the other pre-existing config
      files in test/configs/.
   5. terrain_amplitude in [4, 5] for every run, with 4.0, 4.5 and 5.0

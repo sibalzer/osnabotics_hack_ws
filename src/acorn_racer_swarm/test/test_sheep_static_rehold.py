@@ -4,7 +4,7 @@
 
 Provenance
 ----------
-run_16 (seed 996009, 720.8 m, width 0.86 m, v0.7 base 682377e, 1 Hz
+run_16 (720.8 m, width 0.86 m, v0.7 base 682377e, 1 Hz
 controller log ``logs/run_16_a1.log``): the robot meets a STATIC candidate
 (a dense cluster that never leaves the lane) and is held by the sheep wait
 five times in a row at the SAME spot (pose ~ (83, 77) world, cluster at

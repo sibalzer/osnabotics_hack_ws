@@ -4,9 +4,9 @@ v0.7 measurement series, rebuilt as closed-loop fixtures on top of
 the sheep package (2d8e4b8 blockerfix port + run_16 re-hold
 suppression + the timeout stagger under test here).
 
-Provenance (1 Hz controller logs, series srv_rand96b_v07_b6a17d3)
+Provenance (1 Hz controller logs from a recorded evaluation series)
 ------------------------------------------------------------------
-run_19  seed 996319, 648.0 m, lane 0.84 m, 3 sheep touched: 0.
+run_19  648.0 m, lane 0.84 m, 3 sheep touched: 0.
         The robot meets a STATIC look-alike (cluster
         "n54..n67 xy ~1.5 -1.17..-1.19, xspan 0.56-0.71, yspan
         1.03-1.24") at dist 192.0 and is held by the sheep wait
@@ -15,19 +15,19 @@ run_19  seed 996319, 648.0 m, lane 0.84 m, 3 sheep touched: 0.
         159.27-175.12 s hold pair, zero creep; the re-approach
         between the 2nd and 3rd hold threads the narrow gap, 0.85 m
         in ~5 s).  Total shw 47+ s.
-run_44  seed 996344, 723.2 m, lane 1.04 m.  One timeout-class hold
+run_44  723.2 m, lane 1.04 m.  One timeout-class hold
         (shsw 1, 134.46-152.28 s window, cluster
         "n36 xy 2.60 -1.28 0.52 0.83" -- |cy| 1.28, just inside the
         1.35 m close band, off-lane on the -y side; the robot creeps
         v 0.69 -> 1.27, free 1.5 -> 2.0, dist +1.1 m).
-run_71  seed 996371, 796.8 m, lane 1.14 m.  A short moving wait
+run_71  796.8 m, lane 1.14 m.  A short moving wait
         (shsw 1, 93.52-95.62 s, v 2.85), then THREE full 15.0 s
         timeout holds at the same spot (shsw 2/3/4, cluster
         "n37..n46 xy ~3.6 -0.37, xspan 0.46-0.47, yspan 1.23-1.25";
         the 2nd hold pair has the pose AND dist frozen:
         (215.61, 51.79) / 283.8 at both 121.71 s and 136.28 s).
         Total shw 47+ s.
-run_49  seed 996349, 608.0 m, lane 0.82 m.  Three SHORT early-
+run_49  608.0 m, lane 0.82 m.  Three SHORT early-
         release holds (measured first cluster
         "n46 xy 4.29 -1.09 0.20 1.18", holds < 12 s: the candidates
         vanish / clear the corridor before the 15.0 s limit -- the

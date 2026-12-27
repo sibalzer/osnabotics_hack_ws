@@ -2,7 +2,7 @@
 """3a-v2 red/green tests: the lost-track trigger must require SUSTAINED
 BOTH-SIDES-CLEAR breakthrough evidence.
 
-run_23 (seed 990004, v0.5 3a v1 run) is a TRUE LEFT CURVE: the rows
+run_23 (v0.5 3a v1 run) is a TRUE LEFT CURVE: the rows
 stayed alongside the whole window (L <= 2.03 m, R <= 2.86 m, inside the
 1.0-4.5 m rowok band) although the robot drove laterally off the
 confirmed axis (the v1 log shows the odometry-only trigger firing at
@@ -13,7 +13,7 @@ band edge -- an existing guard threshold, no new parameter) for the
 same 3-frame window: inside the corridor at least one side always
 carries a row return, only a breakthrough into open ground clears both.
 
-run_06 (seed 996006, v0.4 filler series) is the TRUE lost-track: the
+run_06 (v0.4 filler series) is the TRUE lost-track: the
 corridor was confirmed at frame 0 (rowok=1), the robot broke out of
 the rows and both side sectors went clear from frame 11 (dist 16.5:
 L=7.97, R=11.16).  The v2 trigger must fire no earlier than the 3rd
@@ -202,7 +202,7 @@ def _step_guard(c, now, obs, cmd=(3.0, 0.0), pose=(0.0, 1.2), yaw=0.0):
 class StartfixLostV2Test(unittest.TestCase):
     # -- T1: the true curve never triggers ------------------------------
     def test_t1_run23_true_curve_does_not_trigger(self):
-        """run_23 (seed 990004, v1 run): a true left curve.  The rows
+        """run_23 (v1 run): a true left curve.  The rows
         stayed alongside the whole window (L <= 2.03 m, R <= 2.86 m,
         inside the 1.0-4.5 m rowok band) although the robot drove off
         the confirmed axis -- the v1 odometry-only trigger fired (the
@@ -236,7 +236,7 @@ class StartfixLostV2Test(unittest.TestCase):
 
     # -- T2: the true lost-track still triggers, no earlier -------------
     def test_t2_run06_true_lost_still_triggers_no_early(self):
-        """run_06 (seed 996006, v0.4 filler): the TRUE lost-track.  The
+        """run_06 (v0.4 filler): the TRUE lost-track.  The
         v2 trigger must exist and must not fire before the 3rd
         CONSECUTIVE both-sides-clear frame (sustained breakthrough
         evidence): the v1 odometry-only trigger fires ~2 s early, while

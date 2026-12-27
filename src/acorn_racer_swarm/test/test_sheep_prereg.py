@@ -4,7 +4,7 @@ tier-2 removal — case run_32, tier-1-only confirmation.
 
 Provenance
 ----------
-run_32 (seed 996132, track_width 1.05 m, 2 sheep): the 1 Hz controller log
+run_32 (track_width 1.05 m, 2 sheep): the 1 Hz controller log
 (15:02:36.895 / sim 1798210956.9) carries ONE in-band dense cluster:
 
     shc=1 shb=1 shd=n43 c5(43 xy 4.85 -1.08 0.69 1.11)   free=5.5 v=3.00
@@ -320,7 +320,7 @@ class SheepPreregTests(unittest.TestCase):
     # ------------------------------------------------------------------
 
     def test_1_run32_single_frame_prereg_prevents_contact(self):
-        """run_32 (seed 996132): n43 c5(43 xy 4.85 -1.08 0.69 1.11),
+        """run_32: n43 c5(43 xy 4.85 -1.08 0.69 1.11),
         shc=1 shb=1, one 1 Hz sample only; the next samples shc=0 shb=0;
         shw=0; generic law into the contact zone (free 0.5-0.75 m).
 

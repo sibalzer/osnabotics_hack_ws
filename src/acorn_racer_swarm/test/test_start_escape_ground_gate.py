@@ -171,7 +171,7 @@ class StartEscapeGroundGateTest(unittest.TestCase):
 
     # -- 1 ------------------------------------------------------------
     def test_ground_gate_start_phantom_990014(self):
-        """Far-field ground gate fires on the 990014 start phantom wall
+        """Far-field ground gate fires on the recorded start phantom wall
         (local model active where the plane path would keep the wall as
         'obstacles') and the escape drift is suppressed."""
         mount, params = _mount(), _params()
@@ -197,7 +197,7 @@ class StartEscapeGroundGateTest(unittest.TestCase):
     def test_start_gate_no_bilateral_rows_990014_990026_990045_990054(self):
         """While no pose is confirmed (no bilateral rows yet), the start
         gate clamps |k| to the start-gate bound and switches off once the
-        conditions fail.  990026 rows sit outside the |y| <= 2.0 band, so
+        conditions fail.  The recorded wide fixture rows sit outside the |y| <= 2.0 band, so
         rowok is 0 there for the whole replay (never a confirmed pose)."""
         mount, params = _mount(), _params()
         for label in _SEEDS:
@@ -341,7 +341,7 @@ class StartEscapeGroundGateTest(unittest.TestCase):
 
     # -- 5 ------------------------------------------------------------
     def test_four_startbreak_regressions(self):
-        """All seven start-escape runs (4 historical + 3 repro; the 990014
+        """All seven start-escape runs (4 historical + 3 repro; the recorded
         manifest covers run_34 and repro run_04/06/08, identical seed and
         therefore identical start cloud) replay with the logged start
         signature, and the guard suppresses the lateral escape in every
@@ -656,7 +656,7 @@ class StartEscapeGroundGateTest(unittest.TestCase):
         meter value, no seed, no new parameter).
 
         (a) Start region unchanged: on the fresh guard-ON core the far
-        gate still fires on the 990014 t0 phantom wall (gg=1, mr=1) and
+        gate still fires on the recorded t0 phantom wall (gg=1, mr=1) and
         the start gate is active (sg=1).
 
         (b) After start-Done: with ``_seg_start_done`` latched, every
@@ -676,7 +676,7 @@ class StartEscapeGroundGateTest(unittest.TestCase):
             fg.world_to_base(world, [0.0, 0.0, 0.0]), mount)
 
         # (a) start region: far-gate behaviour at the t0 phantom wall
-        # must be unchanged (the 990014 start escape it suppresses).
+        # must be unchanged (the recorded start escape it suppresses).
         c0 = core.ControllerCore(mount, params, start_escape_guard=g)
         c0.process(sensor0, 0.0, pose=p0, path_distance=0.0)
         d0 = c0.last_debug
@@ -771,10 +771,10 @@ class StartEscapeGroundGateTest(unittest.TestCase):
 
     # -- 11 (review F1/F3: natural latch under 10-Hz rowok flicker) --
     def test_natural_latch_10hz_rowok_flicker(self):
-        """Review F1/F3 (48-series v2, 990004): at 10 Hz the rowok
+        """Review F1/F3 (48-series v2): at 10 Hz the rowok
         evidence flickers - bursts of 4-5 samples, then a short
         rowok=0 - so the strict 3.0 s UNBROKEN streak never completes
-        and the latch never fired on 990004 (all seven log windows show
+        and the latch never fired on the recorded run (all seven log windows show
         guard frames far past 20 m, e.g. 90-107 frames per run).  The
         latch must be flicker-tolerant: the corridor counts as tracked
         once rowok has been present for reacquire_window_s in TOTAL
@@ -794,7 +794,7 @@ class StartEscapeGroundGateTest(unittest.TestCase):
 
         def burst_visible(i):
             # 10-Hz flicker stand-in: 5 rowok frames on, 2 off - the
-            # 990004 logs show 4-5 sample bursts at the 1-Hz logging.
+            # recorded logs show 4-5 sample bursts at the 1-Hz logging.
             return (i % 7) < 5
 
         def world_frame(i):

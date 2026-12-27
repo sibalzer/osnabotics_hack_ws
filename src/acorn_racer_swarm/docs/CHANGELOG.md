@@ -8,11 +8,9 @@ Released milestones of the ACORN maize-racer controller. Dates are tag dates (UT
 | v0.3 | `swarm-v0.3-behavior` | 24.12.2026 | State machine in `scripts/behavior.py` (pure refactor); commands and `last_debug` bit-identical to v0.2 (2,564/2,564 capture frames, 1,063/1,063 scene frames). 48-run base mean 366.6 (950 m 317.7, 820 m 380.1, 780 m 421.2, 980 m 347.5). |
 | v0.5 | `swarm-v0.5-process-seams` | 25.12.2026 | Process seams: frozen `Frame` plus perception/planner/behaviour seams, ADR 0003 and `last_free` ownership. Code review without blockers; 22/22 seam tests, legacy and characterization suites green; OFF/ON replay 18/18 with 29,510 frames bit-identical; runtime PASS 0.9958 ≤ 1.0090, guard 2,564/2,564. No own 48-run series. |
 | v0.6 | `swarm-v0.6-startguard` | 25.12.2026 | Start guard and short recovery hold adopted as reference. 48/48 valid runs: mean 433.6 vs v0.4 426.5 (paired +7.1, SE 21.0), 0 start bursts, 0 field exits, 0 triggers in 48 unremarkable runs; penalty 2.31 vs 1.29 (4 sheep contacts vs 2, not attributed to the guard). 18-recording replay, 29,510 frames: commands bit-identical in 17 recordings, differences only `rec_errors_1-09` true breakthrough. Preview images: `docs/screenshots/swarm-v0.6-startguard_*`. |
-| **v0.7** | `swarm-v0.7-sheep-package` (proposed; tag set by Claude) | 27.12.2026 | Sheep package v0.7: pre-alert, timeout stagger, band-edge 3-frame confirm, every-timeout static anchor with stationary-only suppression, trend-keyed release tail; 307/307 offline tests green. 192-track measurement vs v0.6: mean difference +10.2 (SE 3.3), sheep contacts 1 vs 4, hold-sum gate at most one run above 30 s, field exits 0, penalty per run 0.45 vs 0.67. |
+| **v0.7** | `swarm-v0.7-sheep-package` | 27.12.2026 | Sheep package v0.7: pre-alert, timeout stagger, band-edge 3-frame confirm, every-timeout static anchor with stationary-only suppression, trend-keyed release tail; 307/307 offline tests green. 192-track measurement vs v0.6: mean difference +10.2 (SE 3.3), sheep contacts 1 vs 4, hold-sum gate at most one run above 30 s, field exits 0, penalty per run 0.45 vs 0.67. |
 
 ## v0.7 — sheep package (27.12.2026)
-
-**Tag proposal:** `swarm-v0.7-sheep-package` (publication tag set by Claude after review; no local commit hash in these docs).
 
 **Changes**
 

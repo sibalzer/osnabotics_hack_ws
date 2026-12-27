@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Part-A characterization runner.
 
-Pins the behaviour of the pinned 6ac3f0a controller (see COVERAGE.md) and
-runs the six bit-exact checks -- every tool once in PINNED mode (replay of
-the 6ac3f0a harness core) and once in --LIVE mode (replay of the current
-worktree core, i.e. the refactored code):
+Pins the behaviour of the pinned controller (see make_harness.py /
+COVERAGE.md) and runs the six bit-exact checks -- every tool once in
+PINNED mode (replay of the pinned harness core) and once in --LIVE
+mode (replay of the current worktree core, i.e. the refactored code):
 
   v1       replay_reference.py     issued (v, w) commands, 4 captures
   v2       replay_reference_v2.py  per frame: commands + last_debug (keys,
@@ -35,11 +35,11 @@ _HERE = Path(__file__).resolve().parent
 # ---------------------------------------------------------------------------
 
 EXPECTED_HARNESS = {
-    "commit": "6ac3f0a8dcd3361846b12229c0903a2acd0b3b64",
+    "commit": "3e6dae6cc31f883318dfabd3695549422c1a65ee",
     "files": {
-        "scripts/core.py": "ad627f2e1984ec6175f284c58d27cddcd673f8e1",
-        "scripts/behavior.py": "38c6490f015bbcce7b57676830335cffde9d9e10",
-        "scripts/racer.py": "629836a8535f4939abff88b13bdfe4289fbfc36f",
+        "scripts/core.py": "217bcf358ddc1309d1f33ac764e1415750a4eff8",
+        "scripts/behavior.py": "4c166c8a208861907d9884dde26edfedaae040e2",
+        "scripts/racer.py": "edc2df01b395d210f7a7e803bea5109ba258e0ce",
         "test/debug/replay_capture.py": "5e34b6415d01dab953ed3891ad8a9baf12e4b2e2",
     },
 }

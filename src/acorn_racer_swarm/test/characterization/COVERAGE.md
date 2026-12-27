@@ -1,4 +1,4 @@
-# Coverage: what the pinned 6ac3f0a behaviour references pin
+# Coverage: what the pinned 3e6dae6 behaviour references pin
 
 Part-A characterization for the behavior refactor (Part B,
 `scripts/behavior.py`). This document states, per behaviour fact, where it is
@@ -17,19 +17,26 @@ References and tools (this directory):
 
 ## 1. Pinned code
 
-Harness commit `6ac3f0a8dcd3361846b12229c0903a2acd0b3b64` (the sheep-contact
-fix — A1 trigger band 0.85 m, B1 clear 2.5 s + free gate 3.5 m — on top of
-the Part-B behaviour refactor, i.e. the d3aeda6 behaviour as a bit-exact
-extraction into `scripts/behavior.py`, plus the fix), materialized via
-`git show` into `temp/harness/` (never re-generated silently;
-`manifest.txt` + blob SHAs below are checked by
-`test_characterization.py`):
+Harness commit `3e6dae6cc31f883318dfabd3695549422c1a65ee` (the final sheep
+contract: trigger band 1.2 m + tier-1 2-consecutive-frame confirm +
+trend-keyed release tail — fast 0.3 s only when the last two blocking
+sightings show strictly growing |cy| and the last is ≥ 1.0 m, else the
+conservative 2.5 s tail. The single-frame tier-2 latch that 486059d added
+was REMOVED in the 8-recording decision replay: it produced the three
+measured false latches on static bale/wall look-alikes, and the
+odometry-compensated motion-evidence variant separated nothing a missing
+single-frame path does not — see the plan, section 9a) on top of the
+sheep-contact fix (A1 trigger band 0.85 m, B1 clear 2.5 s + free gate 3.5 m)
+and the Part-B behaviour refactor (the d3aeda6 behaviour as a bit-exact
+extraction into `scripts/behavior.py`), materialized via `git show` into
+`temp/harness/` (never re-generated silently; `manifest.txt` + blob SHAs
+below are checked by `test_characterization.py`):
 
 | file | blob SHA-1 |
 |---|---|
-| `scripts/core.py` | `ad627f2e1984ec6175f284c58d27cddcd673f8e1` |
-| `scripts/behavior.py` | `38c6490f015bbcce7b57676830335cffde9d9e10` |
-| `scripts/racer.py` | `629836a8535f4939abff88b13bdfe4289fbfc36f` |
+| `scripts/core.py` | `217bcf358ddc1309d1f33ac764e1415750a4eff8` |
+| `scripts/behavior.py` | `4c166c8a208861907d9884dde26edfedaae040e2` |
+| `scripts/racer.py` | `edc2df01b395d210f7a7e803bea5109ba258e0ce` |
 | `test/debug/replay_capture.py` | `5e34b6415d01dab953ed3891ad8a9baf12e4b2e2` |
 
 The pinned core is post-refactor (`from . import behavior`), so the harness
@@ -37,14 +44,23 @@ pins `behavior.py` as well and `replay_reference.py` loads the harness
 through a synthetic package binding (the same trick the v2 tool uses for
 the live core).
 
+In this (v0.5 process-seam) tree that pin is NOT the live code: the live
+core is the post-seam Frame / perception / planner / behaviour
+decomposition. The `--live` checks below replay the worktree core and must
+stay bit-exact against this pre-seam pin — that equivalence is the
+`wip/sheep-v05` port proof (the pin is the old-architecture final state of
+the sheep contract, `wip/sheep-fix` @ 3e6dae6).
+
 Checks are pure CPython + numpy (no ROS, no Gazebo). Determinism contract:
 `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1` (plus MKL/VECLIB/NUMEXPR forced to
 1 by the tools).
 
 ## 2. Real captures (v2 reference — 2564 frames)
 
-Read-only from `…/test/results/diag_terrain/`; one fresh controller per
-capture, order 900 → 1000 → run07 → run11.
+Read-only from `…/test/results/diag_terrain/`; one fresh controller replays
+all four captures in order 900 → 1000 → run07 → run11 (state carries across
+captures — that is why run11's `shsw` episode counter starts at run07's
+latch count and reads 2 on the run11 wait).
 
 | capture | frames | t range | path end |
 |---|---|---|---|
@@ -57,32 +73,40 @@ Regime pairs per capture (`(entry, issuing)`):
 
 | pair | 900 | 1000 | run07 | run11 | total |
 |---|---|---|---|---|---|
-| `DRIVE / planner_drive` | 216 | 231 | 738 | 530 | 1715 |
+| `DRIVE / planner_drive` | 216 | 231 | 738 | 543 | 1728 |
 | `DRIVE / planner_stop` | — | 56 | 17 | 237 | 310 |
 | `HOLD / hold` | — | 8 | 106 | 154 | 268 |
 | `REVERSE / reverse_run` | 26 | 50 | 18 | 25 | 119 |
-| `SHEEP_WAIT / sheep_wait` | — | — | 79 | 36 | 115 |
+| `SHEEP_WAIT / sheep_wait` | — | — | 79 | 23 | 102 |
 | `REVERSE / reverse_start_stuck` | — | 13 | — | — | 13 |
 | `REVERSE / reverse_start_orbit` | 9 | — | — | — | 9 |
 | `HOLD / hold_start` | — | 2 | 2 | 4 | 8 |
 | `REVERSE / reverse_start_holdend` | — | 2 | 2 | 3 | 7 |
 | **NO_CLOUD** | — | — | — | — | **0** |
 
-(The 900/1000 columns are bit-identical to the pre-fix reference — neither
-track has a sheep. run07/run11 are the two 980 m contact runs: with the
-wider trigger band (A1) the wait now latches, and both waits release via
-the clear 2.5 s + free gate 3.5 m (B1) instead of the 15 s timeout.)
+(900/1000 are bit-identical to the 486059d-era reference — neither track
+has a sheep; 1000's per-frame record additionally carries `shc=1` from frame
+242 on: the isolated n=35 single frame is in-band under the 1.2 m trigger
+band, the confirm streak never reaches 2, no latch. run07: the wait latches
+at frame 227 via the tier-1 2-frame confirm (486059d's tier-2 latch one
+frame earlier, at 226, is gone) and holds frames 227–305; the 486059d second
+episode 395–465 (the f395 single-frame tier-2 latch, n=48) is GONE under
+the final contract — a single frame never latches. run11: the wait holds
+frames 873–895 (486059d's tier-2 latch 8 frames earlier, at 865, is gone)
+and releases via the trend-keyed fast 0.3 s tail — last two blocking
+sightings 1.03 → 1.20 m, strictly growing, last ≥ 1.0 m; run07 releases via
+the conservative 2.5 s tail (last block |cy| 0.84 < 1.0 m). Neither wait
+fires the 15 s timeout.)
 
 Entry transitions (the only inter-entry transitions the captures contain):
 `REVERSE→DRIVE 29`, `DRIVE→REVERSE 22`, `DRIVE→HOLD 8`, `HOLD→REVERSE 7`,
 `DRIVE→SHEEP_WAIT 2`, `SHEEP_WAIT→DRIVE 2`. (Run counts check out: 30
 reverse runs = 22 after DRIVE + 7 after HOLD + 1 that ends its capture
 (1000); 8 hold runs, all after DRIVE; the two sheep waits are run07
-frames 227–305 (79 frames) and run11 frames 873–908 (36) — both release
-via the clear + free gate.)
+frames 227–305 (79 frames) and run11 frames 873–895 (23).)
 
 Run lengths: HOLD 8 runs, 4–58 frames (sum 276); REVERSE 30 runs, 1–11
-(sum 148); SHEEP_WAIT 2 runs (79, 36).
+(sum 148); SHEEP_WAIT 2 runs (79, 23).
 
 `last_debug` key presence over the 2564 frames (21 distinct keys):
 
@@ -104,7 +128,7 @@ therefore chord starts. No `HOLD→DRIVE` transition ⇒ no `hold_cancel`; no
 |---|---|---|
 | `NO_CLOUD` / `_fallback` (empty and all-NaN clouds; `id(last_debug)` rebind ⇒ fallback) | 0 fallback frames | **S9** — 13 fallback frames (empty 1–5, 10–15; NaN 20–21) |
 | `planner_open` (zero-obstacle frame, max-speed drive) | 0 frames | **S9** (10), **S10** (14) |
-| SHEEP_WAIT latch **release via clear** | captures: run07 79 frames (227–305), run11 36 (873–908), both released via the clear + free gate | **S1** — latch (frame 1, `shw`/`shsw` 1) and wait persistence (frames 1–39; the release would land at frame 46, t=4.6 s, outside the 40-frame capture) |
+| SHEEP_WAIT latch **release via clear** | captures: run07 79 frames (227–305, 2.5 s tail), run11 23 (873–895, fast 0.3 s tail) | **S1** — latch (frame 1, `shw`/`shsw` 1) and wait persistence (frames 1–39; the release would land at frame 46, t=4.6 s, outside the 40-frame capture) |
 | SHEEP_WAIT **timeout + cooldown + re-latch** | — | **S2** — timeout at frame 151 (`shc=1`), 8 s trigger cooldown, re-latch at frame 232 (`shsw=2`) |
 | `hold_cancel` (gap opens during hold; planner command handed back, no return) | no HOLD→DRIVE transition | **S10** — frame 25, wall vanishes at t=2.5, cmd `(3.0, 0.0)` |
 | 9 s long hold vs 1.5 s early hold (pd ≥ 100 vs < 100), full stuck/reverse cycle | real (non-convex) geometry in captures | **S3** (long: starts at frames 102/121/141, rn 1/2/3), **S4** (early: frames 27/46, rn 1/2) |
@@ -120,7 +144,7 @@ therefore chord starts. No `HOLD→DRIVE` transition ⇒ no `hold_cancel`; no
 ## 4. Synthetic scenarios (1063 frames)
 
 Double-replay self-check: two replays of the pinned core are record-identical
-(18.6 s / 17.9 s). The key-frame expectations in
+(19.2 s / 18.1 s). The key-frame expectations in
 `synthetic_scenarios.py` are design predictions that were reconciled against
 the pinned code on first generation — the tables in that file document *why*
 each boundary frame lands where it does (float arithmetic on `t = i*0.1`

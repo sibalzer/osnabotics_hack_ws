@@ -181,16 +181,19 @@ S1 = dict(
                         else np.vstack((ground_cloud(), sheep_cloud()))),
     expectations=[
         # frame 0: sheep in the lane -> it IS an obstacle (free 2.65 m,
-        # 0.9 < free < 3.5 -> v = 2.02) but the latch needs 2 streak frames:
+        # 0.9 < free < 3.5 -> v = 2.02) but the latch needs 2 streak
+        # frames (no single-frame tier-2 path exists in the final code --
+        # tier 1 only):
         (0, ("DRIVE", "planner_drive")),
         # frame 1: streak 2 -> latch (shsw 1), wait
         (1, ("SHEEP_WAIT", "sheep_wait")),
         # sheep out of the cloud from t > 2.0; min_hold = 0 so the clear
-        # timer starts at frame 21 (first non-blocking frame).  With the
-        # fixed release delay (2.5 s, plus the free gate which IS open
-        # here: corridor clear -> free 10 m) the release would land at
-        # t = 4.6 s (frame 46), OUTSIDE the 40-frame capture -- the wait
-        # persists to frame 39:
+        # timer starts at frame 21 (first non-blocking frame).  The
+        # release tail is the conservative 2.5 s one: the last two
+        # blocking sightings are both |cy| = 0 (dead centre, no growing
+        # trend).  Plus the free gate which IS open here (corridor clear
+        # -> free 10 m) the release would land at t = 4.6 s (frame 46),
+        # OUTSIDE the 40-frame capture -- the wait persists to frame 39:
         (26, ("SHEEP_WAIT", "sheep_wait")),
         (39, ("SHEEP_WAIT", "sheep_wait")),
     ],
@@ -208,7 +211,10 @@ S2 = dict(
     pose_fn=lambda t: (3.0 * t, 0.0, 0.0),
     cloud_fn=lambda t: np.vstack((ground_cloud(), sheep_cloud())),
     expectations=[
+        # frame 0: in-band, streak 1 (no single-frame tier-2 path exists
+        # in the final code; the wait starts at the tier-1 confirm):
         (0, ("DRIVE", "planner_drive")),
+        # frame 1: streak 2 -> latch, wait starts at t = 0.1
         (1, ("SHEEP_WAIT", "sheep_wait")),
         # blocking the whole time; timeout at waited = 15.0 -> frame 151
         (150, ("SHEEP_WAIT", "sheep_wait")),

@@ -61,6 +61,8 @@ class SwarmRacer(Node):
             sheep_min_height=float(self.declare_parameter("sheep_min_height", 0.55).value),
             sheep_trigger_cooldown=float(self.declare_parameter("sheep_trigger_cooldown", 8.0).value),
             sheep_max_y_span=float(self.declare_parameter("sheep_max_y_span", 1.35).value),
+            sheep_clear_edge=float(self.declare_parameter("sheep_clear_edge", 1.0).value),
+            sheep_clear_time_fast=float(self.declare_parameter("sheep_clear_time_fast", 0.3).value),
             recovery_orbit_window=float(self.declare_parameter("recovery_orbit_window", 3.0).value),
             recovery_orbit_radius=float(self.declare_parameter("recovery_orbit_radius", 1.3).value),
             recovery_stuck_time=float(self.declare_parameter("recovery_stuck_time", 1.2).value),
@@ -75,11 +77,60 @@ class SwarmRacer(Node):
         self.start_escape_guard_enable = bool(
             self.declare_parameter("start_escape_guard_enable",
                                     True).value)
+        # v0.7 default ON: the sheep pre-alert switch (preregistration on
+        # a single dense in-band frame; NOT a ControllerParams field).
+        # The pre-v0.7 candidate default was OFF (bit-identical baseline).
+        # The measurement copy's ON-only ready token is not part of the
+        # production ready line (see below).
+        self.sheep_prereg_enable = bool(
+            self.declare_parameter("sheep_prereg_enable", True).value)
+        # v0.7 default ON: the run_16 re-hold suppression switch (a
+        # candidate that timed out the sheep wait anchors its world spot
+        # and suppresses a second same-spot wait inside the window; NOT a
+        # ControllerParams field; see
+        # behavior._sheep_static_rehold_suppress).  The pre-v0.7 candidate
+        # default was OFF (bit-identical baseline).
+        self.sheep_static_rehold_enable = bool(
+            self.declare_parameter("sheep_static_rehold_enable",
+                                    True).value)
+        self.sheep_static_rehold_window = float(
+            self.declare_parameter("sheep_static_rehold_window",
+                                    90.0).value)
+        self.sheep_static_rehold_radius = float(
+            self.declare_parameter("sheep_static_rehold_radius",
+                                    1.0).value)
+        # v0.7 default ON: the band-edge tier-1 confirm switch (NOT a
+        # ControllerParams field: the pinned characterization asdict block
+        # must not grow; same convention as start_escape_guard_enable).
+        # The pre-v0.7 candidate default was OFF (the legacy two-frame
+        # confirm, bit-identical).
+        self.sheep_edge_confirm_enable = bool(
+            self.declare_parameter("sheep_edge_confirm_enable",
+                                    True).value)
+        # v0.7 default ON: the timeout-stagger switch (Fix C: a timeout
+        # release halves the NEXT wait's limit; the full limit returns on
+        # a normal release or >= sheep_timeout_decay_reset_path m of own
+        # odom since the last hold release; NOT a ControllerParams field;
+        # see behavior._update_sheep_wait).  The pre-v0.7 candidate default
+        # was OFF (bit-identical legacy path).
+        self.sheep_timeout_decay_enable = bool(
+            self.declare_parameter("sheep_timeout_decay_enable",
+                                    True).value)
+        self.sheep_timeout_decay_reset_path = float(
+            self.declare_parameter("sheep_timeout_decay_reset_path",
+                                    20.0).value)
         self.controller = core.ControllerCore(
             self.mount, self.params,
             start_escape_guard=(core.StartEscapeGuard()
                                 if self.start_escape_guard_enable else None),
-            hold_short_enable=True)
+            hold_short_enable=True,
+            sheep_prereg_enable=self.sheep_prereg_enable,
+            sheep_static_rehold_enable=self.sheep_static_rehold_enable,
+            sheep_static_rehold_window=self.sheep_static_rehold_window,
+            sheep_static_rehold_radius=self.sheep_static_rehold_radius,
+            sheep_edge_confirm_enable=self.sheep_edge_confirm_enable,
+            sheep_timeout_decay_enable=self.sheep_timeout_decay_enable,
+            sheep_timeout_decay_reset_path=self.sheep_timeout_decay_reset_path)
 
         # RViz debug visualization (dev only; OFF in every scored run).
         # When OFF no module is imported, no publisher is created and no
@@ -167,6 +218,14 @@ class SwarmRacer(Node):
         # /cmd_vel would ever be published (observed 2026-12-23: single cmd
         # line at dist=0.0, then silence while clouds/odom flowed).
         self.timer = self._create_steady_timer(0.05, self._publish_command)
+        # The production ready line is byte-identical to the pre-v0.7
+        # baseline: the measurement copy's ON-only tokens (sheep_prereg=ON,
+        # sheep_static_rehold=ON, sheep_edge_confirm=ON,
+        # sheep_timeout_decay=ON) served switch-control verification only
+        # and are not part of the production message.  The switch state is
+        # declared above and covered by the v0.7 test pins; the ready line
+        # itself carries no per-switch token in either ON or OFF
+        # configuration.
         self.get_logger().info(
             "Swarm racer ready (speed<=%.2f m/s, lidar range %.1f m, filter %.2f, sheep_wait=%s)"
             % (self.params.max_speed, self.params.max_range,

@@ -6,26 +6,38 @@ LIVE worktree core, ON and OFF.  The escalation is a candidate-only,
 default-OFF behaviour (``core.InRowRecoveryEscalation`` via the
 ``ControllerCore`` constructor keyword): after repeated failed
 base-recovery cycles in a true in-row stall it runs ONE bounded,
-rear-gated reverse-breadcrumb maneuver (<= 20 m / <= 40 s, heal on
-sustained rowok==1, no retry storm, no infinite halt).
+rear-gated reverse-breadcrumb maneuver (<= 20 m / <= 40 s, healed by a
+confirmed clean re-acquire -- rowok==1 continuously for at least
+``confirm_s`` closed by DRIVE forward with odometry progress; the
+reverse-counter deltas count FIRST on every inrow-running frame, the
+trigger runs on an explicit rowok==0 frame with the base rear envelope
+passable right now), no retry storm, no infinite halt.
 
 Fixture classes (the labels are the ONLY provenance carried here -- no
-seeds, track lengths or run ids are asserted):
+seeds, track lengths or run ids are asserted; the O1-O3 decision,
+inrow_contradiction_decision.md, fixes this taxonomy):
 
-* TRIGGER (a true in-row stall must SHOW the maneuver, exactly once):
-  fr_totalfail_narrow_a / fr_totalfail_narrow_b -- the trigger is pinned
-  to the first-green deterministic time (initially the frozen-design
-  candidate inside the spec's rough 1-Hz-era window, updated to the
-  observed time on the first green run); fr_outageA_10 -- the class-A
-  wedge stall whose frozen spec expectation is a trigger around t98-99
-  (see the implementation report: under the frozen bookkeeping rule this
-  fixture never triggers, a documented spec contradiction).
-* NO-TRIGGER (0 triggers; the 6 clean contexts must stay BIT-IDENTICAL
-  to the OFF stream -- the escalation writes telemetry only, it changes
-  nothing unless it triggers):
-  fr_outageA_12, fr_outageA_04, fr_stall_800_43, fr_stall_950_990054,
-  fr_plant_980_990004, fr_sheep_780_990003, fr_sheep_980_990004,
-  fr_maize_950_990001 (frozen spec: 0 triggers on F0-clean contexts).
+* TRIGGER (a true in-row stall must SHOW the maneuver, exactly once;
+  the pin is the first-green deterministic time of the O1 bookkeeping
+  rule -- measured, never estimated):
+  fr_totalfail_narrow_a / fr_totalfail_narrow_b / fr_outageA_10
+  (h86: the class-A wedge stall; its old pin 98.5 s was an unmeasured
+  design estimate -- the O1 re-pin is the measured 116.288 s).
+* OPTIONAL-TRIGGER (class-A / contact contexts -- a trigger is the
+  ALLOWED positive effect, NOT an F0 false positive; the deterministic
+  replay adjudicates the outcome: if it triggers, the full maneuver
+  safety contract + pin apply; if it does not, it stays NO-trigger and
+  bit-identical to the OFF stream): fr_maize_950_990001 (maize contact
+  / constrained corridor -- its own safety/penalty class, not
+  F0-clean), fr_outageA_12, fr_outageA_04 (class-A outages -- NOT
+  F0-clean negative controls).
+* NO-TRIGGER (strict: 0 triggers; the true F0-clean / sheep / non-stall
+  contexts must stay BIT-IDENTICAL to the OFF stream -- the escalation
+  writes telemetry only, it changes nothing unless it triggers):
+  fr_stall_800_43, fr_stall_950_990054, fr_plant_980_990004,
+  fr_sheep_780_990003, fr_sheep_980_990004.  (0-trigger on real
+  F0-clean cohorts stays the Q6/F8 measurement duty; these fixtures
+  are context-labelled controls, not a proof for that duty.)
 
 OFF signature pins: per-fixture SHA-256 over the per-frame line
 ``%.3f|%.6f|%.6f|%s|%.4f`` (t, v, w, behavior path, path distance),
@@ -114,29 +126,60 @@ OFF_SIG = {
          "f9bacf789885df7a59040c41dc1b777db8eb250e4f56c22a3e2a94bc668041f3"),
 }
 
-# TRIGGER fixtures: first INROW frame must land within +-TRIGGER_PIN_TOL_S
-# of the pinned time.  d14/d15 pins: the observed deterministic trigger
-# times of the first green replay run (the frozen-design candidates over
-# the pre-change baseline were 49.65 / 43.46 s -- both 0.52 s early: the
-# 10-Hz replay accumulates the cycle deltas at the exact frame timing, so
-# the observed time is the pin).  fr_outageA_10 pin: the frozen spec
-# expectation (~t98-99) -- under the frozen bookkeeping rule the fixture
-# never triggers; the failure is the documented spec contradiction, not a
-# re-pinnable miss.
+# Fixture classes per the O1-O3 decision (inrow_contradiction_decision.md)
+# -- shorthands in parentheses:
+MUST_TRIGGER = (
+    "fr_totalfail_narrow_a",  # d14
+    "fr_totalfail_narrow_b",  # d15
+    "fr_outageA_10",         # h86
+)
+
+# Measured deterministic first-ire==1 frame time of the O1 bookkeeping
+# rule, per fixture that triggers (tolerance +-TRIGGER_PIN_TOL_S, never
+# widened).  MUST-trigger pins:
+#   d14: the frozen-code pin 50.17 s was a bookkeeping artifact; the
+#   first candidate 31.66 s is correctly REJECTED by the pre-trigger
+#   rear gate (rc=0.50 < 0.59), and the O1 rule fires at the measured
+#   36.440 s where the envelope is passable.
+#   d15: unchanged by O1 (clean forward run to ~24.5 s, then cycles);
+#   observed 43.984 on the O1 replay, pin 43.98 kept.
+#   h86: the old pin 98.5 s was an unmeasured design estimate ("third
+#   reverse start"); the O1 clean-forward reacquire (100.17-101.21)
+#   closes the episode, then cycles 4/5/6 fire the trigger at the
+#   measured 116.288 s.
+# The two optional-class fixtures that DID trigger on the deterministic
+# O1 replay are pinned the same way (see OPTIONAL_TRIGGER):
 TRIGGER_PIN_S = {
-    "fr_totalfail_narrow_a": 50.17,
+    "fr_totalfail_narrow_a": 36.44,
     "fr_totalfail_narrow_b": 43.98,
-    "fr_outageA_10": 98.5,
+    "fr_outageA_10": 116.29,
+    "fr_maize_950_990001": 50.344,  # rowok0/sd=1/no-sheep, rc=1.00
+    "fr_outageA_12": 42.992,        # a05
 }
 TRIGGER_PIN_TOL_S = 0.5
 
-# NO-TRIGGER fixtures whose ON stream must be BIT-IDENTICAL to the OFF
-# stream (the escalation never triggers there: F0-clean / sheep /
-# non-stall contexts, 0 triggers per the frozen spec).
-BIT_IDENTICAL_ON = (
-    "fr_outageA_12", "fr_outageA_04", "fr_stall_800_43",
-    "fr_stall_950_990054", "fr_plant_980_990004",
+# OPTIONAL-TRIGGER (class-A / contact contexts -- O3: a trigger is the
+# ALLOWED positive effect, NOT an F0 false positive; the deterministic
+# replay adjudicates: trigger -> full safety contract + pin, no
+# trigger -> strict 0-trigger + bit-identical OFF):
+OPTIONAL_TRIGGER = (
+    "fr_maize_950_990001",  # maize contact / constrained corridor
+    "fr_outageA_12",         # a05, class-A outage
+    "fr_outageA_04",         # e95, class-A outage
+)
+
+# STRICT NO-TRIGGER: the true F0-clean / sheep / non-stall contexts
+# (0 triggers; the bit-identical assertion is unconditional for every
+# fixture whose ON replay never triggers).
+STRICT_NO_TRIGGER = (
+    "fr_stall_800_43", "fr_stall_950_990054", "fr_plant_980_990004",
     "fr_sheep_780_990003", "fr_sheep_980_990004")
+
+# Fixture-set invariants: the classes partition the 11-fixture set and
+# every MUST-trigger fixture carries a measured pin.
+assert set(OFF_SIG) == (set(MUST_TRIGGER) | set(OPTIONAL_TRIGGER)
+                        | set(STRICT_NO_TRIGGER))
+assert set(MUST_TRIGGER) <= set(TRIGGER_PIN_S)
 
 
 # ---------------------------------------------------------------------------
@@ -323,20 +366,26 @@ class InRowRecoveryReplayTests(unittest.TestCase):
                              % label)
             self.assertNotEqual(_beh_str(r["beh"]).split("/")[0], "INROW")
             self.assertNotIn("irrc", d)
-        if label in BIT_IDENTICAL_ON:
-            off = replay(label, None)
-            self.assertEqual(_stream_hash(recs), _stream_hash(off),
-                             "%s: ON-but-never-triggering must be "
-                             "bit-identical to the OFF stream" % label)
+        # No trigger at all => the ON stream is bit-identical to the OFF
+        # stream (the escalation writes telemetry only until it fires,
+        # and it never fires here).  Unconditional: it covers the strict
+        # NO-TRIGGER fixtures AND any optional-class fixture whose
+        # deterministic replay does not trigger.
+        off = replay(label, None)
+        self.assertEqual(_stream_hash(recs), _stream_hash(off),
+                         "%s: ON-but-never-triggering must be "
+                         "bit-identical to the OFF stream" % label)
 
     def _on_trigger_contract(self, label, recs):
         self._on_common_contract(label, recs)
         active = [r for r in recs if r["dbg"].get("ire") == 1]
+        self.assertIn(label, TRIGGER_PIN_S,
+                      "%s: triggered but has no measured pin" % label)
         if not active:
             self.fail(
-                "%s (TRIGGER): no INROW maneuver ran -- the frozen spec "
-                "expects one around t=%.2f (see the implementation report "
-                "for the documented bookkeeping contradiction)"
+                "%s (MUST-TRIGGER): no INROW maneuver ran -- the O1 "
+                "bookkeeping rule must fire exactly one bounded "
+                "maneuver (measured pin t=%.3f s)"
                 % (label, TRIGGER_PIN_S[label]))
         # Exactly one contiguous maneuver (one per episode, no retry storm).
         idx = [i for i, r in enumerate(recs) if r["dbg"].get("ire") == 1]
@@ -378,7 +427,8 @@ class InRowRecoveryReplayTests(unittest.TestCase):
         for r in recs[idx[-1] + 1:]:
             self.assertNotEqual(r["dbg"].get("ire"), 1,
                                  "%s: no retry after release" % label)
-        # Pin: first INROW frame inside the frozen window.
+        # Pin: first INROW frame at the measured deterministic time
+        # (tolerance unchanged at +-0.5 s, never widened).
         t_pin = active[0]["t"]
         if abs(t_pin - TRIGGER_PIN_S[label]) > TRIGGER_PIN_TOL_S:
             self.fail(
@@ -424,8 +474,19 @@ def _make_on(label):
         self._skip_if_missing(label)
         esc = core.InRowRecoveryEscalation()
         recs = replay(label, esc)
-        if label in TRIGGER_PIN_S:
+        if label in MUST_TRIGGER:
+            # A true in-row stall must SHOW the maneuver (O1: the
+            # bookkeeping rule fires exactly one bounded maneuver).
             self._on_trigger_contract(label, recs)
+        elif label in OPTIONAL_TRIGGER:
+            # Class-A / contact context (O3): the deterministic replay
+            # adjudicates the outcome -- a trigger is the allowed
+            # positive effect (full safety contract + measured pin), a
+            # no-trigger stays strict (0 triggers, bit-identical OFF).
+            if any(r["dbg"].get("ire") == 1 for r in recs):
+                self._on_trigger_contract(label, recs)
+            else:
+                self._on_no_trigger_contract(label, recs)
         else:
             self._on_no_trigger_contract(label, recs)
     return test

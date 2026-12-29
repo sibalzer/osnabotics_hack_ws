@@ -874,19 +874,20 @@ class T7ReplayA05E95(unittest.TestCase):
 
     @staticmethod
     def _eg_frames(rows):
-        return [t for (t, v, w, pose, p, d) in rows
+        return [round(t, 2) for (t, v, w, pose, p, d) in rows
                 if d.get("eg") == 1]
 
     @staticmethod
     def _key_frames(rows, key):
-        return [t for (t, v, w, pose, p, d) in rows if d.get(key) == 1]
+        return [round(t, 2) for (t, v, w, pose, p, d) in rows
+                if d.get(key) == 1]
 
     @staticmethod
     def _ebf_frames(rows):
         """(t, free-length) of the realign arm frames (ebf is a rounded
         free-length float, e.g. 3.0 -- never matched with == 1)."""
-        return [(t, d.get("ebf")) for (t, v, w, pose, p, d) in rows
-                if "ebf" in d]
+        return [(round(t, 2), d.get("ebf"))
+                for (t, v, w, pose, p, d) in rows if "ebf" in d]
 
     @staticmethod
     def _path_frames(rows, entry, issuing):

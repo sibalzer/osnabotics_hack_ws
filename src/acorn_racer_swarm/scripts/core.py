@@ -481,6 +481,22 @@ class ControllerCore:
         self._anchor_static_pos: tuple[float, float, float] | None = None
         self._anchor_static_count = 0
         self._anchor_static_wait_confirmed = False
+        # B1-v2 cumulative event telemetry (ON-only counters: a zero
+        # counter writes no debug key, so the all-OFF stream stays
+        # bit-identical; the event sites write the fresh value on the
+        # event frame itself and behavior_step rewrites it on every
+        # following valid frame; reset() clears all five).  egc:
+        # early-boundary gate events (eg); ebac: realign window arms
+        # (REALIGN/realign_start -- the eb=1 key also marks the hold
+        # frames, so the COUNTER is the arm count); ebcc: realign
+        # window cancels (DRIVE/eb_cancel); shagc: anchor spin-guard
+        # blocks; shasc: anchor confirmations (1 -> 2 timeout
+        # transitions, shas).
+        self._eb_eg_count = 0
+        self._eb_arm_count = 0
+        self._eb_cancel_count = 0
+        self._shag_count = 0
+        self._shas_count = 0
         # NO_CLOUD freeze guard (Bugfix-Paket B1, default OFF; constructor-
         # only switch, NOT a ControllerParams field -- the pinned
         # characterization asdict block must not grow; same convention as
@@ -630,6 +646,12 @@ class ControllerCore:
         # Early-boundary gate state (see __init__).
         self._eb_until = None
         self._eb_kappa = 0.0
+        # B1-v2 cumulative telemetry counters (see __init__).
+        self._eb_eg_count = 0
+        self._eb_arm_count = 0
+        self._eb_cancel_count = 0
+        self._shag_count = 0
+        self._shas_count = 0
         self._gg = 0
         self.last_behavior_path = None
 

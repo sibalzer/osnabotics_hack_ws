@@ -551,8 +551,22 @@ class SwarmRacer(Node):
                          d.get("lost", "-"), d.get("ret", "-"),
                          d.get("cb", "-"), d.get("sd", "-")))
         if self.sheep_anchor_static_enable:
-            extra = (extra + " shas=%s shag=%s"
-                      % (d.get("shas", "-"), d.get("shag", "-")))
+            # B1-v2: the anchor block carries the cumulative counters
+            # (shagc / shasc) after the one-shot tokens; missing values
+            # log as "-" exactly like the one-shot tokens.
+            extra = (extra + " shas=%s shag=%s shagc=%s shasc=%s"
+                      % (d.get("shas", "-"), d.get("shag", "-"),
+                         d.get("shagc", "-"), d.get("shasc", "-")))
+        if self.early_boundary_enable:
+            # B1-v2: the ON-only early-boundary block (one-shot tokens
+            # eg/eb/ebf/ebc + cumulative counters egc/ebac/ebcc),
+            # between the anchor block and the ncf marker.
+            extra = (extra + " eg=%s eb=%s ebf=%s ebc=%s "
+                                 "egc=%s ebac=%s ebcc=%s"
+                      % (d.get("eg", "-"), d.get("eb", "-"),
+                         d.get("ebf", "-"), d.get("ebc", "-"),
+                         d.get("egc", "-"), d.get("ebac", "-"),
+                         d.get("ebcc", "-")))
         if "ncf" in d:
             # NO_CLOUD freeze guard ON: the fresh fallback frame carries
             # the ON-only dropout marker -- append it only then, so every

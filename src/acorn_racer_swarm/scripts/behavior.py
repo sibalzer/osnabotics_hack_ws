@@ -375,6 +375,10 @@ def _maybe_start_escape(
         # is kept (no shag / shagc).
         c._rb_streak = 0
         c.last_debug["shag"] = 1
+        # B1-v2 telemetry: the cumulative spin-guard counter (ON-only,
+        # same rewrite contract as egc).
+        c._shag_count += 1
+        c.last_debug["shagc"] = c._shag_count
         return False
     if c._escape_count >= p.escape_max_repeats:
         # True hard deadlock: no orientation keeps winning, so alternate
@@ -466,6 +470,13 @@ def _start_reverse(
                 kappa_probe = gate.kappa_probe
             free = _eb_arc_free(c, kappa_probe, obstacles, p)
             c.last_debug["eg"] = 1
+            # B1-v2 telemetry: the cumulative gate-event counter
+            # (ON-only; the fresh value is written on the event frame
+            # itself so the last frame of the run carries the full
+            # count, and behavior_step re-writes it on every following
+            # valid frame).
+            c._eb_eg_count += 1
+            c.last_debug["egc"] = c._eb_eg_count
             if free >= gate.realign_min_free_m:
                 # Forward-only bounded realign: re-scan the row arc
                 # slowly instead of backing toward the boundary
@@ -489,6 +500,11 @@ def _start_reverse(
                 c.last_debug["rec"] = 1
                 c.last_debug["eb"] = 1
                 c.last_debug["ebf"] = round(float(free), 2)
+                # B1-v2 telemetry: the cumulative realign-arm counter
+                # counts the realign_start frames ONLY (the eb=1 key
+                # also marks the window's hold frames).
+                c._eb_arm_count += 1
+                c.last_debug["ebac"] = c._eb_arm_count
                 c.last_behavior_path = ("REALIGN", "realign_start")
                 return c.last_command
             # The probe arc is not free enough: fall back to the
@@ -1008,6 +1024,11 @@ def _anchor_static_register_timeout(c: Any, now: float) -> None:
             c._anchor_static_count += 1
             if c._anchor_static_count == 2:
                 c.last_debug["shas"] = 1
+                # B1-v2 telemetry: the cumulative confirmation counter
+                # counts the 1 -> 2 transitions only (ON-only, same
+                # rewrite contract as egc).
+                c._shas_count += 1
+                c.last_debug["shasc"] = c._shas_count
     else:
         c._anchor_static_pos = (ax, ay, now)
         c._anchor_static_count = 1
@@ -1872,6 +1893,24 @@ def behavior_step(
         # wall-clock anchor (behavior._fallback consumes it to shift the
         # frozen timers across dropouts; switch OFF: never written).
         c._ncf_prev_t = now
+    # B1-v2 cumulative event telemetry (ON-only): a zero counter writes
+    # NO key, so the all-OFF stream stays bit-identical.  The event
+    # sites write the fresh value on the event frame itself (the last
+    # frame of the run carries the full count); this top-of-step
+    # rewrite keeps the key visible on every following valid frame
+    # until reset() (the planner rebuilds last_debug, so without it the
+    # key would vanish after the event frame).  Written for the
+    # behaviour layer's own keys, before any regime appends its own.
+    if c._eb_eg_count:
+        c.last_debug["egc"] = c._eb_eg_count
+    if c._eb_arm_count:
+        c.last_debug["ebac"] = c._eb_arm_count
+    if c._eb_cancel_count:
+        c.last_debug["ebcc"] = c._eb_cancel_count
+    if c._shag_count:
+        c.last_debug["shagc"] = c._shag_count
+    if c._shas_count:
+        c.last_debug["shasc"] = c._shas_count
     p = c.params
     gate = c.early_boundary_gate
     hold_cancelled = False
@@ -2011,6 +2050,10 @@ def behavior_step(
                     c._recovery_cooldown_until = now + p.recovery_cooldown
                     c.last_debug["eb"] = 0
                     c.last_debug["ebc"] = 1
+                    # B1-v2 telemetry: the cumulative realign-cancel
+                    # counter (ON-only, same rewrite contract as egc).
+                    c._eb_cancel_count += 1
+                    c.last_debug["ebcc"] = c._eb_cancel_count
                     c.last_behavior_path = ("DRIVE", "eb_cancel")
                     return command
                 c.last_command = (

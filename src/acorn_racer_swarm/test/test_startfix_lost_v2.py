@@ -13,7 +13,7 @@ band edge -- an existing guard threshold, no new parameter) for the
 same 3-frame window: inside the corridor at least one side always
 carries a row return, only a breakthrough into open ground clears both.
 
-run_06 (seed 996006, v0.4 filler series) is the TRUE lost-track: the
+run_06 (seed 900006, v0.4 filler series) is the TRUE lost-track: the
 corridor was confirmed at frame 0 (rowok=1), the robot broke out of
 the rows and both side sectors went clear from frame 11 (dist 16.5:
 L=7.97, R=11.16).  The v2 trigger must fire no earlier than the 3rd
@@ -236,7 +236,7 @@ class StartfixLostV2Test(unittest.TestCase):
 
     # -- T2: the true lost-track still triggers, no earlier -------------
     def test_t2_run06_true_lost_still_triggers_no_early(self):
-        """run_06 (seed 996006, v0.4 filler): the TRUE lost-track.  The
+        """run_06 (seed 900006, v0.4 filler): the TRUE lost-track.  The
         v2 trigger must exist and must not fire before the 3rd
         CONSECUTIVE both-sides-clear frame (sustained breakthrough
         evidence): the v1 odometry-only trigger fires ~2 s early, while

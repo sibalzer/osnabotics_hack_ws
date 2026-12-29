@@ -2,7 +2,7 @@
 """Startfix lost-return red/green tests (plan: test/plans/
 startfix_lost_return_fix.md).
 
-run_06 (srv_filler_v04_rand48_996, seed 996006, score 4.901 m) failed
+run_06 (series_a490d, seed 900006, score 4.901 m) failed
 because the lost-track Guard's bounded response was COMPUTED but never
 SENT: ``behavior._start_escape_guard_step`` returns the guard command,
 ``behavior_step`` returns it, but no guard branch ever writes

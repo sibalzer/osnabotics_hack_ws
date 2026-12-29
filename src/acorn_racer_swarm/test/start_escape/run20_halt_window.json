@@ -1,5 +1,5 @@
 {
- "label": "srv_startbreak48_9375251/run_20",
+ "label": "series_f57bc/run_20",
  "source": "logs/run_20_a1.log",
  "source_sha256": "2300fa1344c08a4163afe563886d274f307eb41cb55321d4f4ce665d85e087c8",
  "note": "Real 48-series window (9375251 guard ON): corridor confirmed (rowok=1 at x=8.84/11.96), curve escape, rowok=0 & free=0.5 thereafter; guard halt (ret=2) from t=1798149190.45 to t=1798149362.04 (span 171.6 s, pose frozen) - effectively permanent.  Context = all log lines before the first ret=2; halt = first 2 + every 15th + last 2 line.  t is the log-seconds timestamp.",

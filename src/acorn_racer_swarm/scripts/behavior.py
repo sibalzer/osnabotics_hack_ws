@@ -643,6 +643,309 @@ def _sheep_edge_confirm_ok(c: Any) -> bool:
 # suppression (the wait latches).
 _SHEEP_STATIC_IDENTITY_EPS = 1e-6
 
+# Rest-object match tolerance (metres), the minimum one-direction
+# retained fraction (current point set vs the anchor-time reference)
+# and the minimum point-count ratio (current cluster size vs the
+# reference) for the WORLD point-set match of the same stationary
+# object (switch ``sheep_static_rehold_rest_enable``, v0.7.1).
+#
+# Tolerance: measured Gazebo lidar noise floor (fr_stall_980_990026
+# stillstand frames, robot pose perfectly frozen, 1.9 s apart):
+# nearest-neighbour point distances p50 9.4 mm, p90 20.1 mm,
+# p95 23.9 mm, p99 33.0 mm, p99.9 103 mm, max 275 mm against the
+# 0.3 m cluster cutoff -- so a 5 cm per-point tolerance keeps ~99 %+
+# of a jittered static box's points matched.
+#
+# Retained fraction (ONE direction: current -> reference): at least
+# 80 % of the CURRENTLY visible points must have a reference point
+# within the tolerance ("everything I see now was there at anchor
+# time").  Robust to the robot's pose: the x >= 1.2 m sensor window
+# only ever clips points OFF the current view, and those clipped
+# points are all present in the reference (measured: f_cur = 1.0 at
+# a 0.115 m approach, 1296 of 1728 points still visible); driving
+# AWAY only loses ~3-4 % to the independent 3 % dropout (measured:
+# f_cur >= 0.96 at -1.19 m).  A sheep shifted off its anchor-time
+# position retains only the positional overlap of the two point
+# clouds (measured: 0.688 at a 0.369 m shift, the (1.16 m span -
+# shift) / span overlap), below the 80 % gate.
+#
+# Count ratio: the retained-fraction direction alone cannot see "a
+# SMALL object sitting on an old look-alike's footprint" -- a real
+# sheep (0.28 x 1.16 m) on the old box (0.57 x 1.16 m) footprint
+# keeps 0.938 of the retained fraction (its points sit ON the box
+# grid) but only 25 % of the box's point count.  The count ratio
+# catches that, and it is pose-robust over every pose the trigger
+# can latch at: a static box loses one of its 12 x-columns per 0.05 m
+# of robot approach through the x >= 1.2 m window (measured minimum
+# 1296/1728 = 0.750 at the fixture equilibrium pose 0.115 m; the
+# window-wide minimum is 0.583; beyond 0.26 m of approach the box
+# leaves the trigger window entirely and no latch can fire); a
+# moving sheep's measured maximum is 0.333 (the re-anchored
+# shifted-sheep case, 144 of 432 points).  0.50 sits between the
+# classes, with the larger margin on the safety side (a moving real
+# sheep must never be suppressed).  Note: the anchor-time DIRECTION
+# of the retained fraction (reference -> current) was TRIED and
+# REJECTED: it measures how much of the anchor-time view is still
+# visible, which is set by the robot's APPROACH, not by the
+# object's motion (measured: a purely static 0.115 m pose shift
+# alone drops it to 0.778, below the 0.80 gate, while the current
+# direction stays 1.0).  Below either gate the candidate is NOT the
+# rest object (the wait latches; safety-first, no new physical
+# motion threshold).
+#
+# v0.7.1 fix2: the shell is DUAL.  The 2.4 cm LATTICE shell (strictly
+# below the 2.5 cm nearest-grid alias of the 0.05/0.075 m point
+# grids) applies when the current cloud carries LATTICE-LOCKED
+# points (see the selection below); otherwise the 5.0 cm JITTER
+# shell applies.  Two measured curves pin the values.  Lattice
+# side: the B3b re-hold unit pins (+0.5 m y-shifted cloud of exact
+# grid points: 6.67 grid steps over the 0.075 m y-grid, so the
+# nearest-grid residual is exactly 2.5 cm) require the lattice
+# shell STRICTLY below 2.5 cm -- at exactly 2.5 cm `dmin <= eps`
+# counts the residual as kept and f_cur becomes 1.0 on
+# rh058/rh050, breaking the same-pose "f_cur ~0.58 must NOT match"
+# pin (and the 0.50 re-hold floor).  At the 2.4 cm lattice shell
+# the 2.5 cm residual falls OUT: rh058 keeps only the unshifted
+# share (f_cur = 334/576 = 0.58 < 0.80 same-pose), while the
+# pose/yaw-shift selection still sees 0.58 >= 0.55 (the re-hold
+# band), rh050 stays 0.50 < 0.55 (the floor), and rot058 (25 deg
+# yaw) keeps ~0.59-0.61 >= 0.55.  Jitter side: the T2 oblique-
+# rotation unit pins (a real Train donor cloud: the jittered
+# kept-point legs must retain EXACTLY the k/N share at the 5 cm
+# shell -- 0.496 / 0.588 / 0.619 for the 321 / 378 / 398 legs --
+# with the floor leg below the 0.55 re-hold band, the boundary leg
+# inside it, and the full jittered donor staying the same
+# stationary object at 19-60 deg) calibrate the jitter shell at
+# 5.0 cm: the twin-jitter 1.414 cm sigma of two independent 1 cm
+# realizations keeps every kept point inside 5 cm with ~10^-4
+# slack, so the jittered kept legs read exactly k/N (the unit
+# asserts it within 1 %).  The B2b documented-limit scene (the
+# continuously identical jittered cloud through the real cluster
+# pipeline -- the in-scene twin-jitter sigma 1.414 cm plus the 3 %
+# dropout and the cell-density thinning, which make the in-scene
+# same-pose fraction far lower than the Gaussian model) only grows
+# looser at 5 cm: the measured in-scene f_cur curve, min over the
+# trigger frames -- 2.4 cm 0.520, 3.4 cm 0.828 (every frame
+# passes), 3.9 cm 0.906 -- so the B2b cloud stays the rest object
+# (exactly one hold, shsx >= 1) with a >= 0.10 margin on the 0.80
+# same-pose gate.  The SELECTION is the lattice-locked atom: a
+# shifted body keeps most of its points at EXACTLY the reference
+# lattice (58 % of rh058's points at zero displacement, the grid
+# offset is a clean 2.5 cm), while a jittered realization keeps
+# only a few % of its points within 0.5 cm of the reference
+# (twin-jitter 1.414 cm sigma); the match takes the tight lattice
+# shell when >= 30 % of the current points sit within the 0.5 cm
+# band of the reference (a lattice-locked point set) and the
+# widened jitter shell otherwise.  The A1b fail-closed frame
+# (+0.5 m shift of the finite box) is unaffected on the match
+# side: its shifted residue sits >= 0.22 m from every reference
+# point (far outside even the 5 cm jitter shell, f_cur = 3/864),
+# and the pin is on the MONITOR's fail-closed leg (n_common = 3 < 5,
+# hood < 2.5 cm -- see ``_SHEEP_STATIC_REST_MOVE_HOOD``).  The
+# taint-protected
+# scenes (B1a/B1c/B2a by growth / entry, A1 by the motion gate)
+# never consult the match once tainted, so the widened shell does
+# not reopen them (the B1d merged cloud at the 23.2 s decision frame
+# is the one scene the widened shell must KEEP matching: measured
+# frac_zero ~ 3.8 % -> jitter shell -> f_cur ~ 0.84 >= 0.80, so the
+# entry / growth taint ON that frame is what blocks the suppression
+# -- see the GROWTH / ENTRY notes below).
+_SHEEP_STATIC_REST_EPS = 0.05
+# Tight lattice shell (strictly below the 2.5 cm nearest-grid alias
+# of the 0.05/0.075 m point grids), selected ONLY when the current
+# cloud carries lattice-locked points (the B3b pins: rh058 f_cur =
+# 0.58 < 0.80 same-pose reject, rh050 f_cur = 0.50 < 0.55 re-hold
+# floor; a wider shell would keep the 2.5 cm alias and reopen the
+# same-pose false accept).
+_SHEEP_STATIC_REST_LATTICE_EPS = 0.024
+# Lattice-locked atom: the band around the reference lattice that
+# only a lattice-locked point set fills (a jittered point sits at
+# most ~6 % within 0.5 cm of its jittered partner), and the share
+# of current points in the band that marks the point set as
+# lattice-locked (58 % on the B3b shifted cloud, ~6 % on the B2b
+# jitter floor: the 30 % threshold sits between with a >= 22 pp
+# margin on both sides).
+_SHEEP_STATIC_REST_LATTICE_BAND = 0.005
+_SHEEP_STATIC_REST_LATTICE_FRAC = 0.30
+# Same-pose retained fraction (pose/yaw shift below the thresholds):
+# preserved from the rest-match base (measured Same-Pose 85 % PASS,
+# moving 0/68; the anchor-direction 0.115 m approach clip keeps the
+# visible subset of a stationary object at >= 0.80 of its points).
+_SHEEP_STATIC_REST_FRACTION_SAME = 0.80
+# Re-hold / oblique retained fraction, selected ONLY on a pose/yaw
+# shift (drive-off re-hold view: realval Re-Hold f_cur p50 = 0.582,
+# Gray p90 = 0.527 -- the LOTO band [0.55, 0.58) keeps >= 50 % of the
+# shifted static re-hold views while rejecting every moving / gray
+# false-accept at its own position-overlap fraction).
+_SHEEP_STATIC_REST_FRACTION_REHOLD = 0.55
+# Minimum point-count ratio current/reference.  Replaces the pre-fix
+# 0.50 exact edge (a 288/576 dropout coin flip decided the B1c scene
+# seed-by-seed): the small-residue moving object on the old footprint
+# keeps only ~25 % of the reference's count, so 0.30 rejects it with
+# a >= 0.05 margin (real Re-Hold ratio p10 = 0.249 sits below the
+# small residue, the LOTO band is [0.30, 0.35]).
+_SHEEP_STATIC_REST_COUNT_LO = 0.30
+# Pose/yaw shift that selects the re-hold fraction over the same-pose
+# one (drive-off re-hold / in-place oblique rotation): >= 0.30 m of
+# own motion or >= 20 deg of yaw change against the anchor stamp.
+_SHEEP_STATIC_REST_SHIFT_X = 0.30
+_SHEEP_STATIC_REST_SHIFT_YAW = math.radians(20.0)
+# Rolling common-point motion monitor (BL-1, slow + fast drift): the
+# oldest world-frame union snapshot (the buffer spans <= 3.5 s) is the
+# baseline; a current point is "common" when its baseline NN sits
+# within the hood (immune to the pose / window clipping that moves
+# the apparent subset).  Three legs decide: fewer than
+# ``_SHEEP_STATIC_REST_MOVE_MIN_COMMON`` common points fails closed
+# to taint (ambiguous, never "static" -- the A1b alias pin); the
+# registered motion detector is the UNION-CENTROID displacement
+# against the baseline (>= ``_SHEEP_STATIC_REST_MOVE_DIST`` for
+# ``_SHEEP_STATIC_REST_MOVE_PERSIST`` consecutive frames); the
+# common-point mean-displacement leg (same budget, same
+# persistence) is inert by construction while partners remain -- the
+# kept points' displacement is bounded by the hood, below the
+# budget.
+#
+# v0.7.1 fix2: the hood tightens from 0.30 m to 2.4 cm, STRICTLY
+# below the 2.5 cm nearest-grid alias of the 0.05/0.075 m point
+# grids (a point shifted by an odd half-pitch sits exactly 2.5 cm
+# from every lattice neighbour -- the B3b +0.5 m y-shift residual).
+# The A1b fail-closed unit pin requires it: its frame B (3 unshifted
+# points + 861 points shifted +0.5 m in y) has the measured NN
+# profile 162 points at exactly 2.5 cm, 18 at 5 cm, the rest
+# >= 12.5 cm, so a hood < 2.5 cm leaves n_common = 3 < 5 ->
+# fail-closed taint, while the previous 8 cm hood kept 183 points
+# (mean 2.7 cm) and the pin stayed untainted.  The hood's in-scene
+# jobs are the fail-closed window and the common-point statistics
+# (the novelty gate's stationary-body precondition); the IN-SCENE
+# A1 drift (all four speeds) is carried by the CENTROID leg, which
+# the hood probes show the other two legs never reach in-scene:
+# the sliding 3.5 s window keeps 29-165 baseline partners (always
+# >= 5, the fail-closed leg inert in-scene) and the kept points'
+# mean displacement plateaus at 1.6-2.0 cm (capped at the hood,
+# never the budget), while the centroid displacement d_c(t) =
+# v (t - 23.2) under the window (capped at 3.5 v = 7 / 17.5 / 35 /
+# 98 cm) crosses the registered 0.06 m worst-case budget of the A1
+# latency arithmetic (plan section 2.2, A1_LATENCY 4.0 / 2.0 / 1.5 /
+# 0.9 s) at ~26.4 / 24.6 / 23.9 / 23.6 s -- inside every deadline
+# (27.2 / 25.2 / 24.7 / 24.1 s = t_move + L(v)) -- and stays above
+# it after the 2nd latch's timeout re-stamp (the centroid keeps the
+# "above" flag, the verified counter never re-arms, the taint is
+# sticky to the capture end, taints[-1] True), pushing the slow
+# speeds' 3rd latch (~L + 15.6 s) past the 40 s capture; the fast
+# speeds' bodies leave the lane-blocking y-band before it.
+_SHEEP_STATIC_REST_MOVE_DIST = 0.06
+_SHEEP_STATIC_REST_MOVE_MAX_T = 3.5
+_SHEEP_STATIC_REST_MOVE_HOOD = 0.024
+_SHEEP_STATIC_REST_MOVE_MIN_COMMON = 5
+_SHEEP_STATIC_REST_MOVE_PERSIST = 2
+# Novelty (BL-2, second body / merged growth): the fraction of
+# current points with NO reference point within the novelty shell
+# (above the stillstand NN p99.9 = 103 mm / 3 % dropout floor) on a
+# quasi-static pose (0.05 m / 2 deg against the previous snapshot --
+# a moving viewpoint legitimately re-sorts the visible subset); two
+# consecutive above-boundary frames taint (one frame of dropout /
+# clutter does not).
+#
+# v0.7.1 fix2 calibration on the measured 0.05 x 0.075 m point grid
+# (the pinned B3c unit scene: the 288-point 0.28 x 1.16 m sheep
+# box, seed 0xC3, a +0.15 m in-x swap of a point subset): the
+# swapped points land three 5 cm grid steps over; a swap into an
+# occupied grid position aliases to 0, an empty destination still
+# keeps the 0.05 m neighbour residual (counted novel by the 4 cm
+# shell), and the rest are fully off-grid -- so the novel share of
+# the swap is seed/geometry dependent, not a fixed ~50 %.  The
+# measured fractions: the 5 % swap is 15/288 = 5.21 % novel, the
+# 15 % swap 26/288 = 9.03 % novel (both pinned by the B3c unit
+# scene).  The gate sits between the two at 8.5 %: it must also
+# stay ABOVE the measured jitter tail of the scene streams --
+# the A1 anchor-sheep jitter frames (seeds 0xA100+i, the
+# 15.2-23.1 s static window) peak at 8.24 % (p99 7.72 %) and the
+# B2b continuously-identical cloud (seed 0xB210, 15.2-30.9 s)
+# peaks at 8.33 % (p99 8.26 %): at 7 % BOTH streams 2-run above
+# the bound (A1 at 22.6/22.7 s, B2b at 17.5 s), which is an early
+# false taint (A1's post-motion 2nd latch then lands inside the
+# 40 s capture) and for B2b a 2nd hold (its pin: exactly ONE
+# full hold, the cloud must stay the rest object).  At 8.5 % no
+# measured stream ever 2-runs above (A1: 0 frames >= 8.5 %; B2b:
+# 0 frames), while the B3c 15 % swap (9.03 %) still taints with a
+# 0.53 pp margin.
+_SHEEP_STATIC_REST_NOV_EPS = 0.04
+_SHEEP_STATIC_REST_NOV_FRAC = 0.085
+_SHEEP_STATIC_REST_NOV_PERSIST = 2
+_SHEEP_STATIC_REST_NOV_POSE_X = 0.05
+_SHEEP_STATIC_REST_NOV_POSE_YAW = math.radians(2.0)
+# Quasi-static precondition of the novelty gate: it judges a
+# SECOND body landing on the rest object, so the retained (common)
+# body must itself be stationary -- the common-point mean
+# displacement (same baseline / hood as the motion gate) below
+# this value, and at least the minimum-common point count
+# available.  A uniformly drifting cloud is NOT a second body:
+# on the measured jitter floor the drift novelty crosses the 8.5 %
+# bound at only ~2 cm of drift (A1 v=0.02 m/s: 2-run at 24.1 s =
+# 1.8 cm in), which would latch the A1 wait 0.3-2.3 s BEFORE the
+# motion gate's registered 0.06 m budget (the crossing resets the
+# verified count) and break the post-motion 2nd-latch exclusion
+# (the 2nd latch at L + 15.6 s must land past the 40 s capture for
+# the slow speeds).  Handing the drifting cloud to the motion gate
+# (0.06 m + 2-frame persistence, the registered "0.06 m worst
+# case") -- verdict AND alarm on the precondition, so the crossing
+# neither taints nor resets the verified count -- keeps every A1
+# speed latching at its budget (L = taint + 0.1, ~26.5 / 24.7 /
+# 24.0 / 23.7) with the slow speeds' 2nd latch past the capture;
+# B3c's swapped points sit on the exact grid with common mean
+# displacement 0, so the unit pin is unaffected.
+_SHEEP_STATIC_REST_NOV_STATIC_MEAN = 0.015
+# Growth (the 0.50 count-edge replacement, anchor-time reference
+# direction): the anchor-near union count >= 1.15 x the reference
+# count taints (the merged box+sheep case 720/576 = 1.25 is rejected
+# with a > 0.10 margin; the stillstand dropout is +/- 3 %).
+#
+# v0.7.1 fix2: persistence 2 -> 1 (the first above-threshold frame
+# taints).  The B1d decision frame (23.2 s, the merged box+sheep
+# cloud back after its 8.1 s absence) PASSES the v2 rest match
+# (frac_zero ~ 3.8 % -> widened 3.9 cm shell -> f_cur ~ 0.84 >=
+# 0.80), so only a taint that is ALREADY True on that frame blocks
+# the suppression (an shsx at 23.2 violates the B1d pin); persist 2
+# would delay the taint to 23.3 s.  B1c / B2a share the structure
+# (8.1 s entry gaps, decision frame 23.2 s).  No scene expects
+# "growth above for a single frame without taint".
+_SHEEP_STATIC_REST_GROWTH_1F = 1.15
+_SHEEP_STATIC_REST_GROWTH_PERSIST = 1
+# Entry (BL-2, re-appearance after an absence): an anchor-near cloud
+# (>= 15 points, below the measured cluster minimum ~29/35 with
+# margin) reappearing after an absence gap > 0.8 s (measured real
+# absence gaps 0.31-0.6 s + 0.2 margin) taints -- the 8 s trigger
+# cooldown / the Test-b entry sit far above it, short dropouts under
+# 0.8 s do not.  v0.7.1 fix2: persistence 2 -> 1, the first present
+# frame after a gap > 0.8 s taints (the gap itself is the confirm;
+# see the GROWTH note -- the B1d/B1c/B2a decision frame at 23.2 s
+# needs the taint set ON that frame).
+_SHEEP_STATIC_REST_ENTRY_GAP = 0.8
+_SHEEP_STATIC_REST_ENTRY_MIN_N = 15
+_SHEEP_STATIC_REST_ENTRY_PERSIST = 1
+# Frame persistence of the suppress gate: >= 3 consecutive verified
+# frames (minimal extra latency after an entry / motion start) plus
+# a >= 0.5 s motion-baseline span in the snapshot history.
+_SHEEP_STATIC_REST_STATIC_PERSIST = 3
+_SHEEP_STATIC_REST_BASELINE_SPAN = 0.5
+# Rolling snapshot history (world-frame anchor-near unions): pruned
+# to the last 3.5 s and capped at 36 snapshots (RAM budget; a 576-pt
+# snapshot is ~14 KB).  v0.7.1 fix2: 32 -> 36.  The cap must not cut
+# the registered 3.5 s span (10 Hz x 3.5 s + 1 = 36): with the old
+# 32-snapshot cap the span shrank to 3.1 s and the motion gate's
+# centroid displacement capped at 3.1 v -- 6.2 cm at the slowest A1
+# speed, only 0.2 cm above the registered 0.06 m budget, so the
+# sticky-taint pin (taints[-1] True) would ride on jitter; at 36 the
+# 3.5 s prune is the binding limit and the centroid caps at 3.5 v =
+# 7 / 17.5 / 35 / 98 cm, above the budget at every A1 speed.
+_SHEEP_STATIC_REST_HIST_MAX_S = 3.5
+_SHEEP_STATIC_REST_HIST_CAP = 36
+# One-direction NN match chunking (the full 1728 x 1728 distance
+# matrix is ~24 MB per copy; the registered budget is 10 MB of
+# high-water RSS growth -- a 128-row chunk keeps the per-chunk
+# temporaries at ~4 MB).
+_SHEEP_STATIC_REST_MATCH_CHUNK = 128
+
 
 def _sheep_world_points(pts: np.ndarray, pose_xy: tuple[float, float],
                         cos_y: float, sin_y: float) -> np.ndarray:
@@ -664,6 +967,500 @@ def _sheep_static_cluster_identical(cur: np.ndarray,
     d2 = np.einsum("ijk,ijk->ij", diff, diff)
     nearest = np.sqrt(d2.min(axis=1))
     return bool(np.all(nearest <= _SHEEP_STATIC_IDENTITY_EPS))
+
+
+def _sheep_static_rest_match_stats(cur: np.ndarray, ref: np.ndarray,
+                                   pose_delta: float = 0.0,
+                                   yaw_delta: float = 0.0
+                                   ) -> tuple[float, float, bool]:
+    """The retained-fraction rest match AS STATS (switch
+    ``sheep_static_rehold_rest_enable``, ON only): one pass over the
+    per-point NN distances returns ``(f_cur, ratio, ok)`` -- the
+    retained fraction of the CURRENT points, the current/reference
+    point-count ratio, and the boolean decision
+    (``_sheep_static_rest_match`` below is the boolean projection).
+
+    At least the selected fraction of the CURRENT points must have a
+    reference point within the rest shell (the retained direction,
+    pose-robust: the sensor window only ever clips points off the
+    current view, and those are all in the reference) AND the
+    current point count at least ``_SHEEP_STATIC_REST_COUNT_LO`` of
+    the reference's (the count gate: a small moving object on an
+    old look-alike's footprint keeps ~0.94 of the retained fraction
+    -- its points sit on the reference grid -- but only ~25 % of the
+    point count, so it latches).  Gate selection: below the
+    pose/yaw-shift thresholds (0.30 m / 20 deg against the anchor
+    stamp) the SAME-pose fraction decides (0.80, preserved); on a
+    shift the RE-HOLD fraction (0.55, the drive-off / oblique
+    re-hold view band) decides.  There is deliberately NO raw upper
+    anchor-time ratio bound (a pose shift may carry a ratio of 3.59
+    on real clouds) -- the rolling window supplies the temporal
+    upper bound instead (motion / novelty / entry gates).
+
+    The shell is DUAL (v0.7.1 fix2): the 5.0 cm JITTER shell by
+    default, tightened to the 2.4 cm LATTICE shell only when the
+    current cloud CARRIES lattice-locked points -- the share of
+    current points within the 0.5 cm
+    ``_SHEEP_STATIC_REST_LATTICE_BAND`` of the reference at or above
+    ``_SHEEP_STATIC_REST_LATTICE_FRAC``.  A lattice-locked point set
+    (a shifted copy of the reference grid) keeps most of its points
+    exactly on the lattice (58 % at zero displacement on the B3b
+    +0.5 m y-shift, whose 2.5 cm nearest-grid residual the tight
+    shell must stay strictly below), while a jittered realization
+    keeps only a few % within the band (twin-jitter 1.414 cm
+    sigma); the 30 % threshold sits between the two with a >= 22 pp
+    margin on both sides.  The per-point NN distances are computed
+    once (chunked, ``_SHEEP_STATIC_REST_MATCH_CHUNK`` rows) and the
+    band fraction and the retained fraction at the selected shell
+    both come off them.  See the constant block above for the
+    measured B2b / B3b / T2 curves that pin the two shells.
+    Conservative safety-first: an empty side marks the candidate as
+    NOT the rest object (the wait latches, never a suppressed
+    unknown).
+    """
+    if cur.size == 0 or ref.size == 0:
+        return 0.0, 0.0, False
+    dmin = _sheep_static_rest_nn_dist(cur, ref)
+    n_cur = int(cur.shape[0])
+    frac_zero = float(np.count_nonzero(
+        dmin <= _SHEEP_STATIC_REST_LATTICE_BAND)) / n_cur
+    eps = (_SHEEP_STATIC_REST_LATTICE_EPS
+           if frac_zero >= _SHEEP_STATIC_REST_LATTICE_FRAC
+           else _SHEEP_STATIC_REST_EPS)
+    f_cur = float(np.count_nonzero(dmin <= eps)) / n_cur
+    ratio = float(n_cur / ref.shape[0])
+    shifted = (pose_delta >= _SHEEP_STATIC_REST_SHIFT_X
+               or abs(yaw_delta) >= _SHEEP_STATIC_REST_SHIFT_YAW)
+    frac = (_SHEEP_STATIC_REST_FRACTION_REHOLD if shifted
+            else _SHEEP_STATIC_REST_FRACTION_SAME)
+    ok = bool(f_cur >= frac and ratio >= _SHEEP_STATIC_REST_COUNT_LO)
+    return f_cur, ratio, ok
+
+
+def _sheep_static_rest_match(cur: np.ndarray, ref: np.ndarray,
+                              pose_delta: float = 0.0,
+                              yaw_delta: float = 0.0) -> bool:
+    """True iff the current cloud is the SAME stationary rest object
+    as the anchor-time reference (the boolean projection of
+    ``_sheep_static_rest_match_stats``; the per-cluster call site of
+    the rest observation -- switch ``sheep_static_rehold_rest_enable``,
+    ON only)."""
+    return _sheep_static_rest_match_stats(
+        cur, ref, pose_delta, yaw_delta)[2]
+
+
+def _sheep_static_rest_nn_dist(cur: np.ndarray, ref: np.ndarray) -> np.ndarray:
+    """Per-current-point nearest-neighbour distance to ``ref`` (m),
+    chunked (``_SHEEP_STATIC_REST_MATCH_CHUNK`` rows at a time; the
+    squared-distance form, no (chunk x ref x 3) diff tensor -- the
+    registered large-cloud benchmark budgets 10 MB of high-water RSS
+    growth)."""
+    n_cur = cur.shape[0]
+    n_ref = ref.shape[0]
+    if n_cur == 0 or n_ref == 0:
+        return np.zeros(n_cur)
+    ref_t = ref.T
+    ref_sq = np.einsum("ij,ij->i", ref, ref)
+    out = np.empty(n_cur)
+    for lo in range(0, n_cur, _SHEEP_STATIC_REST_MATCH_CHUNK):
+        hi = min(lo + _SHEEP_STATIC_REST_MATCH_CHUNK, n_cur)
+        blk = cur[lo:hi]
+        c_sq = np.einsum("ij,ij->i", blk, blk)
+        d2 = c_sq[:, None] + ref_sq[None, :] - 2.0 * (blk @ ref_t)
+        out[lo:hi] = np.sqrt(np.clip(d2, 0.0, None)).min(axis=1)
+    return out
+
+
+def _sheep_wrap_pi(a: float) -> float:
+    """Wrap an angle difference to (-pi, pi]."""
+    return (a + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def _sheep_static_rest_clear_states(c: Any) -> None:
+    """Fail-closed clear of the Fix2 rest lifecycle states (the fifteen
+    pinned states: the monitor-owned rolling counters -- snapshot
+    history, verified frame counter, last-seen bookkeeping, growth
+    persistence, previous-frame cluster / point statistics -- and the
+    suppress telemetry / verdict; the lazy ``_sheep_static_rest_mon``
+    dict dies with them).  Runs ONLY on the anchor-None/expiry paths
+    (the monitor early exits and the rest observation early return):
+    outside a live anchor there is no rest object to verify, so the
+    sticky taint and every counter / snapshot must die with the anchor
+    (a taint set under a dead anchor must not outlive it -- anchor
+    expiry is the one clear the sticky rule allows besides
+    re-verification under a fresh stamp)."""
+    c._sheep_static_rest_taint = None
+    c._sheep_static_rest_anchor_pose = None
+    c._sheep_static_rest_hist = []
+    c._sheep_static_rest_static_frames = 0
+    c._sheep_static_rest_prev_present = False
+    c._sheep_static_rest_seen_t = None
+    c._sheep_static_rest_prev_n = 0
+    c._sheep_static_rest_growth_hits = 0
+    c._sheep_static_rest_prev_cluster_count = 0
+    c._sheep_static_rest_frame_ok = False
+    c._sheep_static_rest_verdict = 0
+    c._sheep_static_rest_f_cur = 0.0
+    c._sheep_static_rest_ratio = 0.0
+    c._sheep_static_rest_ref_n = 0
+    c._sheep_static_rest_cur_n = 0
+    c._sheep_static_rest_mon = None
+
+
+def _sheep_static_rest_monitor(
+    c: Any,
+    trigger: list,
+    now: float,
+    pose_xy: tuple[float, float] | None,
+    pose_yaw: float | None,
+) -> None:
+    """Fix2 rolling motion / entry / novelty / growth / split monitor:
+    the STICKY taint that keeps a non-rest cloud out of the re-hold
+    suppression (``_sheep_static_rest_taint``: None = clean, True =
+    tainted; never False).
+
+    Runs on every frame while the anchor is alive (called from the
+    streak branch AND the non-streak branches of the wait update, so
+    the absence-gap tracking also sees the gap frames).  The rolling
+    state is split: the lazy ``_sheep_static_rest_mon`` dict carries
+    the unpinned bookkeeping (per-gate persistence counters, the
+    previous snapshot pose, the taint's anchor stamp), the pinned
+    rest lifecycle states carry the rest (``_sheep_static_rest_hist``
+    the world-frame snapshot history, pruned to
+    ``_SHEEP_STATIC_REST_HIST_MAX_S`` / capped
+    ``_SHEEP_STATIC_REST_HIST_CAP``; ``_sheep_static_rest_seen_t`` /
+    ``_sheep_static_rest_prev_present`` the entry gate's last-seen
+    bookkeeping; ``_sheep_static_rest_growth_hits`` the growth
+    persistence; ``_sheep_static_rest_static_frames`` the verified
+    counter; ``_sheep_static_rest_prev_cluster_count`` /
+    ``_sheep_static_rest_prev_n`` / ``_sheep_static_rest_frame_ok``
+    the previous-frame statistics).  Gates, all in the world frame of
+    the anchor-near trigger clusters:
+
+    * SPLIT (v0.7.1 fix2): the anchor-near cluster SET changing
+      (previous frame >= 1 cluster, this frame a different count)
+      taints on the first different frame -- a second body landing on
+      the rest object (or one leaving) is not the verified single-
+      cluster rest object (the run_16 moving-sheep counterproof
+      latch driver).  The count is over the anchor-near trigger
+      clusters WITH a point set; a pts-None cluster already failed
+      closed on the leg below.
+    * MOTION (BL-1): the oldest snapshot (span <= 3.5 s) is the
+      baseline; a current point is "common" when its baseline NN sits
+      within the ``_SHEEP_STATIC_REST_MOVE_HOOD`` (2.4 cm, strictly
+      below the 2.5 cm nearest-grid alias -- see the constant).
+      Fewer than ``_SHEEP_STATIC_REST_MOVE_MIN_COMMON`` common points
+      fails closed to taint (ambiguous, never "static", the A1b pin).
+      The registered detector is the UNION-CENTROID displacement
+      against the baseline: >= ``_SHEEP_STATIC_REST_MOVE_DIST`` (the
+      registered 0.06 m worst-case budget of the A1 latency
+      arithmetic) for ``_SHEEP_STATIC_REST_MOVE_PERSIST`` consecutive
+      frames taints (d_c(t) = v (t - t_move) under the sliding
+      window, capped at 3.5 v, inside every A1 deadline); an empty
+      baseline skips the centroid (no baseline centroid to compare
+      against).  The common-point mean-displacement leg (same budget,
+      same persistence) is inert by construction while partners
+      remain: the kept points' displacement is bounded by the hood,
+      below the budget.  A first frame (no older snapshot yet) skips
+      the gate (baseline = itself, verified static).
+    * GROWTH (the 0.50 count-edge replacement): the anchor-near union
+      count >= ``_SHEEP_STATIC_REST_GROWTH_1F`` x the reference count
+      for ``_SHEEP_STATIC_REST_GROWTH_PERSIST`` consecutive frames
+      taints (the merged box+sheep 1.5 x is rejected; the stillstand
+      dropout is +/- 3 %).
+    * ENTRY (BL-2): an anchor-near cloud (>=
+      ``_SHEEP_STATIC_REST_ENTRY_MIN_N`` points) reappearing after an
+      absence gap > ``_SHEEP_STATIC_REST_ENTRY_GAP`` taints on the
+      FIRST present frame (v0.7.1 fix2: 1-frame persistence -- the
+      gap > 0.8 s is already the confirm, a dropout under 0.8 s never
+      taints, and the B1d decision frame at 23.2 s needs the taint
+      set ON that frame).  The first monitored frame does not judge
+      the gap (the absence before the first monitored frame is not
+      observable; last-seen starts there).
+    * NOVELTY (BL-2, second body / merged growth): on a quasi-static
+      pose (<= ``_SHEEP_STATIC_REST_NOV_POSE_X`` m / <=
+      ``_SHEEP_STATIC_REST_NOV_POSE_YAW`` deg against the previous
+      snapshot) AND a stationary retained body (the common-point mean
+      displacement against the shared baseline below
+      ``_SHEEP_STATIC_REST_NOV_STATIC_MEAN`` with at least
+      ``_SHEEP_STATIC_REST_MOVE_MIN_COMMON`` common points), the
+      fraction of current points with NO reference point within
+      ``_SHEEP_STATIC_REST_NOV_EPS`` (above the stillstand NN noise
+      floor) >= ``_SHEEP_STATIC_REST_NOV_FRAC`` (8.5 % -- between the
+      measured jitter tails, A1 8.24 % / B2b 8.33 %, and the B3c 15 %
+      swap's 9.03 %) for ``_SHEEP_STATIC_REST_NOV_PERSIST``
+      consecutive frames taints.  The stationary-body precondition
+      keeps a uniformly drifting cloud out of this gate: on the
+      jitter floor its novelty crosses 8.5 % at only ~2 cm of drift,
+      which would taint before the motion gate's 0.06 m
+      registered budget; such a cloud is owned by MOTION.  The
+      precondition gates the VERDICT and the ALARM: a drift frame
+      with ``nov_above`` on a moving retained body neither taints
+      nor resets the verified count -- the A1 wait must latch at the
+      motion budget, not on the novelty jitter tail, and the
+      re-verification block comes from the centroid leg's "above"
+      at the budget.  A stationary retained body (the B3c pin)
+      alarms and taints as before.  A moving viewpoint re-sorts the
+      visible subset legitimately: the novelty verdict resets (no
+      taint from it).
+    * FAIL-CLOSED (v0.7.1 fix2): an EMPTY anchor-near union (no
+      anchor-near cluster at all this frame) taints -- the absence is
+      ambiguous, never "static" (the A1 fast speeds' drift-out tail
+      and the unit-level empty-cloud pin both fail closed; the
+      pts-None cluster leg below fails closed the same way).
+
+    Taint lifecycle: set by any gate (sticky -- the monitor keeps
+    RUNNING while tainted, so the verification counter stays live),
+    CLEARED only by re-verification:
+    ``_SHEEP_STATIC_REST_STATIC_PERSIST`` consecutive frames with NO
+    gate above threshold AND the anchor newer than the stamp the
+    taint was set under (the cloud proves itself static again, which
+    also re-arms the suppression gate after an anchor re-stamp; the
+    monitor state itself is never reset by the stamp -- the anchor
+    None/expiry paths run ``_sheep_static_rest_clear_states``
+    instead).  Fail-closed: a missing pose (or an anchor-near
+    cluster without a point set, or the empty union above) taints,
+    and a frame is only "verified" when the pose is known, the
+    anchor-near cloud is OBSERVED (union non-empty -- an empty union
+    is no verification at all: the A1 fast speeds drift out of the
+    trigger band and their sticky taint must survive the unobserved
+    tail frames), and every gate either passes or is not applicable.
+    Safety-first: taint blocks the suppression (the wait latches);
+    only a verified static cloud is suppressed.  The sticky taint is
+    likewise the LATCH driver of the rest gate
+    (``_sheep_static_rehold_suppress``): the base single-frame rest-
+    match moving flag must not outrun the rolling motion budget.
+    """
+    anchor = c._sheep_static_anchor
+    if anchor is None:
+        _sheep_static_rest_clear_states(c)
+        return
+    if now - anchor[2] > c._sheep_static_window:
+        _sheep_static_rest_clear_states(c)
+        return
+    # No early exit on a tainted state: the gates (and the rolling
+    # history / verification counter) keep running so the sticky taint
+    # can be CLEARED by re-verification (3 consecutive verified
+    # frames) once the cloud proves itself static again.
+    mon = getattr(c, "_sheep_static_rest_mon", None)
+    if mon is None:
+        mon = {"move_c": 0, "nov_c": 0, "entry_c": 0,
+               "prev_pose": None, "taint_anchor_t": None}
+        c._sheep_static_rest_mon = mon
+    # Fail-closed: no odometry -> no static verdict (taint stays set).
+    if pose_xy is None or pose_yaw is None:
+        if c._sheep_static_rest_taint is not True:
+            mon["taint_anchor_t"] = float(anchor[2])
+        c._sheep_static_rest_taint = True
+        return
+    ax, ay, _t0 = anchor
+    cos_y, sin_y = math.cos(float(pose_yaw)), math.sin(float(pose_yaw))
+    world_pts: list[np.ndarray] = []
+    for cc in trigger:
+        wx = pose_xy[0] + cc["cx"] * cos_y - cc["cy"] * sin_y
+        wy = pose_xy[1] + cc["cx"] * sin_y + cc["cy"] * cos_y
+        if math.hypot(wx - ax, wy - ay) <= c._sheep_static_radius:
+            pts = cc.get("pts")
+            if pts is None:
+                # Unknown point set: fail-closed (never "static").
+                if c._sheep_static_rest_taint is not True:
+                    mon["taint_anchor_t"] = float(anchor[2])
+                c._sheep_static_rest_taint = True
+                return
+            world_pts.append(_sheep_world_points(
+                np.asarray(pts), pose_xy, cos_y, sin_y))
+    union = np.vstack(world_pts) if world_pts else np.empty((0, 3))
+    n = int(union.shape[0])
+    taint = False
+    above = False
+    # --- Split (anchor-near cluster set changed).
+    if (c._sheep_static_rest_prev_cluster_count >= 1
+            and len(world_pts)
+            != c._sheep_static_rest_prev_cluster_count):
+        taint = True
+    # --- Fail-closed: empty anchor-near union (ambiguous, never
+    #     "static").
+    if n == 0:
+        taint = True
+    # --- Entry (re-appearance after an absence gap).
+    if not c._sheep_static_rest_prev_present:
+        # First monitored frame: the absence before this frame is
+        # unknown (the anchor-time gap is not observable from here)
+        # -> no gap verdict, last-seen starts at THIS frame.  In the
+        # live flow the first call coincides with the anchor stamp
+        # (cloud present), so this equals the stamp time; a later
+        # start (unit-level / late enable) must not be read as a gap.
+        c._sheep_static_rest_seen_t = float(now)
+    else:
+        if n >= _SHEEP_STATIC_REST_ENTRY_MIN_N:
+            gap = now - float(c._sheep_static_rest_seen_t)
+            if gap > _SHEEP_STATIC_REST_ENTRY_GAP:
+                mon["entry_c"] = 1
+            elif mon["entry_c"] >= 1:
+                mon["entry_c"] += 1
+            if mon["entry_c"] >= _SHEEP_STATIC_REST_ENTRY_PERSIST:
+                taint = True
+            c._sheep_static_rest_seen_t = float(now)
+        else:
+            mon["entry_c"] = 0          # absent: the gap keeps growing
+    # --- Growth (anchor-time reference direction).
+    ref = c._sheep_static_rest_ref
+    if ref is not None and n >= 1:
+        grow = n >= _SHEEP_STATIC_REST_GROWTH_1F * ref.shape[0]
+        c._sheep_static_rest_growth_hits = (
+            c._sheep_static_rest_growth_hits + 1) if grow else 0
+        if (c._sheep_static_rest_growth_hits
+                >= _SHEEP_STATIC_REST_GROWTH_PERSIST):
+            taint = True
+        if grow:
+            above = True
+    else:
+        c._sheep_static_rest_growth_hits = 0
+    # --- Common-point stats (shared by the motion gate and the
+    #     novelty gate's quasi-static precondition): the oldest
+    #     world-frame snapshot (span <= 3.5 s) is the baseline.
+    hist = c._sheep_static_rest_hist
+    common = None
+    base_pts = None
+    if hist:
+        base_t, base_pts = hist[0]
+        if base_t < now and n >= 1:
+            dd = _sheep_static_rest_nn_dist(union, base_pts)
+            keep = dd <= _SHEEP_STATIC_REST_MOVE_HOOD
+            n_common = int(np.count_nonzero(keep))
+            common = (n_common,
+                      float(dd[keep].mean()) if n_common >= 1 else 0.0)
+    # --- Motion (rolling union vs the oldest snapshot): the
+    #     registered detector is the union-centroid displacement;
+    #     the common-point legs bound it (fail-closed on too few
+    #     partners, mean displacement inert while partners remain --
+    #     see the _SHEEP_STATIC_REST_MOVE_DIST note).
+    move_above = False
+    cent_above = False
+    if common is not None:
+        n_common, mean_common = common
+        if n_common < _SHEEP_STATIC_REST_MOVE_MIN_COMMON:
+            # Ambiguous (few common points): fail-closed taint.
+            taint = True
+        move_above = (mean_common >= _SHEEP_STATIC_REST_MOVE_DIST
+                       if n_common >= _SHEEP_STATIC_REST_MOVE_MIN_COMMON
+                       else False)
+        if base_pts.shape[0] >= 1:
+            # Union-centroid displacement against the baseline
+            # snapshot (world frame, x/y): d_c(t) = v (t - t_move)
+            # under the sliding window, capped at 3.5 v -- the
+            # registered 0.06 m budget of the A1 latency arithmetic.
+            dcent = math.hypot(
+                float(union[:, 0].mean() - base_pts[:, 0].mean()),
+                float(union[:, 1].mean() - base_pts[:, 1].mean()))
+            cent_above = dcent >= _SHEEP_STATIC_REST_MOVE_DIST
+        if move_above or cent_above:
+            mon["move_c"] = (mon["move_c"] + 1)
+        else:
+            mon["move_c"] = 0
+        if mon["move_c"] >= _SHEEP_STATIC_REST_MOVE_PERSIST:
+            taint = True
+        if move_above or cent_above:
+            above = True
+    else:
+        # First frame (no older snapshot yet): baseline = itself
+        # (verified static).
+        mon["move_c"] = 0
+    # --- Novelty (second body / merged growth, quasi-static pose
+    #     on a stationary retained body).
+    if ref is not None and n >= 1:
+        prev_pose = mon["prev_pose"]
+        if prev_pose is None:
+            quasi = True
+        else:
+            dpos = math.hypot(pose_xy[0] - prev_pose[0],
+                               pose_xy[1] - prev_pose[1])
+            dyaw = abs(_sheep_wrap_pi(float(pose_yaw) - prev_pose[2]))
+            quasi = (dpos <= _SHEEP_STATIC_REST_NOV_POSE_X
+                     and dyaw <= _SHEEP_STATIC_REST_NOV_POSE_YAW)
+        if quasi:
+            dref = _sheep_static_rest_nn_dist(union, ref)
+            nov_frac = float(np.count_nonzero(
+                dref > _SHEEP_STATIC_REST_NOV_EPS)) / n
+            nov_above = nov_frac >= _SHEEP_STATIC_REST_NOV_FRAC
+            # The novelty gate judges a SECOND body landing on the
+            # rest object: the retained (common) body must itself be
+            # stationary (mean common-point displacement below the
+            # novelty-static bound, at least the minimum common
+            # count).  A uniformly drifting cloud is owned by the
+            # motion gate's centroid leg at the registered 0.06 m
+            # budget; its jitter-tail novelty crossing (~2 cm of
+            # drift) must not reset the verified count here, or the
+            # A1 wait latches before the slow speeds' post-motion
+            # 2nd-latch exclusion.
+            static_body = (
+                common is not None
+                and common[0] >= _SHEEP_STATIC_REST_MOVE_MIN_COMMON
+                and common[1] < _SHEEP_STATIC_REST_NOV_STATIC_MEAN)
+            if nov_above and static_body:
+                mon["nov_c"] = (mon["nov_c"] + 1)
+                if mon["nov_c"] >= _SHEEP_STATIC_REST_NOV_PERSIST:
+                    taint = True
+                # The alarm rides the stationary-body precondition:
+                # a drifting cloud's jitter-tail novelty must not
+                # reset the verified count (it would latch the A1
+                # wait on the ~2 cm novelty crossing, before the
+                # motion gate's registered 0.06 m budget) -- the
+                # drifting cloud is owned by MOTION (the centroid
+                # leg's "above" blocks re-verification at the
+                # budget).  A stationary retained body (the B3c
+                # pin) still alarms and taints.
+                above = True
+            else:
+                mon["nov_c"] = 0
+        else:
+            mon["nov_c"] = 0
+    else:
+        mon["nov_c"] = 0
+    # --- Taint / verification bookkeeping.  The taint is STICKY: it
+    # clears only after (a) a FRESH timeout anchor re-stamp (the taint
+    # records the anchor it was set under; a taint set under the
+    # current anchor -- e.g. an entry re-appearance during the
+    # cooldown -- must outlive the cooldown and any pre-re-stamp
+    # re-verification) and (b) 3 consecutive verified-static frames
+    # (the minimal extra latency after an entry / motion start).
+    if taint:
+        c._sheep_static_rest_taint = True
+        c._sheep_static_rest_static_frames = 0
+        if mon["taint_anchor_t"] is None:
+            mon["taint_anchor_t"] = float(anchor[2])
+    else:
+        if n >= 1:
+            # Only an OBSERVED cloud can prove the rest object static:
+            # an empty anchor-near union (the body left the trigger
+            # neighbourhood, or the cloud vanished from view) is no
+            # verification at all -- fail-closed: the sticky taint may
+            # not be cleared by unobserved frames (the A1 fast speeds
+            # drift out of the trigger band before the capture end;
+            # their taint must stay True to the end).
+            c._sheep_static_rest_static_frames = (
+                c._sheep_static_rest_static_frames + 1) if not above else 0
+        if (c._sheep_static_rest_static_frames
+                >= _SHEEP_STATIC_REST_STATIC_PERSIST
+                and anchor[2] > (mon["taint_anchor_t"]
+                                if mon["taint_anchor_t"] is not None
+                                else float("-inf"))):
+            # Re-verified static after a fresh re-stamp: the sticky
+            # taint clears (also re-arming the suppression gate).
+            c._sheep_static_rest_taint = None
+    # --- Rolling snapshot history (world-frame anchor-near unions).
+    hist.append((now, union))
+    while hist and now - hist[0][0] > _SHEEP_STATIC_REST_HIST_MAX_S:
+        hist.pop(0)
+    if len(hist) > _SHEEP_STATIC_REST_HIST_CAP:
+        del hist[:len(hist) - _SHEEP_STATIC_REST_HIST_CAP]
+    mon["prev_pose"] = (float(pose_xy[0]), float(pose_xy[1]),
+                        float(pose_yaw))
+    # --- Previous-frame statistics (pinned lifecycle states).
+    c._sheep_static_rest_prev_cluster_count = len(world_pts)
+    c._sheep_static_rest_prev_n = n
+    c._sheep_static_rest_prev_present = True
+    c._sheep_static_rest_frame_ok = bool(n >= 1 and not taint)
 
 
 def _sheep_static_rehold_observe(
@@ -691,6 +1488,13 @@ def _sheep_static_rehold_observe(
     which is why centroid/quantization flicker cannot fake motion.
     """
     if not c._sheep_static_enable:
+        return
+    if c._sheep_static_rest_enable:
+        # v0.7.1 rest-object gate: the "same stationary object" test is
+        # the retained-fraction match against the ANCHOR-TIME reference
+        # (the legacy frame-to-frame identity below runs when it is
+        # off; the two observation states never mix).
+        _sheep_static_rest_observe(c, trigger, now, pose_xy, pose_yaw)
         return
     anchor = c._sheep_static_anchor
     if (anchor is None or pose_xy is None or pose_yaw is None
@@ -732,6 +1536,132 @@ def _sheep_static_rehold_observe(
                 c._sheep_static_obs_moving = True
                 break
     c._sheep_static_obs_pts = cur
+
+
+def _sheep_static_rest_observe(
+    c: Any,
+    trigger: list,
+    now: float,
+    pose_xy: tuple[float, float] | None,
+    pose_yaw: float | None,
+) -> None:
+    """Rest-object observation for the run_16 re-hold gate (switch
+    ``sheep_static_rehold_rest_enable``, ON only -- the legacy identity
+    observation runs when it is off).
+
+    The "same stationary object" test of the re-hold suppression: on
+    every streak-counted trigger frame, match every anchor-near
+    trigger cluster's WORLD point set against the ANCHOR-TIME
+    reference (the blocked cluster's raw points transformed to the
+    world at the last timeout release, ``_sheep_static_rest_ref``) by
+    the one-direction retained fraction plus point-count margin
+    (``_sheep_static_rest_match``: >= 80 % of the current points
+    within the rest shell of the reference at the SAME pose (the
+    5.0 cm jitter shell, tightened to the 2.4 cm lattice shell when
+    the current cloud carries lattice-locked points) -- 55 % on a
+    pose/yaw shift of >= 0.30 m / >= 20 deg against the anchor stamp
+    -- AND the current point count >= 30 % of the reference's).  A
+    jittered static look-alike keeps >= 90 % of
+    its visible points matched at the jitter shell (measured in-
+    scene B2b floor 0.906 min) and >= 58 % of its points at every
+    pose the trigger can latch at (measured Gazebo lidar noise floor
+    plus the x >= 1.2 m window approach clip); a moving sheep either
+    sits on the old footprint with only ~25 % of the reference's
+    point count (its points sit on the reference grid, so the
+    retained fraction alone would pass) or has shifted off it (the
+    retained fraction drops to the positional overlap, measured
+    0.688 at a 0.37 m shift): it marks
+    ``_sheep_static_rest_moving`` and is
+    NOT suppressed -- the wait latches (safety-first, CLAUDE-Vorgabe C:
+    a moving real sheep crossing near a freshly anchored timeout spot
+    must still hold).  The flag's lifecycle mirrors the legacy moving
+    observation: reset on anchor None/expiry (v0.7.1 fix2: an
+    anchor-None/expired observation ALSO runs
+    ``_sheep_static_rest_clear_states`` -- the sticky taint and every
+    rolling counter / snapshot die with the anchor), on every
+    non-trigger frame (the caller), and on every wait release; the
+    REFERENCE itself lives with the anchor (re-stamped on every
+    timeout release, never cleared on a normal release -- it is the
+    anchor's point-set evidence).  Fail-open: no odometry -> no motion
+    verdict this frame (no clear -- the anchor is still alive).
+    Fail-closed (v0.7.1 fix2): a MISSING reference is never adopted
+    from a first sighting (the pre-Fix2 fallback) -- without the
+    anchor-time point set there is nothing to verify against, so the
+    candidate is marked moving (the wait latches; the suppress gate
+    independently refuses to suppress without a reference).  v0.7.1
+    fix2: the re-hold suppression no longer reads this flag as its
+    latch driver -- the sticky taint of the rolling monitor
+    (``_sheep_static_rest_monitor``: motion / fail-closed / entry /
+    novelty / growth / split legs) is the "not the rest object"
+    driver (``_sheep_static_rehold_suppress``), so a first-frame rest-
+    match failure cannot outrun the registered 0.06 m rolling motion
+    budget (the A1 pin: the post-motion wait latches at the budget,
+    and the 2nd post-motion latch lands past the 40 s capture only
+    when the 1st follows the taint).
+    """
+    anchor = c._sheep_static_anchor
+    if anchor is None or now - anchor[2] > c._sheep_static_window:
+        # Anchor gone / expired: no rest object to verify -- the
+        # moving flag resets AND the full rest lifecycle state clears
+        # (the clear helper restores every pinned state to the fresh
+        # value; a taint set under a dead anchor must not outlive it).
+        c._sheep_static_rest_moving = False
+        _sheep_static_rest_clear_states(c)
+        return
+    if pose_xy is None or pose_yaw is None:
+        # Fail-open on missing odometry: no motion verdict this frame.
+        # NO clear -- the anchor is still alive, the states keep their
+        # values (the monitor's own fail-closed taint owns this case).
+        c._sheep_static_rest_moving = False
+        return
+    ax, ay, _t0 = anchor
+    yaw = float(pose_yaw)
+    cos_y, sin_y = math.cos(yaw), math.sin(yaw)
+    cur: list[np.ndarray] = []
+    for cc in trigger:
+        wx = pose_xy[0] + cc["cx"] * cos_y - cc["cy"] * sin_y
+        wy = pose_xy[1] + cc["cx"] * sin_y + cc["cy"] * cos_y
+        if math.hypot(wx - ax, wy - ay) <= c._sheep_static_radius:
+            pts = cc.get("pts")
+            if pts is None:
+                # Unknown point set: conservative safety-first -> NOT
+                # the rest object (never suppress an unverified
+                # candidate).
+                c._sheep_static_rest_moving = True
+                cur.append(np.empty((0, 3)))
+            else:
+                cur.append(_sheep_world_points(
+                    np.asarray(pts), pose_xy, cos_y, sin_y))
+    if not cur:
+        # No anchor-near cluster this frame: nothing to verify.
+        c._sheep_static_rest_moving = False
+        return
+    # Pose / yaw shift against the anchor stamp (the re-hold fraction
+    # selection of the rest-match; the stamp pose is remembered at the
+    # timeout release that stamped the anchor).
+    stamp_pose = getattr(c, "_sheep_static_rest_anchor_pose", None)
+    if stamp_pose is not None:
+        pose_delta = math.hypot(pose_xy[0] - stamp_pose[0],
+                                pose_xy[1] - stamp_pose[1])
+        yaw_delta = _sheep_wrap_pi(float(pose_yaw) - stamp_pose[2])
+    else:
+        pose_delta, yaw_delta = 0.0, 0.0
+    ref = c._sheep_static_rest_ref
+    if ref is None:
+        # Fail-closed (v0.7.1 fix2): a MISSING reference stays missing
+        # (no first-seen adoption -- without the anchor-time point set
+        # there is nothing to verify against): the candidate is marked
+        # moving, the wait latches.
+        c._sheep_static_rest_moving = True
+        return
+    for pts_cur in cur:
+        if not _sheep_static_rest_match(
+                pts_cur, ref, pose_delta, yaw_delta):
+            # NOT the identical rest object (a moving sheep on the old
+            # footprint, a shifted body, or a new object): the wait
+            # latches, never suppressed.
+            c._sheep_static_rest_moving = True
+            break
 
 
 def _sheep_static_rehold_suppress(
@@ -778,10 +1708,102 @@ def _sheep_static_rehold_suppress(
         return False
     if pose_xy is None or pose_yaw is None:
         return False          # fail-open: no odometry, no suppression
-    if c._sheep_static_obs_moving:
-        return False          # moving detection: never suppress
     yaw = float(pose_yaw)
     cos_y, sin_y = math.cos(yaw), math.sin(yaw)
+    if c._sheep_static_rest_enable:
+        # v0.7.1 rest-object gate: the candidate is suppressed only if
+        # it is the identical STATIONARY rest object of the anchor-time
+        # reference -- the rolling monitor's sticky taint and verified
+        # frame counter (motion / fail-closed / entry / novelty /
+        # growth / split legs), a >= 0.5 s baseline span in the
+        # snapshot history, and the per-cluster retained-fraction rest
+        # match (the pose/yaw-shift selection plus the point-count
+        # margin, see _sheep_static_rest_match_stats /
+        # _sheep_static_rest_observe); a moving sheep (any gate
+        # above) is never suppressed: the wait latches (safety-first,
+        # CLAUDE-Vorgabe C).  The base single-frame rest-match moving
+        # flag (_sheep_static_rest_moving) is NOT a driver here -- it
+        # must not outrun the rolling motion budget (in-scene the
+        # rest match fails on the approach clip / pose shift from the
+        # first motion frame, 0.5 s BEFORE the 0.06 m budget taint,
+        # which would pull the 2nd post-motion latch into the 40 s
+        # capture); the rolling gates carry the safety role: the
+        # centroid leg taints a moving body at the registered 0.06 m
+        # budget, the fail-closed legs cover the ambiguous frames,
+        # and entry / novelty / growth / split cover the re-
+        # appearance, second-body, merged-growth, and cluster-set
+        # change cases -- all within the registered detection
+        # budget.  The VERDICT and the gate telemetry (rest_f_cur /
+        # rest_ratio / ref_n / cur_n / rest_verdict, ON-only debug
+        # keys) are written on EVERY rest-branch call (rest switch ON,
+        # anchor alive, pose known): verdict 1 = rest object
+        # (suppressed), 0 = not.
+        stamp_pose = getattr(c, "_sheep_static_rest_anchor_pose", None)
+        if stamp_pose is not None:
+            pose_delta = math.hypot(pose_xy[0] - stamp_pose[0],
+                                    pose_xy[1] - stamp_pose[1])
+            yaw_delta = _sheep_wrap_pi(float(pose_yaw) - stamp_pose[2])
+        else:
+            pose_delta, yaw_delta = 0.0, 0.0
+        ref = c._sheep_static_rest_ref
+        ref_n = int(ref.shape[0]) if ref is not None else 0
+        stats: list[tuple[float, float, int, bool]] = []
+        for cc in trigger:
+            wx = pose_xy[0] + cc["cx"] * cos_y - cc["cy"] * sin_y
+            wy = pose_xy[1] + cc["cx"] * sin_y + cc["cy"] * cos_y
+            if math.hypot(wx - ax, wy - ay) <= c._sheep_static_radius:
+                pts = cc.get("pts")
+                if pts is None:
+                    # Unknown point set: fail-closed (never "the rest
+                    # object").  The monitor's same-frame taint already
+                    # blocks the suppression; this is the redundant
+                    # second door.
+                    stats.append((0.0, 0.0, int(cc.get("n", 0)), False))
+                    continue
+                cur_i = _sheep_world_points(
+                    np.asarray(pts), pose_xy, cos_y, sin_y)
+                if ref is not None:
+                    f_i, r_i, ok_i = _sheep_static_rest_match_stats(
+                        cur_i, ref, pose_delta, yaw_delta)
+                else:
+                    # Fail-closed: without the anchor-time reference
+                    # nothing can be verified (no suppression).
+                    f_i, r_i, ok_i = 0.0, 0.0, False
+                stats.append((f_i, r_i, int(cur_i.shape[0]), ok_i))
+        if stats:
+            f_cur = min(st[0] for st in stats)
+            ratio = min(st[1] for st in stats)
+            cur_n = max(st[2] for st in stats)
+            match_ok = all(st[3] for st in stats)
+        else:
+            # No anchor-near trigger cluster this frame: not the rest
+            # object (nothing to verify against the reference).
+            f_cur, ratio, cur_n, match_ok = 0.0, 0.0, 0, False
+        hist = c._sheep_static_rest_hist
+        span_ok = (len(hist) >= 2
+                   and hist[-1][0] - hist[0][0]
+                   >= _SHEEP_STATIC_REST_BASELINE_SPAN)
+        verdict = int(c._sheep_static_rest_taint is not True
+                      and c._sheep_static_rest_static_frames
+                      >= _SHEEP_STATIC_REST_STATIC_PERSIST
+                      and span_ok and match_ok)
+        c._sheep_static_rest_f_cur = float(f_cur)
+        c._sheep_static_rest_ratio = float(ratio)
+        c._sheep_static_rest_ref_n = ref_n
+        c._sheep_static_rest_cur_n = int(cur_n)
+        c._sheep_static_rest_verdict = verdict
+        c.last_debug["rest_f_cur"] = float(f_cur)
+        c.last_debug["rest_ratio"] = float(ratio)
+        c.last_debug["ref_n"] = ref_n
+        c.last_debug["cur_n"] = int(cur_n)
+        c.last_debug["rest_verdict"] = verdict
+        if verdict != 1:
+            # Not the verified stationary rest object (tainted, not
+            # verified yet, no baseline span, or a rest-match
+            # failure): the wait latches, never suppressed.
+            return False
+    elif c._sheep_static_obs_moving:
+        return False          # moving detection: never suppress
     for cc in trigger:
         wx = pose_xy[0] + cc["cx"] * cos_y - cc["cy"] * sin_y
         wy = pose_xy[1] + cc["cx"] * sin_y + cc["cy"] * cos_y
@@ -836,12 +1858,23 @@ def _update_sheep_wait(
             # object): such a candidate must latch, never be suppressed.
             _sheep_static_rehold_observe(
                 c, trigger, now, pose_xy, pose_yaw)
+            # Fix2 rolling monitor (rest switch ON only): the sticky
+            # motion / entry / novelty / growth taint behind the
+            # re-hold suppression (fail-closed on missing pose / few
+            # common points).
+            if c._sheep_static_rest_enable:
+                _sheep_static_rest_monitor(
+                    c, trigger, now, pose_xy, pose_yaw)
         else:
             c._sheep_streak = 0
             c._sheep_prev_edge_cy = -1.0
             c._sheep_last_edge_cy = -1.0
             c._sheep_static_obs_pts = None
             c._sheep_static_obs_moving = False
+            c._sheep_static_rest_moving = False
+            if c._sheep_static_rest_enable:
+                _sheep_static_rest_monitor(
+                    c, trigger, now, pose_xy, pose_yaw)
         # (The pre-S3 tier-2 single-frame latch is REMOVED in this
         # variant: it is what produced the three measured false latches
         # on static look-alikes.  The tier-1 two-frame confirm is the
@@ -891,6 +1924,13 @@ def _update_sheep_wait(
                 # 15 s timeout, so the staleness is bounded too).
                 top = max(blocking, key=lambda cc: cc["n"])
                 c._sheep_static_block_xy = (top["cx"], top["cy"])
+                if c._sheep_static_rest_enable:
+                    # Rest-reference source (rest switch ON only): the
+                    # raw robot-frame points of the top blocking
+                    # cluster, transformed to the world at the anchor
+                    # stamp below (None until the first waiting frame
+                    # with a blocking cluster, like _block_xy).
+                    c._sheep_static_block_pts = top["pts"]
             waited = (now - c._sheep_wait_start
                       if c._sheep_wait_start is not None else float("inf"))
             timed_out = (
@@ -959,9 +1999,13 @@ def _update_sheep_wait(
                     c._sheep_prev_block_cy = -1.0
                     c._sheep_last_block_cy = 0.0
                     # The moving-detection observation dies with the wait
-                    # (a fresh anchor / cooldown starts a fresh streak).
+                    # (a fresh anchor / cooldown starts a fresh streak);
+                    # the rest-object flag mirrors it.  The rest
+                    # REFERENCE itself lives with the anchor (re-stamped
+                    # below on every timeout release).
                     c._sheep_static_obs_pts = None
                     c._sheep_static_obs_moving = False
+                    c._sheep_static_rest_moving = False
                     # A wait release also disarms any pre-alert (defensive:
                     # the latch already clears it; the switch-OFF state is
                     # None either way).
@@ -1021,13 +2065,43 @@ def _update_sheep_wait(
                                 pose_xy[1] + bx * math.sin(yaw)
                                 + by * math.cos(yaw),
                                 now)
+                            # Fix2: the stamp pose (odometry) of the
+                            # release frame -- the rest-match's
+                            # pose/yaw shift selection baseline
+                            # (same-pose 80 % vs re-hold 55 %
+                            # fraction).
+                            c._sheep_static_rest_anchor_pose = (
+                                float(pose_xy[0]), float(pose_xy[1]),
+                                float(pose_yaw))
+                            if c._sheep_static_rest_enable:
+                                # Rest-object reference: the anchor-time
+                                # WORLD point set of the blocked cluster
+                                # (the raw robot-frame points with the
+                                # same pose transform; None -> the
+                                # observe first-seen fallback and the
+                                # suppress fail-open).  Every timeout
+                                # release re-stamps it (Fix B: the
+                                # reference lives with the anchor).
+                                c._sheep_static_rest_ref = (
+                                    _sheep_world_points(
+                                        np.asarray(
+                                            c._sheep_static_block_pts),
+                                        pose_xy,
+                                        math.cos(yaw), math.sin(yaw))
+                                    if c._sheep_static_block_pts
+                                    is not None
+                                    else None)
                     # A fresh anchor starts a fresh moving-detection
-                    # observation (never compare across anchor changes).
+                    # observation (never compare across anchor changes);
+                    # the rest-object flag mirrors it.
                     c._sheep_static_obs_pts = None
                     c._sheep_static_obs_moving = False
+                    c._sheep_static_rest_moving = False
                     # The anchor transform source dies with the wait
                     # (after the timeout branch has consumed it).
                     c._sheep_static_block_xy = None
+                    if c._sheep_static_rest_enable:
+                        c._sheep_static_block_pts = None
         elif (prereg_on and c._sheep_prereg is None
               and now >= c._sheep_cooldown_until
               and pose_xy is not None and pose_yaw is not None):
@@ -1060,6 +2134,10 @@ def _update_sheep_wait(
         c._sheep_last_edge_cy = -1.0
         c._sheep_static_obs_pts = None
         c._sheep_static_obs_moving = False
+        c._sheep_static_rest_moving = False
+        if c._sheep_static_rest_enable:
+            _sheep_static_rest_monitor(
+                c, trigger, now, pose_xy, pose_yaw)
     c.last_debug["shw"] = int(c._sheep_waiting)
     c.last_debug["shsw"] = c._sheep_noticed
     if (c._sheep_timeout_decay_enable and c._sheep_waiting):

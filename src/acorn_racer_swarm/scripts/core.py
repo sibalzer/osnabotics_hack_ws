@@ -279,6 +279,7 @@ class ControllerCore:
         sheep_static_rehold_enable: bool = False,
         sheep_static_rehold_window: float = 90.0,
         sheep_static_rehold_radius: float = 1.0,
+        sheep_static_rehold_rest_enable: bool = False,
         sheep_edge_confirm_enable: bool = False,
         sheep_timeout_decay_enable: bool = False,
         sheep_timeout_decay_reset_path: float = 20.0,
@@ -353,6 +354,85 @@ class ControllerCore:
         # latches and is never suppressed (safety-first, CLAUDE-Vorgabe C).
         self._sheep_static_obs_pts: list[np.ndarray] | None = None
         self._sheep_static_obs_moving = False
+        # v0.7.1 rest-object re-hold (constructor-only switch, NOT a
+        # ControllerParams field -- the pinned characterization asdict
+        # block must not grow; same convention as
+        # sheep_static_rehold_enable).  The re-hold gate's "same
+        # stationary object" test: every current anchor-near trigger
+        # cluster's WORLD point set vs the anchor-time reference
+        # (_sheep_static_rest_ref, captured from _sheep_static_block_pts
+        # at the timeout release) by one-direction retained fraction
+        # (>= 80 % of the current points within 5 cm of the reference;
+        # pose-robust, see behavior._SHEEP_STATIC_REST_*) plus point
+        # count ratio (>= 50 % of the reference's count; catches a
+        # small moving object sitting on an old look-alike's footprint
+        # -- a real sheep on the old box footprint keeps 0.938 of the
+        # retained fraction but only 25 % of the points).  A jittered
+        # static look-alike keeps ~99 % of its visible points matched
+        # and >= 58 % of its points at every pose the trigger can latch
+        # at (measured Gazebo lidar noise floor plus the x >= 1.2 m
+        # window approach clip) -> suppressed; a moving sheep is
+        # below a gate -> never suppressed (the wait latches,
+        # safety-first).  Default OFF:
+        # the legacy 1e-6 frame-to-frame identity observation runs
+        # (bit-identical); with it on the gate reads only the rest
+        # state (the legacy observation branches out before running).
+        self._sheep_static_rest_enable = bool(
+            sheep_static_rehold_rest_enable)
+        self._sheep_static_rest_ref: np.ndarray | None = None
+        self._sheep_static_rest_moving = False
+        # Fix2 sticky motion / entry / novelty / growth taint
+        # (behavior._sheep_static_rest_monitor; rest switch ON only in
+        # effect): None = clean, True = tainted (never False).  Set by
+        # a gate, sticky until CLEARED by re-verification (3
+        # consecutive verified-static frames -- which also re-arms the
+        # suppression after a fresh timeout anchor re-stamp).
+        self._sheep_static_rest_taint: bool | None = None
+        # Fix2 monitor rolling state (lazy shape, behavior-owned):
+        # snapshot history / last-seen / per-gate persistence counters.
+        self._sheep_static_rest_mon: dict | None = None
+        # Fix2: the odometry pose (x, y, yaw) at the last timeout
+        # anchor stamp -- the rest-match's pose/yaw shift selection
+        # baseline (None until a timeout release stamps an anchor).
+        self._sheep_static_rest_anchor_pose = None
+        # Fix2 rest lifecycle states (the fifteen pinned by the
+        # rehold-calibration contract; ON-only in effect -- cleared
+        # back to these fresh values by
+        # behavior._sheep_static_rest_clear_states on the anchor
+        # None/expiry paths and by reset() below):
+        # the world-frame snapshot history (pruned/capped in the
+        # monitor; empty until the anchor lives),
+        self._sheep_static_rest_hist: list = []
+        # the verified-static frame counter (the suppress gate's
+        # >= 3 consecutive verified frames),
+        self._sheep_static_rest_static_frames = 0
+        # the entry gate's last-seen bookkeeping (False = no present
+        # frame yet: the first monitored frame starts last-seen
+        # unconditionally),
+        self._sheep_static_rest_prev_present = False
+        self._sheep_static_rest_seen_t: float | None = None
+        # the previous frame's anchor-near union point count,
+        self._sheep_static_rest_prev_n = 0
+        # the growth gate's consecutive-above counter,
+        self._sheep_static_rest_growth_hits = 0
+        # the previous frame's anchor-near cluster count (the split
+        # taint's baseline),
+        self._sheep_static_rest_prev_cluster_count = 0
+        # the last judged frame's statistics: frame ok (a present,
+        # untainted union), the suppress verdict (0 = not the rest
+        # object), and the rest-match stats backing it,
+        self._sheep_static_rest_frame_ok = False
+        self._sheep_static_rest_verdict = 0
+        self._sheep_static_rest_f_cur = 0.0
+        self._sheep_static_rest_ratio = 0.0
+        self._sheep_static_rest_ref_n = 0
+        self._sheep_static_rest_cur_n = 0
+        # Raw robot-frame points of the top blocking cluster seen while
+        # waiting: the timeout-release rest-reference transform source
+        # (None until the first waiting frame with a blocking cluster;
+        # written only with the rest switch ON, like the anchor
+        # transform source _sheep_static_block_xy beside it).
+        self._sheep_static_block_pts: np.ndarray | None = None
         # Max |cy| over the trigger clusters of the last (and the one
         # before the last) streak-counted trigger frame -- the "confirm
         # pair" read by the band-edge tier-1 boundary
@@ -494,6 +574,30 @@ class ControllerCore:
         self._sheep_static_block_xy = None
         self._sheep_static_obs_pts = None
         self._sheep_static_obs_moving = False
+        # Rest-object re-hold state (v0.7.1): no reference, not
+        # moving, no remembered blocked point set.
+        self._sheep_static_rest_ref = None
+        self._sheep_static_rest_moving = False
+        self._sheep_static_block_pts = None
+        # Fix2 taint / rolling monitor state / stamp pose: clean.
+        self._sheep_static_rest_taint = None
+        self._sheep_static_rest_mon = None
+        self._sheep_static_rest_anchor_pose = None
+        # Fix2 rest lifecycle states: back at the fresh values (same
+        # contract as behavior._sheep_static_rest_clear_states).
+        self._sheep_static_rest_hist = []
+        self._sheep_static_rest_static_frames = 0
+        self._sheep_static_rest_prev_present = False
+        self._sheep_static_rest_seen_t = None
+        self._sheep_static_rest_prev_n = 0
+        self._sheep_static_rest_growth_hits = 0
+        self._sheep_static_rest_prev_cluster_count = 0
+        self._sheep_static_rest_frame_ok = False
+        self._sheep_static_rest_verdict = 0
+        self._sheep_static_rest_f_cur = 0.0
+        self._sheep_static_rest_ratio = 0.0
+        self._sheep_static_rest_ref_n = 0
+        self._sheep_static_rest_cur_n = 0
         # Blockerfix band-edge confirm-pair state (switch-ON only in effect).
         self._sheep_prev_edge_cy = -1.0
         self._sheep_last_edge_cy = -1.0

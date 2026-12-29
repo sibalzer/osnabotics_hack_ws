@@ -4,7 +4,7 @@
 
 Provenance
 ----------
-run_16 (seed 996009, 720.8 m, width 0.86 m, v0.7 base 682377e, 1 Hz
+run_16 (seed 900009, 720.8 m, width 0.86 m, v0.7 base 682377e, 1 Hz
 controller log ``logs/run_16_a1.log``): the robot meets a STATIC candidate
 (a dense cluster that never leaves the lane) and is held by the sheep wait
 five times in a row at the SAME spot (pose ~ (83, 77) world, cluster at
@@ -146,8 +146,8 @@ N_FRAMES = 1000         # 100 s capture (4 loop periods at 23 s cadence)
 #   seg2: n94-98  c5/c6 (xy 1.49 -0.77 0.57 1.24)
 #   seg3: n80-85  c5     (xy 1.47 -0.66 0.53 1.21)
 #   seg4: n68-74  c5     (xy 1.47 -0.64 0.51 1.22)
-RUN16_BOX = dict(cx=1.49, cy=-0.77, x_span=0.57, y_span=1.24)
-RUN16_BOX_TOL = 0.08    # grid-step tolerance on the reconstruction
+STILLSTAND_BOX = dict(cx=1.49, cy=-0.77, x_span=0.57, y_span=1.24)
+STILLSTAND_BOX_TOL = 0.08    # grid-step tolerance on the reconstruction
 
 
 # ---------------------------------------------------------------------------
@@ -211,13 +211,13 @@ def box_world(wx: float, wy: float, x_span: float,
     return np.concatenate(pts)
 
 
-def run16_statics() -> np.ndarray:
-    """The static world of the run_16 fixture (box + walls + curb)."""
+def stillstand_statics() -> np.ndarray:
+    """The static world of the stillstand fixture (box + walls + curb)."""
     return np.vstack((
         lane_walls_world(),
         curb_world(),
-        box_world(RUN16_BOX["cx"], RUN16_BOX["cy"],
-                  RUN16_BOX["x_span"], RUN16_BOX["y_span"]),
+        box_world(STILLSTAND_BOX["cx"], STILLSTAND_BOX["cy"],
+                  STILLSTAND_BOX["x_span"], STILLSTAND_BOX["y_span"]),
     ))
 
 
@@ -288,7 +288,7 @@ def run_fixture(body_fn, n_frames: int,
         ctrl._sheep_static_anchor = seed_anchor
     pose = np.zeros(3)
     path_distance = 0.0
-    statics = run16_statics() if body_fn is static_body_fn else None
+    statics = stillstand_statics() if body_fn is static_body_fn else None
     records = []
     for i in range(n_frames):
         t = i * DT
@@ -315,7 +315,7 @@ def run_fixture(body_fn, n_frames: int,
 
 def static_body_fn(i: int, t: float, pose: np.ndarray):
     """The run_16 fixture: the measured box, continuously present."""
-    return None  # the box is part of run16_statics()
+    return None  # the box is part of stillstand_statics()
 
 
 # ---------------------------------------------------------------------------
@@ -376,7 +376,7 @@ class SheepStaticReholdTests(unittest.TestCase):
     #     15 s timeout re-holds on the same static candidate
     # ------------------------------------------------------------------
 
-    def test_t1_run16_reproduction_off(self):
+    def test_t1_stillstand_reproduction_off(self):
         recs = run_fixture(static_body_fn, N_FRAMES)
         eps = wait_episodes(recs)
         print("\n=== T1 run_16 reproduction (switch OFF) ===")
@@ -422,11 +422,11 @@ class SheepStaticReholdTests(unittest.TestCase):
                 "centres within 0.3 m); got %s vs %s" % (ref, sig))
         # Geometry guard: the reconstruction must stay in the run_16
         # measured range (a silent fixture drift would vacate the test).
-        self.assertAlmostEqual(ref["cx"], RUN16_BOX["cx"], delta=RUN16_BOX_TOL)
-        self.assertAlmostEqual(ref["cy"], RUN16_BOX["cy"], delta=RUN16_BOX_TOL)
-        self.assertLessEqual(ref["xspan"], RUN16_BOX["x_span"] + RUN16_BOX_TOL)
-        self.assertGreaterEqual(ref["yspan"], RUN16_BOX["y_span"] - RUN16_BOX_TOL)
-        self.assertLessEqual(ref["yspan"], RUN16_BOX["y_span"] + RUN16_BOX_TOL)
+        self.assertAlmostEqual(ref["cx"], STILLSTAND_BOX["cx"], delta=STILLSTAND_BOX_TOL)
+        self.assertAlmostEqual(ref["cy"], STILLSTAND_BOX["cy"], delta=STILLSTAND_BOX_TOL)
+        self.assertLessEqual(ref["xspan"], STILLSTAND_BOX["x_span"] + STILLSTAND_BOX_TOL)
+        self.assertGreaterEqual(ref["yspan"], STILLSTAND_BOX["y_span"] - STILLSTAND_BOX_TOL)
+        self.assertLessEqual(ref["yspan"], STILLSTAND_BOX["y_span"] + STILLSTAND_BOX_TOL)
         # The robot must stay in front of the object (no thread-through):
         # its world x must have crept < 0.5 m over the 100 s capture.
         self.assertLess(recs[-1]["pose"][0], 0.5,
@@ -515,7 +515,7 @@ class SheepStaticReholdTests(unittest.TestCase):
 
     def test_t4_anchor_bounds(self):
         body = static_body_fn  # box present at world (1.49, -0.77)
-        x, y = RUN16_BOX["cx"], RUN16_BOX["cy"]
+        x, y = STILLSTAND_BOX["cx"], STILLSTAND_BOX["cy"]
         window = 90.0
         # (a) STALE anchor at the same spot: the window has expired ->
         # the legacy latch proceeds.

@@ -40,7 +40,7 @@ import behavior  # noqa: E402  (scripts/)
 import fixture_gen as fg  # noqa: E402  (start_escape/)
 
 _DT = 0.1
-_SEEDS = ("990014", "990026", "990045", "990054")
+_CASES = ("case_a", "case_b", "case_c", "case_d")
 
 
 def _mount():
@@ -170,19 +170,19 @@ class StartEscapeGroundGateTest(unittest.TestCase):
         return k0, free_straight, n
 
     # -- 1 ------------------------------------------------------------
-    def test_ground_gate_start_phantom_990014(self):
-        """Far-field ground gate fires on the 990014 start phantom wall
+    def test_ground_gate_start_phantom_case_a(self):
+        """Far-field ground gate fires on the case_a start phantom wall
         (local model active where the plane path would keep the wall as
         'obstacles') and the escape drift is suppressed."""
         mount, params = _mount(), _params()
-        world = fg.make_cloud(_manifest("990014"))
+        world = fg.make_cloud(_manifest("case_a"))
         off = _replay(mount, params, world, _make_core_off, 45)
-        self._assert_t0_signature(mount, params, "990014",
+        self._assert_t0_signature(mount, params, "case_a",
                                    fg.to_sensor_frame(
                                        fg.world_to_base(world, [0.0, 0.0, 0.0]),
                                        mount))
         self.assertGreaterEqual(_y_at(off, 3.0), 0.5,
-                                "baseline 990014 must escape laterally")
+                                "baseline case_a must escape laterally")
         # -- candidate part (red while the guard is absent) -------------
         on = _replay(mount, params, world, _make_core_on, 45)
         d0 = on[0]["debug"]
@@ -194,13 +194,13 @@ class StartEscapeGroundGateTest(unittest.TestCase):
                         "guard must suppress the start escape drift")
 
     # -- 2 ------------------------------------------------------------
-    def test_start_gate_no_bilateral_rows_990014_990026_990045_990054(self):
+    def test_start_gate_no_bilateral_rows_all_cases(self):
         """While no pose is confirmed (no bilateral rows yet), the start
         gate clamps |k| to the start-gate bound and switches off once the
-        conditions fail.  990026 rows sit outside the |y| <= 2.0 band, so
+        conditions fail.  case_b rows sit outside the |y| <= 2.0 band, so
         rowok is 0 there for the whole replay (never a confirmed pose)."""
         mount, params = _mount(), _params()
-        for label in _SEEDS:
+        for label in _CASES:
             world = fg.make_cloud(_manifest(label))
             off = _replay(mount, params, world, _make_core_off, 45)
             self._assert_t0_signature(
@@ -221,10 +221,10 @@ class StartEscapeGroundGateTest(unittest.TestCase):
                                 for fr in on[6:]),
                             "%s: gate must switch off once the window "
                             "conditions fail" % label)
-            if label == "990026":
+            if label == "case_b":
                 self.assertTrue(all(fr["debug"].get("rowok", 1) == 0
                                     for fr in on),
-                                "990026 rows are outside the rowok band; "
+                                "case_b rows are outside the rowok band; "
                                 "rowok must never latch")
 
     # -- 3 ------------------------------------------------------------
@@ -233,7 +233,7 @@ class StartEscapeGroundGateTest(unittest.TestCase):
         3 frames triggers a bounded reverse; removing the deviation inside
         the reacquire window heals the state (rowok + |lat| < 1.0)."""
         mount, params = _mount(), _params()
-        label = "990014"
+        label = "case_a"
         world = fg.make_cloud(_manifest(label))
         off = _replay(mount, params, world, _make_core_off, 31)
         self._assert_t0_signature(
@@ -300,7 +300,7 @@ class StartEscapeGroundGateTest(unittest.TestCase):
         bit-identical to the base behaviour."""
         mount, params = _mount(), _params()
         sensor0 = fg.to_sensor_frame(
-            fg.world_to_base(fg.make_cloud(_manifest("990014")),
+            fg.world_to_base(fg.make_cloud(_manifest("case_a")),
                              [0.0, 0.0, 0.0]), mount)
         empty = np.zeros((0, 3))
         off = core.ControllerCore(mount, params)
@@ -341,19 +341,19 @@ class StartEscapeGroundGateTest(unittest.TestCase):
 
     # -- 5 ------------------------------------------------------------
     def test_four_startbreak_regressions(self):
-        """All seven start-escape runs (4 historical + 3 repro; the 990014
+        """All seven start-escape runs (4 historical + 3 repro; the case_a
         manifest covers run_34 and repro run_04/06/08, identical seed and
         therefore identical start cloud) replay with the logged start
         signature, and the guard suppresses the lateral escape in every
         one of them."""
         mount, params = _mount(), _params()
         runs = []
-        for label in _SEEDS:
+        for label in _CASES:
             runs.extend(_manifest(label)["runs"])
         self.assertEqual(len(runs), 7,
                          "the fixtures must cover the seven runs "
                          "(4 historical + 3 repro)")
-        for label in _SEEDS:
+        for label in _CASES:
             m = _manifest(label)
             world = fg.make_cloud(m)
             off = _replay(mount, params, world, _make_core_off, 40)
@@ -656,7 +656,7 @@ class StartEscapeGroundGateTest(unittest.TestCase):
         meter value, no seed, no new parameter).
 
         (a) Start region unchanged: on the fresh guard-ON core the far
-        gate still fires on the 990014 t0 phantom wall (gg=1, mr=1) and
+        gate still fires on the case_a t0 phantom wall (gg=1, mr=1) and
         the start gate is active (sg=1).
 
         (b) After start-Done: with ``_seg_start_done`` latched, every
@@ -670,13 +670,13 @@ class StartEscapeGroundGateTest(unittest.TestCase):
         rowok live, lost=0, ret=-1)."""
         mount, params = _mount(), _params()
         g = core.StartEscapeGuard()
-        world = fg.make_cloud(_manifest("990014"))
+        world = fg.make_cloud(_manifest("case_a"))
         p0 = np.array([0.0, 0.0, 0.0])
         sensor0 = fg.to_sensor_frame(
             fg.world_to_base(world, [0.0, 0.0, 0.0]), mount)
 
         # (a) start region: far-gate behaviour at the t0 phantom wall
-        # must be unchanged (the 990014 start escape it suppresses).
+        # must be unchanged (the case_a start escape it suppresses).
         c0 = core.ControllerCore(mount, params, start_escape_guard=g)
         c0.process(sensor0, 0.0, pose=p0, path_distance=0.0)
         d0 = c0.last_debug

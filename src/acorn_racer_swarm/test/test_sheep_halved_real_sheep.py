@@ -37,7 +37,7 @@ switches are ON:
 
 Scene (closed 10 Hz loop, pose integrated from the ISSUED command,
 clouds in world coordinates -- same driver as
-``test_sheep_timeout_decay.py`` / ``test_sheep_package_v07_replay.py``):
+``test_sheep_timeout_decay.py`` / ``test_sheep_package_replay.py``):
 
     Halt 1: a full-lane STATIC look-alike (run_16/run_71-style in-lane
             box 0.57 x 1.24 m at world x = 1.49, centred on the lane)

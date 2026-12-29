@@ -99,6 +99,19 @@ class SwarmRacer(Node):
         self.sheep_static_rehold_radius = float(
             self.declare_parameter("sheep_static_rehold_radius",
                                     1.0).value)
+        # v0.7 default ON: the run_16 pre-hold rest-match switch (when
+        # the re-hold latch would fire, the object's world point set is
+        # matched against the anchored blocking cluster's world point
+        # set by one-direction retained fraction (>= 80 % of the
+        # current points within 5 cm of the reference; robust to the
+        # robot's pose) plus point count ratio (>= 50 % of the
+        # reference's count); a same-spot static look-alike suppresses,
+        # a moving sheep re-latches; NOT a ControllerParams field; the
+        # pre-v0.7 candidate default was OFF (the legacy 1e-6 m
+        # world-point identity, bit-identical)).
+        self.sheep_static_rehold_rest_enable = bool(
+            self.declare_parameter("sheep_static_rehold_rest_enable",
+                                    True).value)
         # v0.7 default ON: the band-edge tier-1 confirm switch (NOT a
         # ControllerParams field: the pinned characterization asdict block
         # must not grow; same convention as start_escape_guard_enable).
@@ -128,6 +141,7 @@ class SwarmRacer(Node):
             sheep_static_rehold_enable=self.sheep_static_rehold_enable,
             sheep_static_rehold_window=self.sheep_static_rehold_window,
             sheep_static_rehold_radius=self.sheep_static_rehold_radius,
+            sheep_static_rehold_rest_enable=self.sheep_static_rehold_rest_enable,
             sheep_edge_confirm_enable=self.sheep_edge_confirm_enable,
             sheep_timeout_decay_enable=self.sheep_timeout_decay_enable,
             sheep_timeout_decay_reset_path=self.sheep_timeout_decay_reset_path)

@@ -264,7 +264,7 @@ def run_scene(scene: dict, n_frames: int,
 
 # D1 / D4: the run_16 spot (the proven 4-loop fixture of
 # test_sheep_static_rehold.py): box + walls + curb.
-RUN16_SCENE = dict(
+STILLSTAND_SCENE = dict(
     lane_half=LANE_HALF,
     boxes=[dict(cx=1.49, cy=-0.77, xs=0.57, ys=1.24, t0=NEG_INF,
                 t1=float("inf"))],
@@ -330,7 +330,7 @@ class SheepTimeoutDecayTests(unittest.TestCase):
     # ------------------------------------------------------------------
 
     def test_01_d1_off_control_full_second_hold(self):
-        recs = run_scene(RUN16_SCENE, 400)
+        recs = run_scene(STILLSTAND_SCENE, 400)
         eps = completed_episodes(recs)
         print("\n=== D1-OFF run_16 fixture (plain constructor) ===")
         for start, end, shsw in eps:
@@ -343,7 +343,7 @@ class SheepTimeoutDecayTests(unittest.TestCase):
             "least twice (no stagger on the base); episodes=%s" % eps)
 
     def test_02_d1_decay_on_halved_reholds(self):
-        recs = run_scene(RUN16_SCENE, 550, switches=DECAY_SW)
+        recs = run_scene(STILLSTAND_SCENE, 550, switches=DECAY_SW)
         eps = completed_episodes(recs)
         print("\n=== D1 decay ON (run_16 fixture) ===")
         for start, end, shsw in eps:
@@ -625,7 +625,7 @@ class SheepTimeoutDecayTests(unittest.TestCase):
     def test_06_d4_off_bit_identical_reference(self):
         # Plain constructor, run_16 fixture, 400 frames: the legacy
         # path, and no ON-only debug key may appear.
-        recs = run_scene(RUN16_SCENE, 400)
+        recs = run_scene(STILLSTAND_SCENE, 400)
         for r in recs:
             for key in ("shdh", "shsx", "shpr"):
                 self.assertNotIn(
@@ -649,7 +649,7 @@ class SheepTimeoutDecayTests(unittest.TestCase):
             sheep_timeout_decay_enable=False,
             sheep_timeout_decay_reset_path=20.0,
         )
-        recs = run_scene(RUN16_SCENE, 400, switches=switches)
+        recs = run_scene(STILLSTAND_SCENE, 400, switches=switches)
         self._compare_to_off_reference(recs, "D4-explicit-off")
         print("\n=== D4 explicit-all-OFF constructor == base reference: "
               "OK (400 frames) ===")

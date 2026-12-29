@@ -26,7 +26,7 @@ is False there).
 
 Scene (closed 10 Hz loop; pose integrated from the ISSUED command,
 world-coordinate point clouds -- same driver as
-``test_sheep_timeout_decay.py`` / ``test_sheep_package_v07_replay.py``;
+``test_sheep_timeout_decay.py`` / ``test_sheep_package_replay.py``;
 the measurement-copy switch set ON: prereg + static re-hold + edge
 gate + timeout stagger):
 

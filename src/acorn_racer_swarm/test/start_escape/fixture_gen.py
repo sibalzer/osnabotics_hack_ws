@@ -3,7 +3,7 @@
 regression tests (see ``test/plans/start_escape_ground_gate.md``).
 
 No raw lidar captures exist for the four historical start escapes, so each
-manifest in ``test/start_escape/manifest_<seed>.json`` describes a compact,
+manifest in ``test/start_escape/manifest_<case>.json`` describes a compact,
 seeded point cloud that reproduces the logged start-frame signatures
 (``k0`` escape arc, straight free length, L/R gantry distances, ``lgs``,
 obstacle count).  This module is test-only: nothing here is imported by the
@@ -111,8 +111,11 @@ def make_cloud(manifest: dict) -> np.ndarray:
     geo = manifest["geometry"]
     cloud = manifest["cloud"]
     label = manifest["label"]
+    # The noise key is kept separate from the (neutral) case label so the
+    # generated cloud stays bit-identical to the original fixture.
+    rng_key = manifest.get("fixture_rng_label", label)
     rng = np.random.default_rng(
-        int.from_bytes(hashlib.sha256(label.encode("utf-8")).digest()[:8],
+        int.from_bytes(hashlib.sha256(rng_key.encode("utf-8")).digest()[:8],
                        "big"))
     phase = float(rng.uniform(0.0, 2.0 * math.pi))
 

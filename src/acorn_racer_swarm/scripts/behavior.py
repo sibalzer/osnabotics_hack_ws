@@ -260,6 +260,17 @@ def _maybe_start_escape(
     if not (p.escape_enable and c._rb_streak >= p.escape_after_rb):
         return False
     left, right = rotational_clearances(obstacles, p)
+    if (getattr(c, "_anchor_static_enable", False)
+            and min(left, right) < ANCHOR_STATIC_SPIN_GUARD_M):
+        # Anchor-static spin guard (Class-B, switch ON only): both side
+        # sectors too tight for a bounded in-place spin -> never start
+        # the spin (it would sweep into the wall before it can clear the
+        # sector).  Fail-open: the streak (already incremented above) is
+        # dropped back to 0 and the caller's legacy abort + recovery
+        # cooldown stay in effect; one-shot shag telemetry token.
+        c._rb_streak = 0
+        c.last_debug["shag"] = 1
+        return False
     if c._escape_count >= p.escape_max_repeats:
         # True hard deadlock: no orientation keeps winning, so alternate
         # the spin direction every cycle instead of chasing the same
@@ -595,6 +606,14 @@ SHEEP_PREREG_FRAMES = 20
 #: ``sheep_timeout_decay_reset_path`` constructor kwarg (see
 #: core.ControllerCore).
 SHEEP_TIMEOUT_DECAY_RESET_M = 20.0
+#: anchor-static spin guard (Class-B, switch ``sheep_anchor_static_enable``,
+#: default OFF = inert): minimum of BOTH side-sector clearances below
+#: which an in-place spin escape never starts (fail-open to the caller's
+#: legacy abort + recovery cooldown).  0.7 m sits in the measured
+#: Scene-A clearance band (tight side 0.60 m vs open side 12 m; a spin
+#: started in a 0.6 m sector sweeps into the wall before it can clear
+#: the sector) -- see the spin-guard unit test (S6).
+ANCHOR_STATIC_SPIN_GUARD_M = 0.7
 
 
 def _sheep_edge_confirm_ok(c: Any) -> bool:
@@ -734,6 +753,104 @@ def _sheep_static_rehold_observe(
     c._sheep_static_obs_pts = cur
 
 
+def _anchor_static_confirmed(c: Any, now: float) -> bool:
+    """Anchor-static confirmation (Class-B, Q-OUTAGE2-05; switch
+    ``sheep_anchor_static_enable``, ON-only -- OFF returns False like
+    every other clause below).
+
+    The re-hold anchor of the CURRENT attempt is a CONFIRMED spot iff
+    >= 2 sheep-wait timeouts are registered at the same world spot
+    (``_anchor_static_pos``), that registration is still inside the
+    re-hold window (``_sheep_static_window``), and the current re-hold
+    anchor is within the re-hold radius (``_sheep_static_radius``) of
+    that spot.  When True, the re-hold gate no longer defers to the
+    eps-identity moving flag on this consult: the same-spot re-latch is
+    suppressed even though the identity test flickers (the measured
+    b55 creep failure mode).  A timeout at a DIFFERENT world spot is
+    outside the radius and never confirms (the g94 cross-spot
+    transition); a stale registration expires with the window; no
+    re-hold anchor (no timeout yet) never confirms.
+    """
+    if not c._anchor_static_enable:
+        return False
+    if c._anchor_static_count < 2:
+        return False
+    pos = c._anchor_static_pos
+    if pos is None:
+        return False
+    if now - pos[2] > c._sheep_static_window:
+        return False
+    anchor = c._sheep_static_anchor
+    if anchor is None:
+        return False
+    return (math.hypot(anchor[0] - pos[0], anchor[1] - pos[1])
+            <= c._sheep_static_radius)
+
+
+def _anchor_static_at_spot(c: Any,
+                          pose_xy: tuple[float, float] | None,
+                          now: float) -> bool:
+    """Anchor-static "the robot stands at the confirmed spot" check
+    (Class-B, switch ON-only; pose-based, no odometry -> False).
+
+    Pose version of :func:`_anchor_static_confirmed`: >= 2 timeouts
+    registered, the registration inside the re-hold window, and the
+    robot pose within the re-hold radius of the registered spot.
+    Drives the two pose-keyed behaviours: the SHEEP_WAIT streak-keep
+    flag (set at latch, cleared at release/reset) and the short 1.5 s
+    recovery hold selection at the confirmed spot.
+    """
+    if not c._anchor_static_enable:
+        return False
+    if pose_xy is None:
+        return False
+    if c._anchor_static_count < 2:
+        return False
+    pos = c._anchor_static_pos
+    if pos is None:
+        return False
+    if now - pos[2] > c._sheep_static_window:
+        return False
+    return (math.hypot(pose_xy[0] - pos[0], pose_xy[1] - pos[1])
+            <= c._sheep_static_radius)
+
+
+def _anchor_static_register_timeout(c: Any, now: float) -> None:
+    """Anchor-static: book one sheep-wait timeout at the re-hold anchor
+    (Class-B, switch ON-only; called by the timeout-release branch
+    right after the anchor has been set).
+
+    A FRESH spot registers ``(anchor.xy, now)`` with count 1; a timeout
+    at the SAME spot (the registered spot within the re-hold radius of
+    the anchor, inside the window) grows the count -- 1 -> 2 writes
+    the one-shot ``shas`` telemetry token, the confirmation after which
+    the gate stops deferring to the moving flag for same-spot
+    re-latches; a timeout at a DIFFERENT spot (or a stale
+    registration) resets to ``(anchor.xy, now)`` with count 1 (no
+    accumulation across spots, the g94 cross-spot transition).  No
+    re-hold anchor -> no-op (a non-timeout release sets no anchor and
+    poisons no spot).
+    """
+    if not c._anchor_static_enable:
+        return
+    anchor = c._sheep_static_anchor
+    if anchor is None:
+        return
+    ax, ay = float(anchor[0]), float(anchor[1])
+    pos = c._anchor_static_pos
+    if (pos is not None
+            and now - pos[2] <= c._sheep_static_window
+            and math.hypot(ax - pos[0], ay - pos[1])
+            <= c._sheep_static_radius):
+        if c._anchor_static_count < 2:
+            c._anchor_static_count += 1
+            if c._anchor_static_count == 2:
+                c.last_debug["shas"] = 1
+    else:
+        c._anchor_static_pos = (ax, ay, now)
+        c._anchor_static_count = 1
+
+
 def _sheep_static_rehold_suppress(
     c: Any,
     trigger: list,
@@ -778,8 +895,14 @@ def _sheep_static_rehold_suppress(
         return False
     if pose_xy is None or pose_yaw is None:
         return False          # fail-open: no odometry, no suppression
-    if c._sheep_static_obs_moving:
-        return False          # moving detection: never suppress
+    if (c._sheep_static_obs_moving
+            and not _anchor_static_confirmed(c, now)):
+        # moving detection: never suppress -- unless the spot is
+        # CONFIRMED (Class-B anchor-static, switch ON only): >= 2
+        # timeouts registered at this same world spot, inside the
+        # window, keep the suppression even though the eps-identity
+        # test flickers (the measured b55 creep failure mode).
+        return False
     yaw = float(pose_yaw)
     cos_y, sin_y = math.cos(yaw), math.sin(yaw)
     for cc in trigger:
@@ -882,6 +1005,15 @@ def _update_sheep_wait(
             # sighting the pre-alert tracked is what the wait now owns).
             if prereg_on:
                 c._sheep_prereg = None
+            # Anchor-static (Class-B, switch ON only): a wait that
+            # latched AT the confirmed spot keeps its _rb_streak
+            # across the SHEEP_WAIT frames (the legacy reset below is
+            # skipped while the flag is set); the release branch,
+            # reset() and every non-confirmed latch clear it again.
+            # OFF: the flag stays False, the legacy reset runs.
+            if c._anchor_static_enable and pose_xy is not None:
+                c._anchor_static_wait_confirmed = (
+                    _anchor_static_at_spot(c, pose_xy, now))
         if c._sheep_waiting:
             if c._sheep_static_enable and blocking:
                 # Anchor transform source: the blocking candidate's
@@ -966,6 +1098,11 @@ def _update_sheep_wait(
                     # the latch already clears it; the switch-OFF state is
                     # None either way).
                     c._sheep_prereg = None
+                    # Anchor-static: the wait left the spot -- the
+                    # streak-keep flag dies with the wait (the
+                    # ctor-constant enable flag is not spot state and
+                    # survives the release, like the switch itself).
+                    c._anchor_static_wait_confirmed = False
                     # Timeout stagger (Fix C, switch ON only): a TIMEOUT
                     # release arms the halved limit for the NEXT wait and
                     # re-arms it on every further timeout (the limit stays
@@ -1021,6 +1158,13 @@ def _update_sheep_wait(
                                 pose_xy[1] + bx * math.sin(yaw)
                                 + by * math.cos(yaw),
                                 now)
+                        # Anchor-static (Class-B, switch ON only):
+                        # book the timeout at the just-anchored spot
+                        # (fresh spot registers it, a same-spot second
+                        # timeout confirms it with the one-shot shas,
+                        # a cross-spot timeout resets the spot).
+                        if c._anchor_static_enable:
+                            _anchor_static_register_timeout(c, now)
                     # A fresh anchor starts a fresh moving-detection
                     # observation (never compare across anchor changes).
                     c._sheep_static_obs_pts = None
@@ -1548,8 +1692,14 @@ def behavior_step(
             c._hold_spot = None
         # The stop is for a crossing body, not a front+rear dead end:
         # drop the aborted-reverse streak so it cannot survive the wait
-        # and trigger the spin escape one cycle early on resume.
-        c._rb_streak = 0
+        # and trigger the spin escape one cycle early on resume --
+        # except a wait that latched AT the confirmed anchor-static spot
+        # (Class-B, switch ON only): its streak is the escape-start
+        # count the post-wait spin guard must see, so keep it across the
+        # wait (the flag clears at release; OFF is bit-identical).
+        if not (c._anchor_static_enable
+                and c._anchor_static_wait_confirmed):
+            c._rb_streak = 0
         c.last_debug["rec"] = 0
         c.last_behavior_path = ("SHEEP_WAIT", "sheep_wait")
         return c.last_command
@@ -1737,8 +1887,17 @@ def behavior_step(
                         int(c.last_debug.get("shw", 0))
                         or (int(c.last_debug.get("shc", 0))
                             + int(c.last_debug.get("shb", 0))))
-                    hold_s = (p.recovery_hold_time
-                              if suspicion else p.recovery_hold_time_early)
+                    if (c._anchor_static_enable
+                            and _anchor_static_at_spot(c, pose_xy, now)):
+                        # Anchor-static (Class-B, switch ON only): a pose
+                        # AT the confirmed spot takes the short 1.5 s
+                        # recovery hold regardless of the sheep suspicion
+                        # (the proven-static-spot hold).
+                        hold_s = p.recovery_hold_time_early
+                    else:
+                        hold_s = (p.recovery_hold_time
+                                  if suspicion else
+                                  p.recovery_hold_time_early)
                 else:
                     hold_s = (p.recovery_hold_time_early
                               if path_distance < p.recovery_early_path

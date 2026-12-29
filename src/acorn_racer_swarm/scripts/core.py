@@ -282,6 +282,7 @@ class ControllerCore:
         sheep_edge_confirm_enable: bool = False,
         sheep_timeout_decay_enable: bool = False,
         sheep_timeout_decay_reset_path: float = 20.0,
+        sheep_anchor_static_enable: bool = False,
     ):
         self.mount = mount or LidarMount()
         self.params = params or ControllerParams()
@@ -419,6 +420,26 @@ class ControllerCore:
         # the limit actually in effect for the current wait (None until
         # the first latch with the switch ON)
         self._sheep_wait_timeout_eff: float | None = None
+        # Anchor-static (Q-OUTAGE2-05, Class-B, default OFF;
+        # constructor-only switch, NOT a ControllerParams field -- the
+        # pinned characterization asdict block must not grow; same
+        # convention as sheep_edge_confirm_enable).  After >= 2
+        # sheep-wait timeouts at the SAME world anchor (within
+        # ``_sheep_static_radius`` of the registered spot, inside the
+        # ``_sheep_static_window``), the re-hold gate no longer defers
+        # to the eps-identity moving flag: the same-spot re-latch is
+        # suppressed anyway.  State: _anchor_static_pos = (wx, wy, t)
+        # of the registered spot (None until the first timeout);
+        # _anchor_static_count = timeouts registered at that spot;
+        # _anchor_static_wait_confirmed = the current wait latched at
+        # the confirmed spot (set at latch, cleared at release/reset)
+        # so its SHEEP_WAIT frames keep the _rb_streak.  The ENABLE
+        # flag is ctor-constant: reset() must NOT touch it.  OFF:
+        # bit-identical legacy path (no state read, no debug key).
+        self._anchor_static_enable = bool(sheep_anchor_static_enable)
+        self._anchor_static_pos: tuple[float, float, float] | None = None
+        self._anchor_static_count = 0
+        self._anchor_static_wait_confirmed = False
         self.start_escape_guard = start_escape_guard
         # Start-escape guard state (candidate-only; inert when the guard
         # switch is off -> bit-identical baseline).
@@ -502,6 +523,11 @@ class ControllerCore:
         self._sheep_timeout_decay_active = False
         self._sheep_timeout_decay_progress_m = 0.0
         self._sheep_wait_timeout_eff = None
+        # Anchor-static spot state (the ctor-constant enable flag
+        # survives reset(): it is not spot state).
+        self._anchor_static_pos = None
+        self._anchor_static_count = 0
+        self._anchor_static_wait_confirmed = False
         self._zero_since = None
         self._recovery_until = None
         self._recovery_hold_until = None

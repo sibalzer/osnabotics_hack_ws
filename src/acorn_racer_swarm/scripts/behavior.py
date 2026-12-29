@@ -1241,6 +1241,38 @@ def _fallback(c: Any, now: float) -> tuple[float, float]:
         c.last_command = (0.0, 0.0)
     else:
         c.last_command = (0.0, 0.0)
+    if c._no_cloud_freeze_enable:
+        # NO_CLOUD freeze guard (B1): this frame is a sensor outage, not
+        # robot evidence -- no recovery / row-loss decision may age on it.
+        # Shift the frozen wall-clock timers by the gap since the last
+        # processed frame (the anchor is re-set below; a valid frame after
+        # the dropout re-anchors it in behavior_step, so the total shift
+        # across the dropout is exactly t_last_valid_after -
+        # t_first_valid_before).  Fail-safe: a non-positive gap (clock
+        # skew, first frame after a reset) shifts nothing.  The sheep wait
+        # timers are deliberately NOT frozen (courtesy layer, fail-open);
+        # see the core anchor comment.
+        gap = (now - c._ncf_prev_t) if c._ncf_prev_t is not None else 0.0
+        if gap > 0.0:
+            if c._zero_since is not None:
+                c._zero_since += gap
+            if c._recovery_until is not None:
+                c._recovery_until += gap
+            if c._recovery_hold_until is not None:
+                c._recovery_hold_until += gap
+            if c._escape_until is not None:
+                c._escape_until += gap
+            if c._seg_rowok_last_t is not None:
+                c._seg_rowok_last_t += gap
+            if c._seg_reverse_until is not None:
+                c._seg_reverse_until += gap
+            if c._seg_reacquire_until is not None:
+                c._seg_reacquire_until += gap
+            if c._seg_halt_since is not None:
+                c._seg_halt_since += gap
+            # always armed (0.0 at init); the cooldown is a deadline too
+            c._recovery_cooldown_until += gap
+        c._ncf_prev_t = now
     c.last_behavior_path = None
     g = c.start_escape_guard
     if g is not None:
@@ -1256,9 +1288,20 @@ def _fallback(c: Any, now: float) -> tuple[float, float]:
             "k": 0.0, "free": round(c.params.plan_range_m, 2),
             "v": 0.0, "w": 0.0,
             "lgs": c.local_ground_cells,
-            "rowok": 0, "cb": 1, "lost": 0, "ret": -1,
+            # freeze ON: report the frozen last-valid rowok evidence
+            # instead of a hardcoded 0 (the dropout is no row evidence
+            # AND no loss of it); freeze OFF: exactly the baseline 0.
+            "rowok": (int(c._seg_rowok)
+                       if c._no_cloud_freeze_enable else 0),
+            "cb": 1, "lost": 0, "ret": -1,
             "sd": int(c._seg_start_done),
         }
+        if c._no_cloud_freeze_enable:
+            # ON-only dropout marker (inserted after "sd", the existing
+            # last key): this fallback frame is freeze-protected.  Absent
+            # when the switch is OFF (the dict, and therefore the node log
+            # line, stays bit-identical).
+            c.last_debug["ncf"] = 1
     return c.last_command
 
 
@@ -1662,6 +1705,11 @@ def behavior_step(
     frame -- the per-frame key set and INSERTION ORDER are pinned by the
     characterizations and must not drift.
     """
+    if c._no_cloud_freeze_enable:
+        # NO_CLOUD freeze guard (B1): every valid frame re-anchors the
+        # wall-clock anchor (behavior._fallback consumes it to shift the
+        # frozen timers across dropouts; switch OFF: never written).
+        c._ncf_prev_t = now
     p = c.params
     hold_cancelled = False
     # Candidate-only lost-track response (guard switch): owns the frame

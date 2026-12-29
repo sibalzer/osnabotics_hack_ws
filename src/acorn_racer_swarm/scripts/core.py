@@ -283,6 +283,7 @@ class ControllerCore:
         sheep_timeout_decay_enable: bool = False,
         sheep_timeout_decay_reset_path: float = 20.0,
         sheep_anchor_static_enable: bool = False,
+        no_cloud_freeze_enable: bool = False,
     ):
         self.mount = mount or LidarMount()
         self.params = params or ControllerParams()
@@ -440,6 +441,26 @@ class ControllerCore:
         self._anchor_static_pos: tuple[float, float, float] | None = None
         self._anchor_static_count = 0
         self._anchor_static_wait_confirmed = False
+        # NO_CLOUD freeze guard (Bugfix-Paket B1, default OFF; constructor-
+        # only switch, NOT a ControllerParams field -- the pinned
+        # characterization asdict block must not grow; same convention as
+        # hold_short_enable).  A NO_CLOUD frame (the existing empty-cloud
+        # branch of perception.update) is a sensor outage, not robot
+        # evidence: the wall-clock recovery / row-loss timers must not
+        # burn through it, or a long dropout ends in a false recovery
+        # episode (the b80 class: a 70 s freeze counted as no progress and
+        # a reverse into the obstacle).  When on, ``_ncf_prev_t`` anchors
+        # the last processed frame time (any kind) and every fallback
+        # frame shifts the frozen timers by the gap since that anchor
+        # (behavior._fallback), so the deadlines age only on valid frames;
+        # the behavior step re-anchors it on every valid frame.  Total
+        # shift across a dropout = t_last_valid_after - t_first_valid_before.
+        # Deliberately NOT frozen: the sheep wait timers (courtesy layer,
+        # fail-open) and the orbit/yaw odom histories (physical odometry
+        # evidence; long dropouts self-clean via the window pop).  Off:
+        # the anchor is never written and the fallback is bit-identical.
+        self._no_cloud_freeze_enable = bool(no_cloud_freeze_enable)
+        self._ncf_prev_t: float | None = None
         self.start_escape_guard = start_escape_guard
         # Start-escape guard state (candidate-only; inert when the guard
         # switch is off -> bit-identical baseline).
@@ -528,6 +549,9 @@ class ControllerCore:
         self._anchor_static_pos = None
         self._anchor_static_count = 0
         self._anchor_static_wait_confirmed = False
+        # NO_CLOUD freeze guard: the anchor is per-run state (never the
+        # switch itself) -- clear it so a post-reset dropout starts clean.
+        self._ncf_prev_t = None
         self._zero_since = None
         self._recovery_until = None
         self._recovery_hold_until = None

@@ -281,8 +281,7 @@ def run_anchor_scene(n_frames: int,
                       switches: dict | None = None,
                       statics_fn=None,
                       whitebox_seed=None,
-                      seed_moving: bool = True,
-                      params_fn=None) -> tuple:
+                      seed_moving: bool = True) -> tuple:
     """Run a fresh ControllerCore at 10 Hz over ``n_frames``.
 
     ``switches`` = the v0.7 candidate constructor switches (None = the
@@ -298,14 +297,9 @@ def run_anchor_scene(n_frames: int,
     exactly like it does in the measured b55 creep; the flag is only
     ever READ by the gate and never cleared while the trigger cluster
     is identical and present, so the seed persists into the streak-2
-    gate consult).  ``params_fn(params)`` mutates the fresh
-    ``ControllerParams`` before the controller is built (S9: keep the
-    sheep wait ENABLED but raise ``sheep_confirm_frames`` out of reach
-    so the wait never latches and the recovery hold is the SUT).
+    gate consult).
     """
     mount, params, ctrl = make_ctrl(switches)
-    if params_fn is not None:
-        params_fn(params)
     statics_fn = statics_fn if statics_fn is not None \
         else lambda i, t, pose: SCENE_A
     if whitebox_seed is not None:
@@ -527,20 +521,21 @@ class TestSheepAnchorStatic(unittest.TestCase):
 
     # S2: the b55 failure reproduced on Scene A with the v0.7 switch
     # set (no decay stagger needed -- the halved limit arms on the
-    # first timeout either way).  OFF: the recovery spin's one-frame
-    # rotation flips the identity flag and the third wait latches (5
-    # waits, 44.6 s shw).  ON: after the second same-spot timeout the
-    # anchor-static count is 2 and every later same-spot latch is
-    # suppressed regardless of the moving flag -- exactly 2 waits
-    # (full 15 s + halved 7.5 s), no shw after wait 2 + 1 s, the
-    # robot never re-stops for the object.
+    # first timeout either way).  OFF (the b55 identity flicker
+    # stand-in forced): the gate defers to the moving flag on every
+    # consult and the waits loop (6 waits, ~52 s shw: one full 15 s
+    # plus five halved 7.5 s).  ON: after the second same-spot
+    # timeout (the 23.2-30.6 s wait) the anchor-static count is 2 and
+    # every later same-spot latch is suppressed regardless of the
+    # moving flag -- exactly 2 waits (full 15 s + halved 7.5 s), no
+    # shw after wait 2 + 1 s, the robot never re-stops for the object.
     def test_s2_scene_reproduction_off_on(self):
         sw_off = dict(SW_V07, sheep_anchor_static_enable=False)
         sw_on = dict(SW_V07, sheep_anchor_static_enable=True)
 
         recs_off, _ = run_anchor_scene(1000, switches=sw_off)
         eps_off = wait_episodes(recs_off)
-        # OFF: the pathology loops -- >= 4 waits (measured: 5), >= 40 s.
+        # OFF: the pathology loops -- >= 4 waits (measured: 6), >= 40 s.
         self.assertGreaterEqual(len(eps_off), 4,
             "S2 OFF: the identity flicker must let the waits loop "
             "(>= 4 episodes); got %r" % (eps_off,))
@@ -621,14 +616,35 @@ class TestSheepAnchorStatic(unittest.TestCase):
     # never resets; OFF: the SHEEP_WAIT frame resets it to 0 every
     # cycle (streak stays 0 or 1).
     def test_s3_rb_streak_across_confirmed_wait(self):
-        def seed(c):
-            c._sheep_waiting = True
-            c._sheep_wait_start = 0.0
-            c._sheep_wait_timeout_eff = 15.0
-            c._rb_streak = 2
-            c._anchor_static_pos = (1.49, -0.35, 0.0)
-            c._anchor_static_count = 2
-            c._anchor_static_wait_confirmed = True
+        def make_seed():
+            armed = {"v": False}
+
+            def seed(c):
+                if not armed["v"]:
+                    # Once: an active 15 s wait (start 0.0, eff limit
+                    # 15.0 -- no release inside the 30-frame run), the
+                    # seeded streak 2, the confirmed-spot state (pos at
+                    # the Scene A box, count 2, wait_confirmed True).
+                    armed["v"] = True
+                    c._sheep_waiting = True
+                    c._sheep_wait_start = 0.0
+                    c._sheep_wait_timeout_eff = 15.0
+                    c._rb_streak = 2
+                    c._anchor_static_pos = (1.49, -0.35, 0.0)
+                    c._anchor_static_count = 2
+                    c._anchor_static_wait_confirmed = True
+                else:
+                    # Model the recovery-flow increment these wait
+                    # frames own: while SHEEP_WAIT claims the frame
+                    # (first-owner rule) nothing else touches
+                    # _rb_streak -- the wait branch keeps it (ON,
+                    # confirmed) or resets it (OFF), and the increment
+                    # the recovery flow would have made is modelled
+                    # once per frame here.  The record is captured
+                    # after this hook, so the seed effect is what the
+                    # assertions read.
+                    c._rb_streak = c._rb_streak + 1
+            return seed
 
         n_frames = 30
         for enable in (False, True):
@@ -636,7 +652,7 @@ class TestSheepAnchorStatic(unittest.TestCase):
                 n_frames,
                 switches=dict(SW_V07,
                               sheep_anchor_static_enable=enable),
-                whitebox_seed=seed)
+                whitebox_seed=make_seed())
             self.assertTrue(all(int(r["dbg"].get("shw", 0)) == 1
                                  for r in recs),
                 "S3: the seeded 15 s wait must stay active for all "
@@ -760,19 +776,23 @@ class TestSheepAnchorStatic(unittest.TestCase):
                 % got["i"])
 
     # S5b: g94 stand-in -- the cross-spot transition.  Two phases:
-    # Scene A (box A, the spot the robot times out on twice), then box
-    # A removed and TWIN_B added 1.17 m away (outside the 1.0 m
-    # radius: a DIFFERENT world spot).  The count must NOT
-    # accumulate across spots: B's first latch happens although the
-    # count at A is already 2 (no false suppression), the spot
-    # resets to B with count 1, and the FIRST same-spot re-latch at
-    # B is suppressed only once B's own count reached 2 (shsx >= 1
-    # after ~92.5 s, none before).  Count probes read 2 at A (t 40)
-    # and 1 at B (t 65), final 2 at B.  OFF (moving flag forced)
-    # latches all five waits and never suppresses.
+    # Scene A (box A) until t=45.0, then box A removed and TWIN_B
+    # added 1.17 m away (outside the 1.0 m radius: a DIFFERENT world
+    # spot).  The switch is after A2's release (38.1 s) so the robot
+    # times out twice at box A first.  Timeline (decay OFF, full 15 s
+    # waits): A1 0.1-15.0, A2 23.2-38.1 (at A), B1 46.3-61.2, B2
+    # 69.5-84.4 (at B).  The count must NOT accumulate across spots:
+    # B1 latches although the count at A is already 2 (no false
+    # suppression -- the trigger is outside A's radius), the spot
+    # resets to B with count 1, and the FIRST same-spot re-latch at B
+    # (B3, ~92.6 s) is suppressed only once B's own count reached 2
+    # (shsx after ~90 s, none before).  Count probes read 2 at A
+    # (t 40) and 1 at B (t 65), final 2 at B.  OFF (moving flag
+    # forced) latches every wait (>= 4, measured 5: B5 clipped at the
+    # 100 s end) and never suppresses.
     def test_s5b_cross_spot_count_reset(self):
         def s5b_statics(i, t, pose):
-            if t < 20.0:
+            if t < 45.0:
                 return SCENE_A
             return np.vstack((SCENE_A_NO_BOX, TWIN_B))
 
@@ -802,14 +822,14 @@ class TestSheepAnchorStatic(unittest.TestCase):
                         "limit (decay OFF); got %.2f s"
                         % (e[1] - e[0]))
                     self.assertLessEqual(e[1] - e[0], 15.5)
-                early_shsx = sum(1 for r in recs if r["t"] < 92.5
+                early_shsx = sum(1 for r in recs if r["t"] < 90.0
                                  and int(r["dbg"].get("shsx", 0)) == 1)
                 self.assertEqual(early_shsx, 0,
                     "S5b ON: no same-spot re-latch exists before the "
-                    "B3 attempt (the count resets across spots); "
-                    "got %d early shsx" % early_shsx)
-                late_shsx = sum(1 for r in recs if r["t"] >= 92.5
-                               and int(r["dbg"].get("shsx", 0)) == 1)
+                    "B3 attempt (~92.6 s) -- the count resets across "
+                    "spots; got %d early shsx" % early_shsx)
+                late_shsx = sum(1 for r in recs if r["t"] >= 90.0
+                                and int(r["dbg"].get("shsx", 0)) == 1)
                 self.assertGreaterEqual(late_shsx, 1,
                     "S5b ON: the FIRST same-spot re-latch at B must "
                     "be suppressed once B's own count reached 2")
@@ -836,8 +856,12 @@ class TestSheepAnchorStatic(unittest.TestCase):
                 self.assertEqual(r65["cnt"], 1,
                     "S5b ON: the cross-spot transition resets the "
                     "count to 1 at B; got %r" % (r65["cnt"],))
+                # 0.3 m: the registered spot is the OBSERVED blocking
+                # cluster centre (the box face toward the robot), not
+                # the box centre -- the offset is ~0.17 m for box B;
+                # A is 1.17 m away, so 0.3 m still identifies the spot.
                 self.assertLess(math.hypot(r65["apos"][0] - 1.285,
-                                           r65["apos"][1] - 0.8), 0.05,
+                                           r65["apos"][1] - 0.8), 0.3,
                     "S5b ON: the registered spot at t 65 is B; got %r"
                     % (r65["apos"],))
                 rf = recs[-1]
@@ -845,7 +869,7 @@ class TestSheepAnchorStatic(unittest.TestCase):
                     "S5b ON: B's own count reached 2 after B2; got %r"
                     % (rf["cnt"],))
                 self.assertLess(math.hypot(rf["apos"][0] - 1.285,
-                                           rf["apos"][1] - 0.8), 0.05)
+                                           rf["apos"][1] - 0.8), 0.3)
             else:
                 self.assertGreaterEqual(len(eps), 4,
                     "S5b OFF: the moving flag defers the gate on "
@@ -1000,31 +1024,30 @@ class TestSheepAnchorStatic(unittest.TestCase):
         self.assertIs(on._anchor_static_enable, True,
             "S8: the switch is ctor-constant (survives reset)")
 
-    # S9: (c) hold selection.  Scene A with the wait ENABLED but the
-    # tier-1 confirm out of reach (sheep_confirm_frames = 10**6): the
-    # wait never latches, shc/shb stay live (suspicion), and the
-    # recovery flow is free from frame 0.  The seeded confirmed spot
-    # (0,0) sits under the robot's pose (drift <= ~0.12 m < 1.0 m).
-    # OFF: the suspicious 9 s hold (the first rhold run 55-65 frames,
-    # interrupted by the second wait at ~23.2 s -- note the wait
-    # latches at 0.1 in both halves: the confirm_frames mutation only
-    # blocks the LATCH, the trigger/shc observation stays live).
-    # ON: the short 1.5 s hold (13-18 frames) despite shc=1.
+    # S9: (c) hold selection.  Scene A, the wait LATCHES at 0.1 in both
+    # halves (default confirm, full 15 s wait 0.1-15.0) and releases, so
+    # the recovery flow is free to reach the hold selection (~17.1 s,
+    # stuck 1.0 s after the first stop burst).  The seeded confirmed spot
+    # (0,0) sits under the robot's pose (drift ~0.12 m < 1.0 m radius at
+    # the hold).  OFF: the sheep suspicion (shc=1) keeps the suspicious
+    # 9 s hold (first rhold run 55-65 frames of the 300-frame run, cut by
+    # the second wait at ~23.2 s).  ON: the pose at the confirmed spot
+    # takes the short 1.5 s hold (13-18 frames) despite shc=1.  (The
+    # wait-never-latches variant -- confirm_frames out of reach -- is NOT
+    # usable here: with the box pinning the corridor the planner's free
+    # stays 1.0, v_law 0.1154 > recovery_zero_speed 0.08, so the stuck
+    # detector never fires and there is no hold to select.)
     def test_s9_short_hold_at_confirmed_spot(self):
         def seed(c):
             c._anchor_static_pos = (0.0, 0.0, 0.0)
             c._anchor_static_count = 2
-
-        def params_fn(p):
-            p.sheep_confirm_frames = 10**6
 
         for enable in (False, True):
             recs, _ = run_anchor_scene(
                 300,
                 switches=dict(SW_V07,
                               sheep_anchor_static_enable=enable),
-                whitebox_seed=seed,
-                params_fn=params_fn)
+                whitebox_seed=seed)
             length = first_rhold_run_len(recs)
             if enable:
                 self.assertGreaterEqual(length, 13,

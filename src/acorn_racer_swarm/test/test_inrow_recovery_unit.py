@@ -181,13 +181,15 @@ class InRowRecoveryEscalationTests(unittest.TestCase):
                     pose_yaw=0.2, confirmed=(10.0, 5.0, 0.7)):
         """The true in-row stall the trigger must see: rowok=0, start
         region done, a confirmed corridor pose, N failed recovery cycles
-        since the row last healed, no sheep, cooldown elapsed."""
+        since the row last healed (the reverse counter has advanced N
+        from the bookkeeping reference, so the seam's per-frame
+        bookkeeping counts exactly N), no sheep, cooldown elapsed."""
         c._seg_rowok = 0
         c._seg_start_done = True
         c._seg_confirmed = confirmed
-        c._ire_cycles = cycles
-        c._recovery_count = cycles
+        c._ire_cycles = 0
         c._ire_last_rn = 0
+        c._recovery_count = cycles
         c._recovery_cooldown_until = 0.0
         c.last_debug = {"rowok": 0, "sd": 1, "n": 42}
         return c

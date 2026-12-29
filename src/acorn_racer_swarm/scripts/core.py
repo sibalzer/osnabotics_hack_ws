@@ -265,6 +265,41 @@ class StartEscapeGuard:
     return_kp: float = 2.0
 
 
+@dataclass
+class InRowRecoveryEscalation:
+    """Candidate-only in-row recovery escalation (switch, NOT a
+    ControllerParams field: a new params field would shift the pinned
+    characterization asdict block).  ``ControllerCore(...,
+    inrow_recovery_escalation=None)`` keeps the bit-identical baseline;
+    the instance enables the candidate branch -- after repeated failed
+    base-recovery cycles in a true in-row stall (rowok=0, start region
+    done, a confirmed corridor pose, obstacles present, no sheep wait /
+    confirm / block, recovery cooldown elapsed, finite odometry pose,
+    progress chord from the confirmed pose at or below ``max_progress_m``)
+    ONE bounded reverse-breadcrumb maneuver runs: the reused reverse
+    speed, a P heading gain (``return_kp``) onto the confirmed axis
+    clamped to the existing spin budget, rear-gated EVERY frame with the
+    base reverse stop envelope, bounded by ``max_travel_m`` /
+    ``max_time_s``, healed by ``heal_frames`` consecutive rowok==1 frames.
+    No GT/track/seed values; see test/test_inrow_recovery_unit.py and
+    test/test_inrow_recovery_replay.py."""
+    # Failed base-recovery cycles (reverse-counter deltas) since the row
+    # last healed that open the escalation.
+    trigger_min_cycles: int = 3
+    # Progress chord from the confirmed corridor pose: above it the robot
+    # is not dead in the row (it is making progress) -> no trigger.
+    max_progress_m: float = 6.0
+    # Reused bounded-maneuver caps (the base reverse envelope budget).
+    max_travel_m: float = 20.0
+    max_time_s: float = 40.0
+    # Consecutive rowok==1 maneuver frames that heal the row and end the
+    # maneuver (release code 1).
+    heal_frames: int = 3
+    # P heading gain onto the confirmed axis (1/s); the rate is clamped
+    # to params.escape_spin_rate.
+    return_kp: float = 2.0
+
+
 class ControllerCore:
     """Stateful pure controller: feed sensor snapshots, get commands."""
 
@@ -282,6 +317,7 @@ class ControllerCore:
         sheep_edge_confirm_enable: bool = False,
         sheep_timeout_decay_enable: bool = False,
         sheep_timeout_decay_reset_path: float = 20.0,
+        inrow_recovery_escalation: InRowRecoveryEscalation | None = None,
     ):
         self.mount = mount or LidarMount()
         self.params = params or ControllerParams()
@@ -457,6 +493,26 @@ class ControllerCore:
         # Inert trace hook (see behavior.behavior_step): None on NO_CLOUD
         # frames, else the frame's (entry, issuing) regime pair.
         self.last_behavior_path = None
+        # In-row recovery escalation (candidate-only, default OFF): the
+        # switch instance (constructor-only, NOT a ControllerParams field
+        # -- the pinned characterization asdict block must not grow; None =
+        # inert, bit-identical baseline) and the episode state of the
+        # bounded reverse-breadcrumb maneuver (see
+        # behavior._inrow_escalation_step).  Inactive until a trigger;
+        # _ire_done is the once-per-episode latch (resets only on a
+        # rowok==1 frame -- no retry storm); _ire_total is the cumulative
+        # trigger count for the run (survives reset()).
+        self._inrow_esc = inrow_recovery_escalation
+        self._ire_cycles = 0
+        self._ire_last_rn = 0
+        self._ire_done = False
+        self._ire_active = False
+        self._ire_last_t: float | None = None
+        self._ire_travel_m = 0.0
+        self._ire_elapsed_s = 0.0
+        self._ire_heal = 0
+        self._ire_release_code = 0
+        self._ire_total = 0
         # Planner seam (b03 process() decomposition): the single protocol
         # and the default corridor-arc decision.  The constructor keyword
         # is the only injection point (no ROS parameter or flag); with no
@@ -532,6 +588,18 @@ class ControllerCore:
         self._seg_last_kappa = 0.0
         self._gg = 0
         self.last_behavior_path = None
+        # In-row escalation episode state: fresh (the switch _inrow_esc is
+        # constructor-only, like _hold_short_enable, and _ire_total is the
+        # cumulative per-run count -- both survive reset()).
+        self._ire_cycles = 0
+        self._ire_last_rn = 0
+        self._ire_done = False
+        self._ire_active = False
+        self._ire_last_t = None
+        self._ire_travel_m = 0.0
+        self._ire_elapsed_s = 0.0
+        self._ire_heal = 0
+        self._ire_release_code = 0
 
     def _rear_clearance(self, obstacles: np.ndarray, p: ControllerParams) -> float:
         # Moved to behavior.py (bit-exact extraction).

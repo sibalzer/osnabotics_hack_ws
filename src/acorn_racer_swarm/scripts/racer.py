@@ -119,6 +119,18 @@ class SwarmRacer(Node):
         self.sheep_timeout_decay_reset_path = float(
             self.declare_parameter("sheep_timeout_decay_reset_path",
                                     20.0).value)
+        # Class-B anchor-static (Q-OUTAGE2-05) default ON (Messkandidat):
+        # after >= 2 sheep-wait timeouts at the SAME world anchor the
+        # re-hold gate stops deferring to the eps-identity moving flag
+        # (same-spot re-latches are suppressed), the rb streak survives a
+        # confirmed-spot wait, the spin needs both side sectors >= 0.7 m,
+        # and the pose at the confirmed spot takes the short 1.5 s recovery
+        # hold.  NOT a ControllerParams field (the pinned
+        # characterization asdict block must not grow; the 91-field
+        # contract is pinned).  The OFF baseline is bit-identical.
+        self.sheep_anchor_static_enable = bool(
+            self.declare_parameter("sheep_anchor_static_enable",
+                                    True).value)
         self.controller = core.ControllerCore(
             self.mount, self.params,
             start_escape_guard=(core.StartEscapeGuard()
@@ -130,7 +142,8 @@ class SwarmRacer(Node):
             sheep_static_rehold_radius=self.sheep_static_rehold_radius,
             sheep_edge_confirm_enable=self.sheep_edge_confirm_enable,
             sheep_timeout_decay_enable=self.sheep_timeout_decay_enable,
-            sheep_timeout_decay_reset_path=self.sheep_timeout_decay_reset_path)
+            sheep_timeout_decay_reset_path=self.sheep_timeout_decay_reset_path,
+            sheep_anchor_static_enable=self.sheep_anchor_static_enable)
 
         # RViz debug visualization (dev only; OFF in every scored run).
         # When OFF no module is imported, no publisher is created and no
@@ -514,6 +527,9 @@ class SwarmRacer(Node):
                          d.get("sg", "-"), d.get("rowok", "-"),
                          d.get("lost", "-"), d.get("ret", "-"),
                          d.get("cb", "-"), d.get("sd", "-")))
+        if self.sheep_anchor_static_enable:
+            extra = (extra + " shas=%s shag=%s"
+                      % (d.get("shas", "-"), d.get("shag", "-")))
         self.get_logger().info(
             "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg n=%s L=%s R=%s k=%s kc=%s free=%s v=%s w=%s gs=%s shw=%s shsw=%s shc=%s shb=%s rec=%s rn=%s rhold=%s rb=%s rc=%s roy=%s esc=%s escx=%s shd=%s dist=%.1f%s"
             % (v, w, self.pose[0], self.pose[1], self.pose[2],

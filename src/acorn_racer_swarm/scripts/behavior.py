@@ -643,6 +643,59 @@ def _sheep_edge_confirm_ok(c: Any) -> bool:
 # suppression (the wait latches).
 _SHEEP_STATIC_IDENTITY_EPS = 1e-6
 
+# Rest-object match tolerance (metres), the minimum one-direction
+# retained fraction (current point set vs the anchor-time reference)
+# and the minimum point-count ratio (current cluster size vs the
+# reference) for the WORLD point-set match of the same stationary
+# object (switch ``sheep_static_rehold_rest_enable``, v0.7.1).
+#
+# Tolerance: measured Gazebo lidar noise floor (fr_stall_980_990026
+# stillstand frames, robot pose perfectly frozen, 1.9 s apart):
+# nearest-neighbour point distances p50 9.4 mm, p90 20.1 mm,
+# p95 23.9 mm, p99 33.0 mm, p99.9 103 mm, max 275 mm against the
+# 0.3 m cluster cutoff -- so a 5 cm per-point tolerance keeps ~99 %+
+# of a jittered static box's points matched.
+#
+# Retained fraction (ONE direction: current -> reference): at least
+# 80 % of the CURRENTLY visible points must have a reference point
+# within the tolerance ("everything I see now was there at anchor
+# time").  Robust to the robot's pose: the x >= 1.2 m sensor window
+# only ever clips points OFF the current view, and those clipped
+# points are all present in the reference (measured: f_cur = 1.0 at
+# a 0.115 m approach, 1296 of 1728 points still visible); driving
+# AWAY only loses ~3-4 % to the independent 3 % dropout (measured:
+# f_cur >= 0.96 at -1.19 m).  A sheep shifted off its anchor-time
+# position retains only the positional overlap of the two point
+# clouds (measured: 0.688 at a 0.369 m shift, the (1.16 m span -
+# shift) / span overlap), below the 80 % gate.
+#
+# Count ratio: the retained-fraction direction alone cannot see "a
+# SMALL object sitting on an old look-alike's footprint" -- a real
+# sheep (0.28 x 1.16 m) on the old box (0.57 x 1.16 m) footprint
+# keeps 0.938 of the retained fraction (its points sit ON the box
+# grid) but only 25 % of the box's point count.  The count ratio
+# catches that, and it is pose-robust over every pose the trigger
+# can latch at: a static box loses one of its 12 x-columns per 0.05 m
+# of robot approach through the x >= 1.2 m window (measured minimum
+# 1296/1728 = 0.750 at the fixture equilibrium pose 0.115 m; the
+# window-wide minimum is 0.583; beyond 0.26 m of approach the box
+# leaves the trigger window entirely and no latch can fire); a
+# moving sheep's measured maximum is 0.333 (the re-anchored
+# shifted-sheep case, 144 of 432 points).  0.50 sits between the
+# classes, with the larger margin on the safety side (a moving real
+# sheep must never be suppressed).  Note: the anchor-time DIRECTION
+# of the retained fraction (reference -> current) was TRIED and
+# REJECTED: it measures how much of the anchor-time view is still
+# visible, which is set by the robot's APPROACH, not by the
+# object's motion (measured: a purely static 0.115 m pose shift
+# alone drops it to 0.778, below the 0.80 gate, while the current
+# direction stays 1.0).  Below either gate the candidate is NOT the
+# rest object (the wait latches; safety-first, no new physical
+# motion threshold).
+_SHEEP_STATIC_REST_EPS = 0.05
+_SHEEP_STATIC_REST_FRACTION = 0.80
+_SHEEP_STATIC_REST_COUNT_RATIO = 0.50
+
 
 def _sheep_world_points(pts: np.ndarray, pose_xy: tuple[float, float],
                         cos_y: float, sin_y: float) -> np.ndarray:
@@ -664,6 +717,36 @@ def _sheep_static_cluster_identical(cur: np.ndarray,
     d2 = np.einsum("ijk,ijk->ij", diff, diff)
     nearest = np.sqrt(d2.min(axis=1))
     return bool(np.all(nearest <= _SHEEP_STATIC_IDENTITY_EPS))
+
+
+def _sheep_static_rest_match(cur: np.ndarray, ref: np.ndarray) -> bool:
+    """True iff the current cluster is the SAME stationary rest object
+    as the anchor-time reference (switch ``sheep_static_rehold_rest_
+    enable``, ON only): one-direction retained fraction AND point
+    count ratio.
+
+    At least ``_SHEEP_STATIC_REST_FRACTION`` of the CURRENT points
+    must have a reference point within ``_SHEEP_STATIC_REST_EPS``
+    (the retained direction, pose-robust: the sensor window only
+    ever clips points off the current view, and those are all in the
+    reference) AND the current point count at least
+    ``_SHEEP_STATIC_REST_COUNT_RATIO`` of the reference's (the count
+    gate: a small moving object on an old look-alike's footprint
+    keeps ~0.94 of the retained fraction -- its points sit on the
+    reference grid -- but only ~25 % of the point count, so it
+    latches).  Conservative safety-first: an empty side marks the
+    candidate as NOT the rest object (the wait latches, never a
+    suppressed unknown).
+    """
+    if cur.size == 0 or ref.size == 0:
+        return False
+    diff = cur[:, None, :] - ref[None, :, :]
+    d2 = np.einsum("ijk,ijk->ij", diff, diff)
+    eps2 = _SHEEP_STATIC_REST_EPS * _SHEEP_STATIC_REST_EPS
+    f_cur = float((d2.min(axis=1) <= eps2).mean())
+    ratio = float(cur.shape[0] / ref.shape[0])
+    return (f_cur >= _SHEEP_STATIC_REST_FRACTION
+            and ratio >= _SHEEP_STATIC_REST_COUNT_RATIO)
 
 
 def _sheep_static_rehold_observe(
@@ -691,6 +774,13 @@ def _sheep_static_rehold_observe(
     which is why centroid/quantization flicker cannot fake motion.
     """
     if not c._sheep_static_enable:
+        return
+    if c._sheep_static_rest_enable:
+        # v0.7.1 rest-object gate: the "same stationary object" test is
+        # the retained-fraction match against the ANCHOR-TIME reference
+        # (the legacy frame-to-frame identity below runs when it is
+        # off; the two observation states never mix).
+        _sheep_static_rest_observe(c, trigger, now, pose_xy, pose_yaw)
         return
     anchor = c._sheep_static_anchor
     if (anchor is None or pose_xy is None or pose_yaw is None
@@ -732,6 +822,95 @@ def _sheep_static_rehold_observe(
                 c._sheep_static_obs_moving = True
                 break
     c._sheep_static_obs_pts = cur
+
+
+def _sheep_static_rest_observe(
+    c: Any,
+    trigger: list,
+    now: float,
+    pose_xy: tuple[float, float] | None,
+    pose_yaw: float | None,
+) -> None:
+    """Rest-object observation for the run_16 re-hold gate (switch
+    ``sheep_static_rehold_rest_enable``, ON only -- the legacy identity
+    observation runs when it is off).
+
+    The "same stationary object" test of the re-hold suppression: on
+    every streak-counted trigger frame, match every anchor-near
+    trigger cluster's WORLD point set against the ANCHOR-TIME
+    reference (the blocked cluster's raw points transformed to the
+    world at the last timeout release, ``_sheep_static_rest_ref``) by
+    the one-direction retained fraction plus point-count ratio
+    (``_sheep_static_rest_match``: >= 80 % of the current points
+    within 5 cm of the reference AND the current point count >= 50 %
+    of the reference's).  A jittered static look-alike keeps ~99 % of
+    its visible points matched and >= 58 % of its points at every
+    pose the trigger can latch at (measured Gazebo lidar noise floor
+    plus the x >= 1.2 m window approach clip); a moving sheep either
+    sits on the old footprint with only ~25 % of the reference's
+    point count (its points sit on the reference grid, so the
+    retained fraction alone would pass) or has shifted off it (the
+    retained fraction drops to the positional overlap, measured
+    0.688 at a 0.37 m shift): it marks
+    ``_sheep_static_rest_moving`` and is
+    NOT suppressed -- the wait latches (safety-first, CLAUDE-Vorgabe C:
+    a moving real sheep crossing near a freshly anchored timeout spot
+    must still hold).  The flag's lifecycle mirrors the legacy moving
+    observation exactly: reset on anchor None/expiry, on every
+    non-trigger frame (the caller), and on every wait release; the
+    REFERENCE itself lives with the anchor (re-stamped on every
+    timeout release, never cleared on a normal release -- it is the
+    anchor's point-set evidence).  Fail-open: no odometry or no
+    reference -> no suppression; a candidate whose first verified
+    sighting is already at streak >= 2 cannot be verified as the rest
+    object from its first sighting (the legacy first-observation
+    rule).
+    """
+    anchor = c._sheep_static_anchor
+    if (anchor is None or pose_xy is None or pose_yaw is None
+            or now - anchor[2] > c._sheep_static_window):
+        c._sheep_static_rest_moving = False
+        return
+    ax, ay, _t0 = anchor
+    yaw = float(pose_yaw)
+    cos_y, sin_y = math.cos(yaw), math.sin(yaw)
+    cur: list[np.ndarray] = []
+    for cc in trigger:
+        wx = pose_xy[0] + cc["cx"] * cos_y - cc["cy"] * sin_y
+        wy = pose_xy[1] + cc["cx"] * sin_y + cc["cy"] * cos_y
+        if math.hypot(wx - ax, wy - ay) <= c._sheep_static_radius:
+            pts = cc.get("pts")
+            if pts is None:
+                # Unknown point set: conservative safety-first -> NOT
+                # the rest object (never suppress an unverified
+                # candidate).
+                c._sheep_static_rest_moving = True
+                cur.append(np.empty((0, 3)))
+            else:
+                cur.append(_sheep_world_points(
+                    np.asarray(pts), pose_xy, cos_y, sin_y))
+    if not cur:
+        # No anchor-near cluster this frame: nothing to verify.
+        c._sheep_static_rest_moving = False
+        return
+    ref = c._sheep_static_rest_ref
+    if ref is None:
+        # Fail-open fallback: the anchor was stamped without a
+        # remembered point set.  Capture the first-seen anchor-near
+        # cluster as the reference; a candidate already confirmed at
+        # streak >= 2 cannot be verified from its first sighting, mark
+        # it not-rest conservatively (the legacy first-observation
+        # rule at streak >= 2).
+        c._sheep_static_rest_ref = cur[0]
+        c._sheep_static_rest_moving = bool(c._sheep_streak >= 2)
+        return
+    for pts_cur in cur:
+        if not _sheep_static_rest_match(pts_cur, ref):
+            # NOT the identical rest object (a moving sheep on the old
+            # footprint, a shifted body, or a new object): the wait
+            # latches, never suppressed.
+            c._sheep_static_rest_moving = True
+            break
 
 
 def _sheep_static_rehold_suppress(
@@ -778,7 +957,18 @@ def _sheep_static_rehold_suppress(
         return False
     if pose_xy is None or pose_yaw is None:
         return False          # fail-open: no odometry, no suppression
-    if c._sheep_static_obs_moving:
+    if c._sheep_static_rest_enable:
+        # v0.7.1 rest-object gate: the candidate is suppressed only if
+        # it is the identical STATIONARY rest object of the anchor-time
+        # reference (one-direction retained fraction >= 80 % plus point
+        # count ratio >= 50 %, see _sheep_static_rest_match /
+        # _sheep_static_rest_observe); a moving sheep (below either
+        # gate) is never suppressed.
+        if c._sheep_static_rest_moving:
+            return False
+        if c._sheep_static_rest_ref is None:
+            return False      # fail-open: no reference, no suppression
+    elif c._sheep_static_obs_moving:
         return False          # moving detection: never suppress
     yaw = float(pose_yaw)
     cos_y, sin_y = math.cos(yaw), math.sin(yaw)
@@ -842,6 +1032,7 @@ def _update_sheep_wait(
             c._sheep_last_edge_cy = -1.0
             c._sheep_static_obs_pts = None
             c._sheep_static_obs_moving = False
+            c._sheep_static_rest_moving = False
         # (The pre-S3 tier-2 single-frame latch is REMOVED in this
         # variant: it is what produced the three measured false latches
         # on static look-alikes.  The tier-1 two-frame confirm is the
@@ -891,6 +1082,13 @@ def _update_sheep_wait(
                 # 15 s timeout, so the staleness is bounded too).
                 top = max(blocking, key=lambda cc: cc["n"])
                 c._sheep_static_block_xy = (top["cx"], top["cy"])
+                if c._sheep_static_rest_enable:
+                    # Rest-reference source (rest switch ON only): the
+                    # raw robot-frame points of the top blocking
+                    # cluster, transformed to the world at the anchor
+                    # stamp below (None until the first waiting frame
+                    # with a blocking cluster, like _block_xy).
+                    c._sheep_static_block_pts = top["pts"]
             waited = (now - c._sheep_wait_start
                       if c._sheep_wait_start is not None else float("inf"))
             timed_out = (
@@ -959,9 +1157,13 @@ def _update_sheep_wait(
                     c._sheep_prev_block_cy = -1.0
                     c._sheep_last_block_cy = 0.0
                     # The moving-detection observation dies with the wait
-                    # (a fresh anchor / cooldown starts a fresh streak).
+                    # (a fresh anchor / cooldown starts a fresh streak);
+                    # the rest-object flag mirrors it.  The rest
+                    # REFERENCE itself lives with the anchor (re-stamped
+                    # below on every timeout release).
                     c._sheep_static_obs_pts = None
                     c._sheep_static_obs_moving = False
+                    c._sheep_static_rest_moving = False
                     # A wait release also disarms any pre-alert (defensive:
                     # the latch already clears it; the switch-OFF state is
                     # None either way).
@@ -1021,13 +1223,35 @@ def _update_sheep_wait(
                                 pose_xy[1] + bx * math.sin(yaw)
                                 + by * math.cos(yaw),
                                 now)
+                            if c._sheep_static_rest_enable:
+                                # Rest-object reference: the anchor-time
+                                # WORLD point set of the blocked cluster
+                                # (the raw robot-frame points with the
+                                # same pose transform; None -> the
+                                # observe first-seen fallback and the
+                                # suppress fail-open).  Every timeout
+                                # release re-stamps it (Fix B: the
+                                # reference lives with the anchor).
+                                c._sheep_static_rest_ref = (
+                                    _sheep_world_points(
+                                        np.asarray(
+                                            c._sheep_static_block_pts),
+                                        pose_xy,
+                                        math.cos(yaw), math.sin(yaw))
+                                    if c._sheep_static_block_pts
+                                    is not None
+                                    else None)
                     # A fresh anchor starts a fresh moving-detection
-                    # observation (never compare across anchor changes).
+                    # observation (never compare across anchor changes);
+                    # the rest-object flag mirrors it.
                     c._sheep_static_obs_pts = None
                     c._sheep_static_obs_moving = False
+                    c._sheep_static_rest_moving = False
                     # The anchor transform source dies with the wait
                     # (after the timeout branch has consumed it).
                     c._sheep_static_block_xy = None
+                    if c._sheep_static_rest_enable:
+                        c._sheep_static_block_pts = None
         elif (prereg_on and c._sheep_prereg is None
               and now >= c._sheep_cooldown_until
               and pose_xy is not None and pose_yaw is not None):
@@ -1060,6 +1284,7 @@ def _update_sheep_wait(
         c._sheep_last_edge_cy = -1.0
         c._sheep_static_obs_pts = None
         c._sheep_static_obs_moving = False
+        c._sheep_static_rest_moving = False
     c.last_debug["shw"] = int(c._sheep_waiting)
     c.last_debug["shsw"] = c._sheep_noticed
     if (c._sheep_timeout_decay_enable and c._sheep_waiting):
@@ -1115,6 +1340,46 @@ def _fallback(c: Any, now: float) -> tuple[float, float]:
             "rowok": 0, "cb": 1, "lost": 0, "ret": -1,
             "sd": int(c._seg_start_done),
         }
+    if (c.start_escape_guard is not None
+            and c.return_track_guard is not None):
+        # The return guard's NO_CLOUD frame (return switch ON only): the
+        # same seam runs on the empty obstacle set with the last finite
+        # odometry pose, the fallback's (0,0) command and no_cloud=True
+        # (travel counts the issued distance, the pose is not trusted).
+        # A return or halt-owned frame overwrites the (0,0); the regime
+        # pair resets to None (NO_CLOUD semantics: no pair on a frame
+        # without a cloud) while the guard's debug keys survive the
+        # fresh-dict rebuild.
+        _rt_fpose = c._rt_last_pose
+        _rt_cmd, _rt_fowned = _return_track_step(
+            c, c.last_command, np.zeros((0, 3)), now,
+            (float(_rt_fpose[0]), float(_rt_fpose[1]))
+            if _rt_fpose is not None else None,
+            float(_rt_fpose[2]) if _rt_fpose is not None else None,
+            no_cloud=True)
+        if _rt_fowned or c._rt_handback:
+            c.last_command = _rt_cmd
+        c.last_behavior_path = None
+    if (c.start_escape_guard is not None
+            and c.return_track_guard is not None
+            and c.wedge_return_guard is not None):
+        # The wedge guard's NO_CLOUD frame (wedge switch ON only): never
+        # triggers on the fallback dict (cb=1, no side evidence); a
+        # running reverse is aborted with wra=5 (no pose trust without
+        # a cloud), a latched halt keeps its bounded timeout, and a
+        # pre-attempt episode is released (the fallback stretch is not
+        # dwell evidence -- plan revision R1).  The regime pair stays
+        # None (NO_CLOUD semantics).
+        _wr_fpose = c._wr_last_pose
+        _wr_cmd, _wr_fowned = _wedge_return_step(
+            c, c.last_command, np.zeros((0, 3)), now,
+            (float(_wr_fpose[0]), float(_wr_fpose[1]))
+            if _wr_fpose is not None else None,
+            float(_wr_fpose[2]) if _wr_fpose is not None else None,
+            no_cloud=True)
+        if _wr_fowned or c._wr_handback:
+            c.last_command = _wr_cmd
+        c.last_behavior_path = None
     return c.last_command
 
 
@@ -1167,6 +1432,869 @@ def _return_omega(
     cap = c.params.escape_spin_rate
     w = c.start_escape_guard.return_kp * err
     return max(-cap, min(cap, w))
+
+
+def _return_track_observe(
+        c: Any,
+        pose: tuple[float, float, float] | np.ndarray | None,
+        path_distance: float,
+        now: float,
+        has_finite: bool,
+) -> None:
+    """Per-frame own-odometry trace feed for the return-to-track guard.
+
+    Runs in ``ControllerCore.process`` BEFORE ``perception.update`` (the
+    trace must see every raw frame, including the all-NaN captures the
+    perception phase drops).  The trace is odometry-only: the caller's
+    ``(x, y, yaw)`` pose plus the caller's ``path_distance`` -- no world
+    reference of any kind.  ``has_finite`` (the raw input carried finite
+    points) gates the extension: the trace is the path actually driven,
+    a message without finite points adds no path.
+
+    While the guard is reactive (loss latched or a return running) a
+    non-finite pose or an odometry jump > 1.0 m against the previous
+    finite pose latches ``_rt_odom_bad`` -> the step seam halts with
+    rta=4.  The window is the last 20.0 m of path distance (the return
+    bound) plus a 512-point cap.
+
+    The ring (``c._rt_trace``) keeps moving AFTER the trigger as well
+    (the return only ever runs over the FROZEN path ``c._rt_path``):
+    the path distance is odometry and keeps counting the forward drive
+    that precedes the return, so the ring's 20 m window must not be the
+    structure the cursor walks.
+    """
+    if pose is None or len(pose) < 3:
+        return
+    try:
+        x, y, yaw = float(pose[0]), float(pose[1]), float(pose[2])
+    except (TypeError, ValueError):
+        return
+    if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(yaw)):
+        if c._rt_active or c._rt_loss_since is not None:
+            c._rt_odom_bad = True
+        return
+    reactive = c._rt_active or c._rt_loss_since is not None
+    if reactive and c._rt_last_pose is not None:
+        px, py, _pyaw = c._rt_last_pose
+        if math.hypot(x - px, y - py) > 1.0:
+            c._rt_odom_bad = True
+    c._rt_last_pose = (x, y, yaw)
+    if has_finite:
+        c._rt_trace.append((x, y, yaw, float(path_distance)))
+        while (len(c._rt_trace) > 1
+               and (c._rt_trace[-1][3] - c._rt_trace[0][3]) > 20.0):
+            c._rt_trace.pop(0)
+        if len(c._rt_trace) > 512:
+            del c._rt_trace[:-512]
+
+
+def _return_track_step(
+        c: Any,
+        command: tuple[float, float],
+        obstacles: np.ndarray,
+        now: float,
+        pose_xy: tuple[float, float] | None,
+        pose_yaw: float | None,
+        no_cloud: bool = False,
+) -> tuple[tuple[float, float], bool]:
+    """The return-to-track guard's frame step (switch on the guard).
+
+    Reserved position right after the start-escape guard in
+    :func:`behavior_step` (and in :func:`_fallback` for the NO_CLOUD
+    frames): owns the frame while returning on the own odometry trace
+    or at a terminal halt, and hands the frame BACK to the chain on the
+    heal (a rowok=1 frame within ``lost_lat_m`` of the confirmed pose)
+    -- the first-owner rule applies to the handback as well, so the
+    heal must stop the chain to keep its pair.
+
+    Returns ``(command, owns_frame)``.  The per-frame debug keys
+    ``rt`` (0 idle/confirming, 1 active, 2 terminal halt, 3 healed),
+    ``rtd`` (accumulated return travel, m) and ``rta`` (0 normal, 1
+    time bound, 2 distance bound, 3 rear abort, 4 odom abort, 5
+    stale/empty message, 6 path end / no target) are appended to
+    ``c.last_debug`` on every call when the guard is ON (never written
+    OFF).
+
+    The travel bound is odometry-only: real frames accumulate the
+    pose chord against the previous frame (the trigger frame counts
+    0, base pose = trigger pose); a NO_CLOUD frame counts the issued
+    distance instead (return speed x time on the return, the pose is
+    not trusted while there are no finite points).  Distance is
+    checked before time, so an exact 20.0 m / 40.0 s tie is rta=2.
+    """
+    c._rt_handback = False
+    g = c.return_track_guard
+    if g is None or c.start_escape_guard is None:
+        return command, False
+    s = c.start_escape_guard
+    p = c.params
+    x = y = None
+    if pose_xy is not None:
+        x, y = float(pose_xy[0]), float(pose_xy[1])
+
+    def _halt(rta: int) -> tuple[tuple[float, float], bool]:
+        c._rt_halt_rta = rta
+        c._rt_active = False
+        c._rt_loss_since = None
+        c.last_debug["rt"] = 2
+        c.last_debug["rtd"] = round(c._rt_travel, 2)
+        c.last_debug["rta"] = rta
+        # rta=5 (stale/empty message) keeps the NO_CLOUD trace
+        # semantics: the regime pair stays None even on a real frame.
+        c.last_behavior_path = (
+            None if rta == 5 else ("RETURN", "halt"))
+        return (0.0, 0.0), True
+
+    # Heal: the only release of a terminal halt (and the end of an
+    # active return) -- a rowok=1 frame within lost_lat_m of the
+    # confirmed pose.  Hands the frame back to the chain with the
+    # latched curvature re-seeded onto the planner's heading memory;
+    # never taken while idle (no episode to hand back from).
+    if c._rt_active or c._rt_halt_rta is not None:
+        confirmed = c._seg_confirmed
+        if (c._seg_rowok == 1 and confirmed is not None and x is not None
+                and math.hypot(x - confirmed[0], y - confirmed[1])
+                <= s.lost_lat_m):
+            c.prev_kappa = c._rt_last_kappa
+            c._rt_active = False
+            c._rt_halt_rta = None
+            c._rt_loss_since = None
+            c._rt_travel = 0.0
+            c._rt_prev_xy = None
+            c._rt_start_t = None
+            c._rt_odom_bad = False
+            c._rt_handback = True
+            c.last_debug["rt"] = 3
+            c.last_debug["rtd"] = round(c._rt_travel, 2)
+            c.last_debug["rta"] = 0
+            c.last_behavior_path = ("RETURN", "reacquired")
+            return command, False
+
+    # Terminal halt: latched owned (0,0), no retry, no reverse, until
+    # the rowok=1 frame above.  An rta=5 halt (stale/empty message
+    # pre-set) keeps the NO_CLOUD pair semantics even on the real frames
+    # that follow the abort.
+    if c._rt_halt_rta is not None:
+        c.last_debug["rt"] = 2
+        c.last_debug["rtd"] = round(c._rt_travel, 2)
+        c.last_debug["rta"] = c._rt_halt_rta
+        c.last_behavior_path = (
+            None if c._rt_halt_rta == 5 else ("RETURN", "halt"))
+        return (0.0, 0.0), True
+
+    # Gate C (idle / confirming): the breakout evidence on a real frame
+    # -- start region done, no bilateral rows, BOTH side sectors clear
+    # beyond the existing 4.5 m rowok band edge, planner moving.  Any
+    # non-C frame resets the confirmation; a NO_CLOUD frame (the
+    # fallback path) only CONTINUES a confirmation latched on a real
+    # frame (it may fire here), it never starts one.
+    if not c._rt_active:
+        is_c = (c._seg_start_done and c._seg_rowok == 0
+               and abs(command[0]) > 0.05)
+        if is_c:
+            lft, rgt = side_distances(obstacles, p)
+            is_c = (lft > s.rowok_dist_max_m
+                    and rgt > s.rowok_dist_max_m)
+        if is_c or (no_cloud and c._rt_loss_since is not None):
+            if c._rt_loss_since is None:
+                # confirmation just started: still idle this frame, the
+                # latch holds the first C frame's now.
+                c._rt_loss_since = now
+                c.last_debug["rt"] = 0
+                c.last_debug["rtd"] = round(c._rt_travel, 2)
+                c.last_debug["rta"] = 0
+                return command, False
+            elif now - c._rt_loss_since >= g.lost_confirm_s:
+                # 1.0 s sustained: trigger, latch, run the active logic
+                # on this same frame (the trigger counts travel 0).
+                c._rt_active = True
+                c._rt_loss_since = None
+                c._rt_start_t = now
+                c._rt_travel = 0.0
+                c._rt_prev_xy = (x, y) if x is not None else None
+                c._rt_last_kappa = c.prev_kappa
+                if (x is None or c._seg_confirmed is None
+                        or not c._rt_trace):
+                    # no target to return to (no pose, no confirmed
+                    # pose, or an empty own trace): the trigger frame
+                    # IS the halt.
+                    return _halt(6)
+                # _rt_path (spec 4.1): FROZEN at trigger to the
+                # subsequence of the ring from the confirmed pose (the
+                # nearest ring entry to it; the rolling 20 m window may
+                # have trimmed older entries) to the trigger pose -- the
+                # return only ever runs over the driven path since
+                # confirmation, and the ring keeps moving afterwards
+                # (odometry path distance counts the return itself).
+                _cx, _cy = c._seg_confirmed[0], c._seg_confirmed[1]
+                _k0 = min(
+                    range(len(c._rt_trace)),
+                    key=lambda i: math.hypot(
+                        c._rt_trace[i][0] - _cx,
+                        c._rt_trace[i][1] - _cy))
+                c._rt_path = [(e[0], e[1]) for e in c._rt_trace[_k0:]]
+            else:
+                # confirming (latched, not yet sustained): still idle --
+                # the chain keeps the planner command, the latch holds.
+                c.last_debug["rt"] = 0
+                c.last_debug["rtd"] = round(c._rt_travel, 2)
+                c.last_debug["rta"] = 0
+                return command, False
+        else:
+            c._rt_loss_since = None
+            c.last_debug["rt"] = 0
+            c.last_debug["rtd"] = round(c._rt_travel, 2)
+            c.last_debug["rta"] = 0
+            return command, False
+
+    # -- active (or just triggered this frame)
+    # Travel bound: real frames accumulate the odom pose chord (the
+    # trigger frame adds 0, its base pose was just latched); NO_CLOUD
+    # frames count the issued distance (speed x time on the return).
+    if no_cloud:
+        c._rt_travel = s.return_speed_mps * (now - c._rt_start_t)
+        if x is not None:
+            c._rt_prev_xy = (x, y)
+    else:
+        if x is not None and c._rt_prev_xy is not None:
+            c._rt_travel += math.hypot(x - c._rt_prev_xy[0],
+                                       y - c._rt_prev_xy[1])
+            c._rt_prev_xy = (x, y)
+        elif x is not None:
+            c._rt_prev_xy = (x, y)
+
+    # Rear-clearance abort (rta=3): a blocked rear kills the reverse
+    # before any bound can run (inf = no obstacle in the rear band ->
+    # the residual test is False -> free).
+    clearance = _rear_clearance(c, obstacles, p)
+    if (clearance - p.recovery_rear_extent_m
+            - p.recovery_rear_margin_m < p.recovery_rear_min_move_m):
+        return _halt(3)
+    # Odom abort (rta=4): non-finite pose or a > 1.0 m odometry jump
+    # while reactive (latched by _return_track_observe).
+    if c._rt_odom_bad:
+        return _halt(4)
+    # Bounds: distance FIRST (an exact 20.0 m / 40.0 s tie is rta=2),
+    # then time.
+    if c._rt_travel >= g.return_max_m - 1e-9:
+        return _halt(2)
+    if now - c._rt_start_t >= g.return_max_s:
+        return _halt(1)
+
+    # Cursor on the FROZEN own-trace path: the path-end halt (rta=6)
+    # fires once the robot is within lost_lat_m of the CONFIRMED pose
+    # (spec 4.1: "Pfadende ... Abstand zu confirmed <= lost_lat_m" --
+    # the goal is the confirmed corridor, not the first ring entry,
+    # which the rolling window may have trimmed away from it).  The
+    # target anchors on the entry NEAREST the robot and walks toward
+    # the path start (the confirmed side): the first entry there at
+    # >= lost_lat_m.  The spec's literal newest-first walk is unstable
+    # while reversing -- once the robot is > lost_lat_m from the
+    # newest (trigger-side) entry that entry itself satisfies the
+    # test, the nose flips by pi and the robot limit-cycles around
+    # the trigger point instead of running back to the confirmed
+    # side; the nearest-anchored walk keeps the target on the
+    # confirmed side of the robot.  When every entry is < lost_lat_m
+    # ahead (the robot has run the path into the confirmed corridor)
+    # the target vanishes and the reverse continues straight (w = 0)
+    # on the last heading until the confirmed ball releases it (heal)
+    # or a bound halts it.  The nose points AWAY from the target so
+    # the reverse runs toward it; the rate is P-gained (return_kp)
+    # and clamped to the existing spin budget.  (The nose vector is
+    # target->robot: the same angle as atan2(ty-y, tx-x) + pi, exact
+    # in the collinear straight-line case.)
+    if x is None:
+        w = 0.0
+    else:
+        confirmed = c._seg_confirmed
+        if (confirmed is not None
+                and math.hypot(x - confirmed[0], y - confirmed[1])
+                <= s.lost_lat_m):
+            return _halt(6)
+        tx = ty = None
+        if c._rt_path:
+            i0 = min(
+                range(len(c._rt_path)),
+                key=lambda i: math.hypot(
+                    x - c._rt_path[i][0], y - c._rt_path[i][1]))
+            for i in range(i0, -1, -1):
+                ex, ey = c._rt_path[i]
+                if math.hypot(x - ex, y - ey) >= s.lost_lat_m:
+                    tx, ty = ex, ey
+                    break
+        if tx is None or pose_yaw is None:
+            w = 0.0
+        else:
+            yaw_d = math.atan2(y - ty, x - tx)
+            err = math.atan2(math.sin(yaw_d - pose_yaw),
+                             math.cos(yaw_d - pose_yaw))
+            w = max(-p.escape_spin_rate,
+                    min(p.escape_spin_rate, s.return_kp * err))
+    c.last_debug["rt"] = 1
+    c.last_debug["rtd"] = round(c._rt_travel, 2)
+    c.last_debug["rta"] = 0
+    c.last_behavior_path = ("RETURN", "trace")
+    return (-s.return_speed_mps, float(w)), True
+
+
+# ---------------------------------------------------------------------------
+# Wedge-return guard (Gate W, v0.7.1; constructor-only switch, default OFF)
+# ---------------------------------------------------------------------------
+
+# Progress ring cap (10 s at 10 Hz is ~101 entries; the cap is a memory
+# bound, not a behaviour threshold) and the slide-window coverage
+# tolerance (the 9-10 Hz frame jitter must not reject a complete ring;
+# a gap only blocks the trigger frame via the no-message latch, it never
+# ends the episode itself -- plan revision R1).
+_WR_PROG_HIST_CAP = 512
+_WR_CHORD_GAP_TOL_S = 0.25
+
+
+def _wedge_reset_episode(c: Any) -> None:
+    """Re-arm Gate W's episode state to the fresh values.
+
+    Clears the dwell accumulator, the episode-onset latches (recovery
+    budget base, spin counter), the one-attempt latch, the running/halt
+    state, the frozen path and the odom/gap latches.  ``reset()`` sets
+    the same values; the cumulative trigger count ``_wr_count`` (wrn) is
+    per-run telemetry and is NOT part of the episode -- it is left
+    untouched (reset() clears it).
+    """
+    c._wr_loss_accum_s = 0.0
+    c._wr_last_t = None
+    c._wr_loss_start_pose = None
+    c._wr_rn_at_loss = 0
+    c._wr_spin_episodes = 0
+    c._wr_spin_prev = False
+    c._wr_ok_since = None
+    c._wr_done = False
+    c._wr_active = False
+    c._wr_halt_code = None
+    c._wr_halt_since = None
+    c._wr_start_t = None
+    c._wr_travel = 0.0
+    c._wr_prev_xy = None
+    c._wr_path = []
+    c._wr_last_kappa = 0.0
+    c._wr_odom_bad = False
+    c._wr_no_message = False
+
+
+def _wedge_return_release(c: Any) -> None:
+    """Release Gate W on a frame owned by the start guard or Gate C.
+
+    An owned frame skips the wedge step entirely, so the wedge state
+    must be re-armed here: the claim ends a pre-attempt episode and
+    kills a running reverse or a latched halt (no stale chord, travel
+    or active state may survive the claim -- plan revision R1), the
+    per-frame handback marker is cleared, and the four ON-only
+    telemetry keys are written so the owned frame carries the same
+    ``wr/wrd/wra/wrn`` as every other ON frame.  The owner's regime
+    pair is left untouched, and OFF cores (guard trio incomplete) run
+    the bit-identical baseline without any state write.
+    """
+    if (c.wedge_return_guard is None or c.start_escape_guard is None
+            or c.return_track_guard is None):
+        return
+    _wedge_reset_episode(c)
+    c._wr_handback = False
+    c.last_debug["wr"] = 0
+    c.last_debug["wrd"] = 0.0
+    c.last_debug["wra"] = 0
+    c.last_debug["wrn"] = c._wr_count
+
+
+def _wedge_goal(
+        c: Any, x: float, y: float
+) -> tuple[float, float] | None:
+    """Gate W cursor on the frozen own-odometry path.
+
+    Anchors on the path entry nearest the robot and walks toward the
+    path start; the first entry at >= ``lost_lat_m`` is the target (the
+    same arithmetic as the Gate C cursor, on the wedge's own frozen
+    list).  None when every entry is closer than ``lost_lat_m`` (path
+    end / no trace): the caller fails closed with wra=6.  Never the
+    confirmed corridor pose.
+    """
+    path = c._wr_path
+    if not path:
+        return None
+    i0 = min(range(len(path)),
+             key=lambda i: math.hypot(x - path[i][0],
+                                      y - path[i][1]))
+    lat = c.start_escape_guard.lost_lat_m
+    for i in range(i0, -1, -1):
+        ex, ey = path[i]
+        if math.hypot(x - ex, y - ey) >= lat:
+            return (ex, ey)
+    return None
+
+
+def _wedge_chord_ok(
+        c: Any, x: float, y: float, now: float, g: Any
+) -> bool:
+    """The 10 s slide-chord gate (no progress): the oldest kept ring
+    entry must cover the window start (fail-closed on a missing entry)
+    and the pose chord from there to now must be <= progress_max_m."""
+    h = c._wr_prog_hist
+    if len(h) < 2:
+        return False
+    if h[0][0] > now - g.progress_window_s + _WR_CHORD_GAP_TOL_S:
+        return False
+    return math.hypot(x - h[0][1], y - h[0][2]) <= g.progress_max_m + 1e-9
+
+
+def _wedge_return_observe(
+        c: Any,
+        pose: tuple[float, float, float] | np.ndarray | None,
+        path_distance: float,
+        now: float,
+        has_finite: bool,
+) -> None:
+    """Per-frame Gate W pre-perception observation (switch ON only).
+
+    Runs in ``ControllerCore.process`` BEFORE ``perception.update`` (and
+    directly in the unit seam): odometry-only, never any world
+    reference.  Guarded so OFF cores never reach it.
+
+    (1) the sensor gap / no-message latch: a gap above the existing
+        ``stale_timeout`` latches ``_wr_no_message``; the step turns it
+        into the wra=5 halt of a running/halted wedge action and never
+        triggers on the stale frame itself (fail-closed).  A still-
+        untriggered episode is not continued blindly: the stale frame is
+        excluded from the trigger gate, while the episode's dwell keeps
+        the recorded frame intervals (the open-loop fixtures' capture
+        holes are the same elapsed time -- the preregistered proxy
+        counts ``elapsed = t - t0``);
+    (2) the odom bad-pose latch: a non-finite pose latches
+        ``_wr_odom_bad`` while reactive only (a corrupted pose on a
+        pre-attempt trigger frame latches nothing -- the step's trigger
+        gate fails closed on ``pose_ok`` there instead), while an
+        odometry jump > 1.0 m against the previous finite pose latches
+        while reactive or while a pre-attempt episode is open; the jump
+        check is applied on fresh data only (gap <= stale_timeout, a
+        capture hole is not a pose corruption).  The step blocks the
+        trigger on the latch and fails closed with wra=4 while active;
+        the latch persists until an episode reset (fail-closed, plan
+        revision R1);
+    (3) the progress ring ``_wr_prog_hist`` [(t, x, y)] over the last
+        ``progress_window_s`` and the guard's own odometry trace ring
+        ``_wr_trace`` [(x, y, yaw, path_distance)] over the last
+        ``return_max_m`` (20 m) / 512 entries, finite poses only, fed
+        only on frames whose raw message carried finite points (a
+        message without finite points adds no progress evidence and no
+        path -- same structure and trimming as the return guard's own
+        ring; the frozen wedge path is snapshotted from this ring at
+        trigger, never from the confirmed corridor pose).
+    """
+    g = c.wedge_return_guard
+    if (g is None or c.start_escape_guard is None
+            or c.return_track_guard is None):
+        return
+    _reactive = c._wr_active or c._wr_halt_code is not None
+    # (1) gap / no-message latch (the step aborts a running/halted action
+    # with wra=5 and never triggers on the stale frame itself).
+    _last_t = c.last_update_time
+    _gap = 0.0 if _last_t is None else max(now - _last_t, 0.0)
+    c._wr_no_message = bool(_gap > c.params.stale_timeout)
+    # (2) pose validity / jump latch (odometry).
+    if pose is None or len(pose) < 3:
+        if _reactive:
+            c._wr_odom_bad = True
+        return
+    try:
+        x, y, yaw = float(pose[0]), float(pose[1]), float(pose[2])
+    except (TypeError, ValueError):
+        if _reactive:
+            c._wr_odom_bad = True
+        return
+    if not (math.isfinite(x) and math.isfinite(y)
+            and math.isfinite(yaw)):
+        if _reactive:
+            c._wr_odom_bad = True
+        return
+    # (2) pose validity / jump latch (odometry): while reactive OR while
+    # a pre-attempt episode is open (a corrupted pose on a trigger frame
+    # must not seed a blind reverse, plan revision R1); on a stale frame
+    # (gap > stale_timeout) a capture hole is not a pose corruption, so
+    # the jump is not checked there.
+    if ((_reactive or c._wr_last_t is not None)
+            and not c._wr_no_message
+            and c._wr_last_pose is not None):
+        _px, _py, _ = c._wr_last_pose
+        if math.hypot(x - _px, y - _py) > 1.0:
+            c._wr_odom_bad = True
+    c._wr_last_pose = (x, y, yaw)
+    # (3) progress ring and own odometry trace ring (finite raw cloud).
+    if has_finite:
+        c._wr_prog_hist.append((now, x, y))
+        _cut = now - g.progress_window_s - 1e-9
+        while (len(c._wr_prog_hist) > 1
+               and c._wr_prog_hist[0][0] < _cut):
+            c._wr_prog_hist.pop(0)
+        if len(c._wr_prog_hist) > _WR_PROG_HIST_CAP:
+            del c._wr_prog_hist[:-_WR_PROG_HIST_CAP]
+        # own trace ring: last <= return_max_m of path distance, the
+        # 512-entry cap (the frozen path is snapshotted at trigger).
+        c._wr_trace.append((x, y, yaw, float(path_distance)))
+        _trace_max = c.return_track_guard.return_max_m
+        while (len(c._wr_trace) > 1
+               and (c._wr_trace[-1][3] - c._wr_trace[0][3]) > _trace_max):
+            c._wr_trace.pop(0)
+        if len(c._wr_trace) > _WR_PROG_HIST_CAP:
+            del c._wr_trace[:-_WR_PROG_HIST_CAP]
+
+
+def _wedge_return_step(
+        c: Any,
+        command: tuple[float, float],
+        obstacles: np.ndarray,
+        now: float,
+        pose_xy: tuple[float, float] | None,
+        pose_yaw: float | None,
+        no_cloud: bool = False,
+) -> tuple[tuple[float, float], bool]:
+    """The wedge-return guard's frame step (Gate W, switch on the guard).
+
+    Positioned in ``behavior_step`` directly after the sheep wait (first
+    owner) and before the recovery regimes, and in ``_fallback`` for the
+    NO_CLOUD frames (``no_cloud=True``).  It only runs on frames no
+    earlier owner claimed: an owned start-guard or Gate C frame takes the
+    early-owner return instead, where the claim release
+    (:func:`_wedge_return_release`) re-arms the episode and writes the
+    telemetry (plan revision R1).  Returns ``(command,
+    owns_frame)`` and writes the four ON-only debug keys ``wr`` (0 idle,
+    1 reverse, 2 halt-owned, 3 heal handback, 4 halt-timeout handback),
+    ``wrd`` (accumulated reverse travel, m), ``wra`` (0 none/heal, 1
+    time, 2 distance, 3 rear/no measurement, 4 odom invalid, 5 no
+    message/stale, 6 path end/no trace/no target, 7 sheep preemption,
+    8 alignment) and ``wrn`` (cumulative triggers) on every call.
+    Gate C state (``_rt_*``) is only read, never written; the wedge
+    never spins in place and never issues a forward command.
+
+    Trigger (Gate W): a clean intermediate frame (no Gate C loss/return/
+    halt, recovery/escape/hold windows all None, recovery cooldown
+    elapsed) with the start region done, a finite raw cloud (cb=0),
+    finite odom pose, rowok=0, the cumulative rowok=0 dwell >=
+    loss_min_s, the 10 s slide chord <= progress_max_m (full ring
+    coverage), the local recovery budget exhausted (delta recovery_count
+    since the episode onset + observed spin windows >=
+    recovery_attempts_min), both sides <= the start guard's rowok band
+    edge (complement of Gate C), and no sheep evidence (shw/shc/shb,
+    sheep wait, sheep cooldown).  A fresh-data odometry jump > 1.0 m
+    latched while the episode is open blocks the trigger (``_wr_odom_bad``
+    is only cleared by an episode reset -- fail-closed, plan revision
+    R1).  One attempt per episode (_wr_done); the episode and the
+    latch end only on sustained rowok=1 >= lost_confirm_s, a sheep wait
+    claim, a start-guard / Gate C claim (release), a NO_CLOUD fallback
+    frame (pre-attempt only), or reset().
+
+    Action: bounded reverse (v = -return_speed_mps, |w| <=
+    escape_spin_rate) on the FROZEN own-odometry trace ring (read only;
+    never ``_seg_confirmed``), with the rear hard gate at trigger and
+    every frame, distance-first bounds (return_max_m / return_max_s), a
+    rear half-plane alignment gate and the path-end fail-closed (a
+    ``None`` goal on the trigger frame halts with wra=6 immediately, no
+    blind straight reverse -- plan revision R1); every abort halts (0,0)
+    owned for at most reacquire_window_s and hands the frame back
+    (wr=4) without retry.  A sustained rowok=1 heals (wr=3) with the
+    latched curvature seeded onto prev_kappa.  NO_CLOUD frames never
+    trigger, abort a running action with wra=5 and release a pre-attempt
+    episode.
+    """
+    g = c.wedge_return_guard
+    if (g is None or c.start_escape_guard is None
+            or c.return_track_guard is None):
+        # Guard OFF (or a guard trio incomplete): the baseline core runs
+        # the unchanged chain -- no state write at all (plan revision R1).
+        return command, False
+    c._wr_handback = False
+    s = c.start_escape_guard
+    rtg = c.return_track_guard
+    p = c.params
+    x = y = None
+    if pose_xy is not None:
+        try:
+            x, y = float(pose_xy[0]), float(pose_xy[1])
+        except (TypeError, ValueError, IndexError):
+            x = y = None
+    pose_ok = (x is not None and y is not None
+               and math.isfinite(x) and math.isfinite(y)
+               and pose_yaw is not None
+               and math.isfinite(float(pose_yaw)))
+
+    def _keys(wr: int, wra: int) -> None:
+        c.last_debug["wr"] = wr
+        c.last_debug["wrd"] = round(c._wr_travel, 2)
+        c.last_debug["wra"] = wra
+        c.last_debug["wrn"] = c._wr_count
+
+    def _halt(code: int) -> tuple[tuple[float, float], bool]:
+        # terminal fail-closed halt (owned (0,0)); the heal (wr=3) or
+        # the reacquire_window_s timeout (wr=4) releases it, no retry.
+        c._wr_active = False
+        c._wr_halt_code = code
+        c._wr_halt_since = now
+        c.last_behavior_path = (None if code == 5
+                                else ("WEDGE", "halt"))
+        _keys(2, code)
+        return (0.0, 0.0), True
+
+    _no_cloud = bool(no_cloud)
+    _rowok = int(c._seg_rowok) if not _no_cloud else None
+
+    # (0) RT-claim release (plan revision R1): while the Gate C domain
+    # is claimed (active reverse, terminal halt, or loss confirmation)
+    # the wedge step must not run its own episode: re-arm it, clear the
+    # handback marker and report wr=0 so the frame carries the full ON
+    # telemetry.  This covers the frames where the step runs despite an
+    # RT state (the NO_CLOUD fallback seam, where the RT step has no
+    # early return); on the main chain the early-owner returns call the
+    # same release directly.
+    if (c._rt_active
+            or c._rt_halt_rta is not None
+            or c._rt_loss_since is not None):
+        _wedge_return_release(c)
+        return command, False
+
+    # (1) sheep wait claim: the sheep wait is the first owner (it claims
+    # the frame in behavior_step ahead of the wedge position).  The
+    # claim ends a pre-attempt episode and preempts a running reverse
+    # (wra=7, owned halt, no re-stamp once latched).  The cluster-detector
+    # flags (shc/shb) and the trigger cooldown do NOT end the episode:
+    # per the plan they only block the trigger frame (fixture a: shc/shb
+    # blips 50.58-51.0 s mid-episode must not restart the dwell).
+    _sheep_claim = (
+        int(c.last_debug.get("shw", 0) or 0) > 0
+        or bool(c._sheep_waiting)
+    )
+    if _sheep_claim and not _no_cloud:
+        if c._wr_active:
+            return _halt(7)
+        if c._wr_halt_code is None:
+            _wedge_reset_episode(c)
+            c.last_behavior_path = None
+            _keys(0, 0)
+            return command, False
+
+    # (2) sustained rowok=1 >= lost_confirm_s: heal (active/halted ->
+    # wr=3 handback, first owner) or episode reset (pre-attempt / post-
+    # handback latch cleared).  A single rowok=1 frame only pauses.
+    if _no_cloud:
+        c._wr_ok_since = None
+    else:
+        _sustained = False
+        if _rowok == 1:
+            if c._wr_ok_since is None:
+                c._wr_ok_since = now
+            elif now - c._wr_ok_since >= rtg.lost_confirm_s - 1e-9:
+                _sustained = True
+        else:
+            c._wr_ok_since = None
+        if _sustained:
+            if c._wr_active or c._wr_halt_code is not None:
+                # heal handback (first owner: the planner command stays)
+                c.prev_kappa = c._wr_last_kappa
+                c._zero_since = None
+                c._recovery_hold_done = False
+                c._pos_hist.clear()
+                c._yaw_hist.clear()
+                _wedge_reset_episode(c)
+                c._wr_handback = True
+                c.last_behavior_path = ("WEDGE", "reacquired")
+                _keys(3, 0)
+                return command, False
+            if (c._wr_loss_accum_s > 0.0 or c._wr_done
+                    or c._wr_last_t is not None):
+                # pre-attempt / post-handback episode latch: clear it.
+                _wedge_reset_episode(c)
+        # episode onset, dwell accumulator and spin-window tracker.
+        if _rowok == 0:
+            if (c._wr_last_t is None and not c._wr_done
+                    and not c._wr_active and c._wr_halt_code is None):
+                c._wr_last_t = now
+                c._wr_rn_at_loss = c._recovery_count
+                c._wr_spin_episodes = 0
+                c._wr_spin_prev = (
+                    c._escape_until is not None
+                    and now < c._escape_until)
+                if pose_ok:
+                    c._wr_loss_start_pose = (x, y, float(pose_yaw))
+        if c._wr_last_t is not None:
+            if _rowok == 0:
+                c._wr_loss_accum_s += max(now - c._wr_last_t, 0.0)
+            c._wr_last_t = now
+            _spin_now = (c._escape_until is not None
+                         and now < c._escape_until)
+            if _spin_now and not c._wr_spin_prev:
+                c._wr_spin_episodes += 1
+            c._wr_spin_prev = _spin_now
+
+    # (3) terminal halt (owned (0,0), wr=2; heal handled above): the
+    # reacquire_window_s timeout hands the frame back (wr=4, the code
+    # stays in wra) and ends the episode without retry (_wr_done).
+    if c._wr_halt_code is not None:
+        _code = int(c._wr_halt_code)
+        c.last_behavior_path = (
+            None if _code == 5 else ("WEDGE", "halt"))
+        _keys(2, _code)
+        if c._wr_halt_since is None:
+            c._wr_halt_since = now
+        elif now - c._wr_halt_since >= s.reacquire_window_s - 1e-9:
+            _wedge_reset_episode(c)
+            c._wr_done = True
+            c._wr_handback = True
+            c.last_behavior_path = ("WEDGE", "halt_timeout")
+            _keys(4, _code)
+            return command, False
+        return (0.0, 0.0), True
+
+    # (4) NO_CLOUD frame (fallback seam): never triggers; a running
+    # reverse is aborted with wra=5 (fail-closed: no pose trust without
+    # a cloud) and handed to the halt branch above on the next frame.
+    # A pre-attempt episode is released instead: the fallback stretch is
+    # not dwell evidence, and the return frame must not inherit the
+    # bridged interval (plan revision R1; the a/b fixtures carry zero
+    # fallback frames, so the F1 pins are unaffected).
+    if _no_cloud:
+        if c._wr_active:
+            return _halt(5)
+        _wedge_reset_episode(c)
+        c.last_behavior_path = None
+        _keys(0, 0)
+        return command, False
+
+    # (5) active bounded reverse on the frozen own-odometry path.
+    if c._wr_active:
+        if c._wr_no_message:
+            # stale-but-present message: the observe gap latch aborts.
+            return _halt(5)
+        if c._wr_odom_bad or not pose_ok:
+            return _halt(4)
+        if x is not None and c._wr_prev_xy is not None:
+            c._wr_travel += math.hypot(x - c._wr_prev_xy[0],
+                                       y - c._wr_prev_xy[1])
+        if x is not None:
+            c._wr_prev_xy = (x, y)
+        # rear hard gate every frame (no measurement = no move).
+        clearance = _rear_clearance(c, obstacles, p)
+        if (obstacles.size == 0
+                or (clearance - p.recovery_rear_extent_m
+                    - p.recovery_rear_margin_m
+                    < p.recovery_rear_min_move_m)):
+            return _halt(3)
+        # bounds: distance first (an exact 20 m / 40 s tie is wra=2),
+        # then time.
+        if c._wr_travel >= rtg.return_max_m - 1e-9:
+            return _halt(2)
+        if now - c._wr_start_t >= rtg.return_max_s - 1e-9:
+            return _halt(1)
+        # cursor on the frozen path (path end -> wra=6) and the rear
+        # half-plane alignment gate (the target must lie behind the
+        # heading, else wra=8).
+        goal = _wedge_goal(c, x, y)
+        if goal is None:
+            return _halt(6)
+        tx, ty = goal
+        if ((tx - x) * math.cos(pose_yaw)
+                + (ty - y) * math.sin(pose_yaw)) >= 0.0:
+            return _halt(8)
+        yaw_d = math.atan2(y - ty, x - tx)
+        err = math.atan2(math.sin(yaw_d - pose_yaw),
+                         math.cos(yaw_d - pose_yaw))
+        w = max(-p.escape_spin_rate,
+                min(p.escape_spin_rate, s.return_kp * err))
+        c.last_behavior_path = ("WEDGE", "return")
+        _keys(1, 0)
+        return (-s.return_speed_mps, float(w)), True
+
+    # (6) trigger gate (idle): all of Gate W on this clean frame.
+    _d = c.last_debug
+    _cb = _d.get("cb", 1)
+    _L = _d.get("L")
+    _R = _d.get("R")
+    try:
+        _sides_ok = (math.isfinite(float(_L))
+                     and math.isfinite(float(_R))
+                     and float(_L) <= s.rowok_dist_max_m + 1e-9
+                     and float(_R) <= s.rowok_dist_max_m + 1e-9)
+    except (TypeError, ValueError):
+        _sides_ok = False
+    _attempts = (c._recovery_count - c._wr_rn_at_loss
+                 + c._wr_spin_episodes)
+    _eligible = (
+        bool(c._seg_start_done)
+        and _rowok == 0
+        and _cb == 0
+        and pose_ok
+        and not c._rt_active
+        and c._rt_halt_rta is None
+        and c._rt_loss_since is None
+        and not c._wr_no_message
+        and not c._wr_odom_bad
+        and c._escape_until is None
+        and c._recovery_until is None
+        and c._recovery_hold_until is None
+        and now >= c._recovery_cooldown_until
+        and c._wr_loss_accum_s >= g.loss_min_s - 1e-9
+        and not c._wr_done
+        and not c._sheep_waiting
+        and now >= c._sheep_cooldown_until
+        and int(_d.get("shw", 0) or 0) == 0
+        and int(_d.get("shc", 0) or 0) == 0
+        and int(_d.get("shb", 0) or 0) == 0
+        and _sides_ok
+        and _attempts >= g.recovery_attempts_min
+        and _wedge_chord_ok(c, x, y, now, g)
+    )
+    if not _eligible:
+        _keys(0, 0)
+        return command, False
+
+    # -- trigger frame: path freeze from the own-odometry ring (read
+    # only; never _seg_confirmed), then the first action frame's
+    # fail-closed checks (trace, rear, path end, alignment) and the
+    # bounded reverse (travel 0 at trigger, previous pose = trigger).
+    c._wr_count += 1
+    c._wr_done = True
+    c._wr_active = True
+    c._wr_start_t = now
+    c._wr_travel = 0.0
+    c._wr_prev_xy = (x, y)
+    c._wr_last_kappa = c.prev_kappa
+    c._wr_odom_bad = False
+    c._wr_no_message = False
+    c._wr_halt_code = None
+    c._wr_halt_since = None
+    ring = c._wr_trace
+    if len(ring) < 2:
+        return _halt(6)
+    c._wr_path = [(float(e[0]), float(e[1])) for e in ring]
+    clearance = _rear_clearance(c, obstacles, p)
+    if (obstacles.size == 0
+            or (clearance - p.recovery_rear_extent_m
+                - p.recovery_rear_margin_m
+                < p.recovery_rear_min_move_m)):
+        return _halt(3)
+    goal = _wedge_goal(c, x, y)
+    if goal is None:
+        # Every trace entry is within lost_lat_m (path end): fail
+        # closed on the trigger frame itself -- no blind straight
+        # reverse without a target (plan revision R1).
+        return _halt(6)
+    else:
+        tx, ty = goal
+        if ((tx - x) * math.cos(pose_yaw)
+                + (ty - y) * math.sin(pose_yaw)) >= 0.0:
+            return _halt(8)
+        yaw_d = math.atan2(y - ty, x - tx)
+        err = math.atan2(math.sin(yaw_d - pose_yaw),
+                         math.cos(yaw_d - pose_yaw))
+        w = max(-p.escape_spin_rate,
+                min(p.escape_spin_rate, s.return_kp * err))
+    c.last_behavior_path = ("WEDGE", "return")
+    _keys(1, 0)
+    return (-s.return_speed_mps, float(w)), True
 
 
 def _start_escape_guard_step(
@@ -1530,6 +2658,24 @@ def behavior_step(
         # _publish_command), not the process() return value (the cloud
         # callback discards it) - a guard-owned frame must write the
         # issued command to last_command like every other regime.
+        # The escape claim skips the W step below: release the wedge
+        # episode so no dwell / active state survives the claim and
+        # the owned frame carries the full ON telemetry (plan revision
+        # R1).
+        _wedge_return_release(c)
+        c.last_command = command
+        return command
+    # Reserved position after the start-escape guard (the return switch):
+    # owns the frame while returning on the own odometry trace or at a
+    # terminal halt; the heal handback claims it too (first-owner rule).
+    command, _rt_owned = _return_track_step(
+        c, command, obstacles, now, pose_xy, pose_yaw)
+    if _rt_owned or c._rt_handback:
+        # The Gate C claim (or its heal handback) skips the W step
+        # below: release the wedge episode so no stale chord, dwell,
+        # active reverse or halt survives the claim, and write the full
+        # ON telemetry on the owned frame (plan revision R1).
+        _wedge_return_release(c)
         c.last_command = command
         return command
     # A crossing sheep blocks the corridor: wait until the body clears
@@ -1552,8 +2698,32 @@ def behavior_step(
         c._rb_streak = 0
         c.last_debug["rec"] = 0
         c.last_behavior_path = ("SHEEP_WAIT", "sheep_wait")
+        if (c.wedge_return_guard is not None
+                and c.return_track_guard is not None
+                and c.start_escape_guard is not None):
+            # Wedge guard ON only: the sheep wait owns the frame (no
+            # regime pair, no command).  The step only re-arms the wedge
+            # state behind the first owner and preempts a running
+            # reverse into the owned wra=7 halt; the sheep pair stays.
+            _wedge_return_step(
+                c, c.last_command, obstacles, now, pose_xy, pose_yaw)
+            c.last_behavior_path = ("SHEEP_WAIT", "sheep_wait")
         return c.last_command
     c.last_debug.setdefault("shw", 0)
+    # Wedge-return guard position (candidate-only switch, v0.7.1):
+    # directly after the sheep wait (first owner) and before the
+    # recovery regimes.  Owns the frame while reversing on the frozen
+    # own-odometry path, at a bounded halt, or at the heal handback;
+    # otherwise returns (command, False) and the chain is unchanged.
+    # The step self-gates on the guard instance, so an OFF core (guard
+    # trio incomplete) runs the bit-identical baseline with no state
+    # write (plan revision R1); an owned frame never reaches this
+    # call (early-owner returns above released the episode instead).
+    command, _wr_owned = _wedge_return_step(
+        c, command, obstacles, now, pose_xy, pose_yaw)
+    if _wr_owned or c._wr_handback:
+        c.last_command = command
+        return command
     if p.recovery_enable:
         # Bounded in-place spin escape (see _maybe_start_escape). While
         # the spin window is active hold the spin command unless the

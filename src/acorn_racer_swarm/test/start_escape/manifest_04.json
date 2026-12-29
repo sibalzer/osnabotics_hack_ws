@@ -1,6 +1,6 @@
 {
   "label": "990054",
-  "runs": ["srv_base_add3_0190a6a/run_02"],
+  "runs": ["series_1c867/run_02"],
   "track": {
     "length_m": 950.0, "width_m": 0.9,
     "terrain_amplitude_m": 4.5, "terrain_wavelength_m": 70.0, "terrain_roughness": 3,

@@ -3,7 +3,7 @@
 regression tests (see ``test/plans/start_escape_ground_gate.md``).
 
 No raw lidar captures exist for the four historical start escapes, so each
-manifest in ``test/start_escape/manifest_<seed>.json`` describes a compact,
+manifest in ``test/start_escape/manifest_NN.json`` describes a compact,
 seeded point cloud that reproduces the logged start-frame signatures
 (``k0`` escape arc, straight free length, L/R gantry distances, ``lgs``,
 obstacle count).  This module is test-only: nothing here is imported by the

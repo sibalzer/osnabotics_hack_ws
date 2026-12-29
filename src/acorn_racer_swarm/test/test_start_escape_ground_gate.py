@@ -41,6 +41,14 @@ import fixture_gen as fg  # noqa: E402  (start_escape/)
 
 _DT = 0.1
 _SEEDS = ("990014", "990026", "990045", "990054")
+# The seed labels above are the logical fixture identifiers; the manifest
+# files themselves carry neutral names (manifest_01..04.json).
+_MANIFEST_FILES = {
+    "990014": "manifest_01.json",
+    "990026": "manifest_02.json",
+    "990045": "manifest_03.json",
+    "990054": "manifest_04.json",
+}
 
 
 def _mount():
@@ -54,7 +62,7 @@ def _params():
 
 def _manifest(label):
     return json.loads((_HERE / "start_escape"
-                       / f"manifest_{label}.json").read_text())
+                       / _MANIFEST_FILES[label]).read_text())
 
 
 def _make_core_off(mount, params):
@@ -170,7 +178,7 @@ class StartEscapeGroundGateTest(unittest.TestCase):
         return k0, free_straight, n
 
     # -- 1 ------------------------------------------------------------
-    def test_ground_gate_start_phantom_990014(self):
+    def test_ground_gate_start_phantom_manifest_01(self):
         """Far-field ground gate fires on the 990014 start phantom wall
         (local model active where the plane path would keep the wall as
         'obstacles') and the escape drift is suppressed."""
@@ -194,7 +202,7 @@ class StartEscapeGroundGateTest(unittest.TestCase):
                         "guard must suppress the start escape drift")
 
     # -- 2 ------------------------------------------------------------
-    def test_start_gate_no_bilateral_rows_990014_990026_990045_990054(self):
+    def test_start_gate_no_bilateral_rows_all_manifests(self):
         """While no pose is confirmed (no bilateral rows yet), the start
         gate clamps |k| to the start-gate bound and switches off once the
         conditions fail.  990026 rows sit outside the |y| <= 2.0 band, so

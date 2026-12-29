@@ -265,6 +265,66 @@ class StartEscapeGuard:
     return_kp: float = 2.0
 
 
+@dataclass
+class ReturnTrackGuard:
+    """Return-to-track guard (v0.6 spec; productionized on v0.7.1).
+
+    Candidate-only switch, NOT a ControllerParams field (the pinned
+    characterization asdict block must not grow; same convention as
+    ``start_escape_guard``): ``ControllerCore(...,
+    return_track_guard=None)`` keeps the bit-identical baseline, and an
+    instance activates the post-start-region breakout gate (start region
+    done, no bilateral rows, both side sectors clear beyond the existing
+    4.5 m rowok band edge, planner moving), the 1.0 s confirmation, and
+    the bounded reverse on the own odometry trace toward the last
+    confirmed pose.
+
+    Deliberately only three fields: every other threshold is REUSED, not
+    re-declared -- the start guard's ``lost_lat_m`` /
+    ``return_speed_mps`` / ``return_kp``, ControllerParams'
+    ``escape_spin_rate`` / recovery-rear envelope / ``stale_timeout``.
+    Only the return-specific bounds are new (the 1.0 s confirmation
+    window, the 20 m / 40 s return caps).  ``lost_confirm_s`` equals the
+    existing 1.0 s stuck-time value by design.
+    """
+    lost_confirm_s: float = 1.0
+    return_max_s: float = 40.0
+    return_max_m: float = 20.0
+
+
+@dataclass
+class WedgeReturnGuard:
+    """Wedge/in-row stall guard (Gate W, v0.7.1; default OFF).
+
+    Candidate-only switch, NOT a ControllerParams field (the pinned
+    characterization asdict block must not grow; same convention as
+    ``start_escape_guard`` / ``return_track_guard``): ``ControllerCore(...,
+    wedge_return_guard=None)`` keeps the bit-identical baseline, and an
+    instance activates the second error guard for the in-row wedge
+    (rowok lost between the border rows for a long dwell without
+    progress and with the recovery budget exhausted).  The guard only
+    runs while the return and start guards are set as well (its action
+    reuses the start guard's ``lost_lat_m`` / ``return_speed_mps`` /
+    ``return_kp`` and the return guard's 20 m / 40 s caps and
+    own-odometry trace ring, read only; Gate C is untouched).
+
+    Deliberately only four fields: the dwell threshold (30-45 s band,
+    chosen 35 s), the 10 s progress-slide window and chord cap (no
+    progress), and the recovery-budget axis (freeze into a local gate:
+    delta recovery_count + observed spin windows since the loss onset,
+    never a global ControllerParams recovery cap).  Every other bound is
+    REUSED: ControllerParams' ``escape_spin_rate`` / recovery-rear
+    envelope / ``stale_timeout``, the start guard's ``rowok_dist_max_m``
+    (the 4.5 m side band edge, complement to Gate C), and the return
+    guard's ``lost_confirm_s`` / ``reacquire_window_s`` /
+    ``return_max_m`` / ``return_max_s``.
+    """
+    loss_min_s: float = 35.0
+    progress_window_s: float = 10.0
+    progress_max_m: float = 1.5
+    recovery_attempts_min: int = 3
+
+
 class ControllerCore:
     """Stateful pure controller: feed sensor snapshots, get commands."""
 
@@ -279,9 +339,12 @@ class ControllerCore:
         sheep_static_rehold_enable: bool = False,
         sheep_static_rehold_window: float = 90.0,
         sheep_static_rehold_radius: float = 1.0,
+        sheep_static_rehold_rest_enable: bool = False,
         sheep_edge_confirm_enable: bool = False,
         sheep_timeout_decay_enable: bool = False,
         sheep_timeout_decay_reset_path: float = 20.0,
+        return_track_guard: ReturnTrackGuard | None = None,
+        wedge_return_guard: WedgeReturnGuard | None = None,
     ):
         self.mount = mount or LidarMount()
         self.params = params or ControllerParams()
@@ -353,6 +416,39 @@ class ControllerCore:
         # latches and is never suppressed (safety-first, CLAUDE-Vorgabe C).
         self._sheep_static_obs_pts: list[np.ndarray] | None = None
         self._sheep_static_obs_moving = False
+        # v0.7.1 rest-object re-hold (constructor-only switch, NOT a
+        # ControllerParams field -- the pinned characterization asdict
+        # block must not grow; same convention as
+        # sheep_static_rehold_enable).  The re-hold gate's "same
+        # stationary object" test: every current anchor-near trigger
+        # cluster's WORLD point set vs the anchor-time reference
+        # (_sheep_static_rest_ref, captured from _sheep_static_block_pts
+        # at the timeout release) by one-direction retained fraction
+        # (>= 80 % of the current points within 5 cm of the reference;
+        # pose-robust, see behavior._SHEEP_STATIC_REST_*) plus point
+        # count ratio (>= 50 % of the reference's count; catches a
+        # small moving object sitting on an old look-alike's footprint
+        # -- a real sheep on the old box footprint keeps 0.938 of the
+        # retained fraction but only 25 % of the points).  A jittered
+        # static look-alike keeps ~99 % of its visible points matched
+        # and >= 58 % of its points at every pose the trigger can latch
+        # at (measured Gazebo lidar noise floor plus the x >= 1.2 m
+        # window approach clip) -> suppressed; a moving sheep is
+        # below a gate -> never suppressed (the wait latches,
+        # safety-first).  Default OFF:
+        # the legacy 1e-6 frame-to-frame identity observation runs
+        # (bit-identical); with it on the gate reads only the rest
+        # state (the legacy observation branches out before running).
+        self._sheep_static_rest_enable = bool(
+            sheep_static_rehold_rest_enable)
+        self._sheep_static_rest_ref: np.ndarray | None = None
+        self._sheep_static_rest_moving = False
+        # Raw robot-frame points of the top blocking cluster seen while
+        # waiting: the timeout-release rest-reference transform source
+        # (None until the first waiting frame with a blocking cluster;
+        # written only with the rest switch ON, like the anchor
+        # transform source _sheep_static_block_xy beside it).
+        self._sheep_static_block_pts: np.ndarray | None = None
         # Max |cy| over the trigger clusters of the last (and the one
         # before the last) streak-counted trigger frame -- the "confirm
         # pair" read by the band-edge tier-1 boundary
@@ -457,6 +553,99 @@ class ControllerCore:
         # Inert trace hook (see behavior.behavior_step): None on NO_CLOUD
         # frames, else the frame's (entry, issuing) regime pair.
         self.last_behavior_path = None
+        # Return-to-track guard (candidate-only switch, v0.6 spec): the
+        # guard instance (None = OFF, bit-identical baseline) plus the
+        # guard's per-episode state, all reset() to these same values.
+        # Inert unless the guard AND the start-escape guard are both set
+        # (the return reuses the start guard's thresholds).
+        self.return_track_guard = return_track_guard
+        # The own-odometry trace RING (x, y, yaw, path_distance), last
+        # <= 20 m, kept by behavior._return_track_observe on every raw
+        # frame -- it keeps moving during the return as well (the path
+        # distance is odometry and counts the reverse travel too).
+        self._rt_trace: list = []
+        # The FROZEN return path [(x, y), ...] (confirmed -> trigger),
+        # snapshotted from the ring at trigger and untouched afterwards
+        # (spec 4.1: "eingefrorene Spur confirmed->Trigger"); the
+        # cursor walks it, the ring must not trim it out from under
+        # the return.
+        self._rt_path: list = []
+        self._rt_loss_since: float | None = None  # gate C latch (now)
+        self._rt_active = False  # a return episode is running
+        self._rt_halt_rta: int | None = None  # terminal halt code latch
+        self._rt_start_t: float | None = None  # trigger time (40 s bound)
+        self._rt_last_kappa = 0.0  # curvature memory latched at trigger
+        self._rt_travel = 0.0  # return travel since trigger (m)
+        self._rt_prev_xy: tuple[float, float] | None = None  # chord base
+        self._rt_last_pose: tuple[float, float, float] | None = None
+        self._rt_odom_bad = False  # non-finite pose / > 1.0 m jump latch
+        self._rt_handback = False  # per-frame heal handback marker
+        # Wedge-return guard (Gate W, candidate-only switch, v0.7.1,
+        # default OFF): the guard instance (None = OFF, bit-identical
+        # baseline) plus its own per-episode state, all reset() to these
+        # same values.  Inert unless the wedge, return and start guards
+        # are all set (the action reuses their bounds and the return
+        # guard's own-odometry trace ring, read only).
+        self.wedge_return_guard = wedge_return_guard
+        # Cumulative rowok=0 dwell of the current loss episode (s).
+        self._wr_loss_accum_s = 0.0
+        # Time base of the dwell accumulator (None = no episode open).
+        self._wr_last_t: float | None = None
+        # Pose at the episode onset (informational; never a return target).
+        self._wr_loss_start_pose: tuple[float, float, float] | None = None
+        # Progress ring [(t, x, y)] over the last progress_window_s,
+        # finite poses only (the slide-chord gate; fail-closed if the
+        # window is not covered).
+        self._wr_prog_hist: list = []
+        # The wedge guard's own odometry trace ring (x, y, yaw,
+        # path_distance), last <= return_max_m (20 m) / <= 512 entries,
+        # fed by _wedge_return_observe on every raw frame with finite
+        # points (same structure and trimming as the return guard's
+        # ring; the frozen wedge path is snapshotted from it at trigger).
+        self._wr_trace: list = []
+        # _recovery_count at the episode onset (the recovery-budget
+        # axis is local: delta + observed spin windows, no global cap).
+        self._wr_rn_at_loss = 0
+        # Observed spin windows inside the episode (transitions of
+        # _escape_until from None/expired to active).
+        self._wr_spin_episodes = 0
+        # Effective active state of _escape_until on the previous frame.
+        self._wr_spin_prev = False
+        # Start time of the current rowok=1 stretch (heal/reset timer).
+        self._wr_ok_since: float | None = None
+        # One-attempt-per-episode latch (cleared only by sustained
+        # rowok=1 >= lost_confirm_s, a sheep wait claim, a start-guard /
+        # Gate C claim, a NO_CLOUD frame (pre-attempt only), or reset()).
+        self._wr_done = False
+        # A bounded reverse on the frozen own-odometry path is running.
+        self._wr_active = False
+        # Terminal halt code latch (wra; None = no halt).
+        self._wr_halt_code: int | None = None
+        # Entry time of the halt (the reacquire_window_s bound).
+        self._wr_halt_since: float | None = None
+        # Trigger time (the return_max_s bound) and accumulated reverse
+        # travel (m, odometry chord; the trigger frame counts 0).
+        self._wr_start_t: float | None = None
+        self._wr_travel = 0.0
+        self._wr_prev_xy: tuple[float, float] | None = None
+        # FROZEN own-odometry path [(x, y), ...] snapshotted from the
+        # wedge's own trace ring at trigger (oldest -> trigger pose).
+        self._wr_path: list = []
+        # Curvature memory latched at trigger (prev_kappa seed on heal).
+        self._wr_last_kappa = 0.0
+        # Non-finite / > 1.0 m odometry jump latch (while reactive or
+        # while a pre-attempt episode is open; cleared by episode reset
+        # only -- fail-closed, plan revision R1).
+        self._wr_odom_bad = False
+        # Raw-message gap / no-message latch (pre-perception).
+        self._wr_no_message = False
+        # Per-frame heal handback marker.
+        self._wr_handback = False
+        # Cumulative trigger count (debug key wrn; reset() only).
+        self._wr_count = 0
+        # Last finite odometry pose (the NO_CLOUD fallback pose and the
+        # jump-check base).
+        self._wr_last_pose: tuple[float, float, float] | None = None
         # Planner seam (b03 process() decomposition): the single protocol
         # and the default corridor-arc decision.  The constructor keyword
         # is the only injection point (no ROS parameter or flag); with no
@@ -494,6 +683,11 @@ class ControllerCore:
         self._sheep_static_block_xy = None
         self._sheep_static_obs_pts = None
         self._sheep_static_obs_moving = False
+        # Rest-object re-hold state (v0.7.1): no reference, not
+        # moving, no remembered blocked point set.
+        self._sheep_static_rest_ref = None
+        self._sheep_static_rest_moving = False
+        self._sheep_static_block_pts = None
         # Blockerfix band-edge confirm-pair state (switch-ON only in effect).
         self._sheep_prev_edge_cy = -1.0
         self._sheep_last_edge_cy = -1.0
@@ -532,6 +726,47 @@ class ControllerCore:
         self._seg_last_kappa = 0.0
         self._gg = 0
         self.last_behavior_path = None
+        # Return-to-track guard state: re-armed to the fresh values (the
+        # guard instance itself is constructor state, untouched).
+        self._rt_trace = []
+        self._rt_path = []
+        self._rt_loss_since = None
+        self._rt_active = False
+        self._rt_halt_rta = None
+        self._rt_start_t = None
+        self._rt_last_kappa = 0.0
+        self._rt_travel = 0.0
+        self._rt_prev_xy = None
+        self._rt_last_pose = None
+        self._rt_odom_bad = False
+        self._rt_handback = False
+        # Wedge-return guard state: re-armed to the fresh values (the
+        # guard instance itself is constructor state, untouched; the
+        # cumulative trigger count wrn is per-run telemetry and resets
+        # with the core).
+        self._wr_loss_accum_s = 0.0
+        self._wr_last_t = None
+        self._wr_loss_start_pose = None
+        self._wr_prog_hist = []
+        self._wr_trace = []
+        self._wr_rn_at_loss = 0
+        self._wr_spin_episodes = 0
+        self._wr_spin_prev = False
+        self._wr_ok_since = None
+        self._wr_done = False
+        self._wr_active = False
+        self._wr_halt_code = None
+        self._wr_halt_since = None
+        self._wr_start_t = None
+        self._wr_travel = 0.0
+        self._wr_prev_xy = None
+        self._wr_path = []
+        self._wr_last_kappa = 0.0
+        self._wr_odom_bad = False
+        self._wr_no_message = False
+        self._wr_handback = False
+        self._wr_count = 0
+        self._wr_last_pose = None
 
     def _rear_clearance(self, obstacles: np.ndarray, p: ControllerParams) -> float:
         # Moved to behavior.py (bit-exact extraction).
@@ -571,8 +806,66 @@ class ControllerCore:
         decides the command, and the behaviour step
         (:func:`behavior.step`) runs the regime chain.  No state is written
         here: every write belongs to one of the three phases, under the
-        existing names.
+        existing names.  One guarded exception (return switch ON only):
+        the return guard's no-message/stale pre-set (rta=5) and its
+        own-odometry trace feed (:func:`behavior._return_track_observe`)
+        run on the raw frame BEFORE perception.update -- the trace is
+        odometry-only and must see frames the perception phase would
+        drop (the all-NaN captures).
         """
+        # Return-to-track guard (switch ON only): two pre-perception
+        # phases, both guarded so OFF cores run the bit-identical path.
+        #
+        # (1) The no-message / stale pre-set: a MISSING or STALE sensor
+        # message (gap > params.stale_timeout against the last processed
+        # frame, kept by perception.update in self.last_update_time)
+        # aborts an in-flight or confirming return with rta=5.  A message
+        # WITHOUT finite points (all-NaN) is NOT an abort: that is the
+        # free-field case where the return continues on the own trace.
+        # The terminal branch latches, so a latched halt is never
+        # re-stamped (idle cores never reach this at all).
+        _rt_no_message = (sensor_points is None or sensor_points.size == 0)
+        if (
+            self.return_track_guard is not None
+            and self.start_escape_guard is not None
+            and self._rt_halt_rta is None
+            and (self._rt_loss_since is not None or self._rt_active)
+            and (
+                _rt_no_message
+                or (self.last_update_time is not None
+                    and now - self.last_update_time
+                    > self.params.stale_timeout)
+            )
+        ):
+            self._rt_halt_rta = 5
+            self._rt_loss_since = None
+        # (2) The own-odometry trace feed: observed on the RAW frame
+        # (before perception.update can turn it into None), from the
+        # caller's pose -- odometry only, never any world reference.
+        # Spec 4.1: recorded while BOTH guards are set (the return
+        # reuses the start guard's confirmed corridor pose).
+        if (self.return_track_guard is not None
+                and self.start_escape_guard is not None):
+            _rt_has_finite = (not _rt_no_message
+                              and bool(np.isfinite(sensor_points).any()))
+            behavior._return_track_observe(
+                self, pose, path_distance, now, _rt_has_finite)
+        # Wedge-return guard (switch ON only): the same pre-perception
+        # seam as the return guard's trace feed.  The progress ring and
+        # the odom bad-pose latch must see every raw frame, and the
+        # no-message / stale gap is latched here because perception.update
+        # has already consumed last_update_time by the time the behaviour
+        # step runs.  A stale frame never triggers: the no-message latch
+        # blocks the trigger frame and the dwell is the elapsed wall-clock
+        # span, so capture holes bridge across (plan revision R1); a
+        # running wedge action aborts with wra=5.
+        if (self.wedge_return_guard is not None
+                and self.return_track_guard is not None
+                and self.start_escape_guard is not None):
+            _wr_has_finite = (not _rt_no_message
+                              and bool(np.isfinite(sensor_points).any()))
+            behavior._wedge_return_observe(
+                self, pose, path_distance, now, _wr_has_finite)
         f = perception.update(
             self, sensor_points, now,
             pose=pose, path_distance=path_distance)

@@ -7,10 +7,10 @@ Two scored series (outside the package) were run with the OLD trigger
 configuration (sheep_trigger_y = 0.65 m, sheep_clear_time = 0.6 s, no
 release free gate -- i.e. before the A1/B1 fix of e4fa2ad):
 
-    srv_stillhold1_48_789b1f0
+    series_7e41f
         8 sheep contacts, 6 unrecognised (shw = 0 over the whole
         crossing window)
-    srv_combo_v3hold1_48_fcee667
+    series_745ed
         9 sheep contacts, 8 unrecognised
 
 Per-event evidence is taken from the 1 Hz controller log
@@ -154,44 +154,44 @@ STOP_ZONE = 1.0              # free distance of the measured contact zone
 
 MEASURED = {
     # F1: persistent-body variants (|cy| > 0.85 -> band miss today)
-    "C1": dict(series="srv_combo_v3hold1_48_fcee667", run="run_02",
+    "C1": dict(series="series_745ed", run="run_02",
                sheep="sheep_00", touch="03:47:41.518Z", start="03:47:33.223Z",
                dt_touch=8.29, robot_dist=17.55,
                cx=1.73, cy=-0.87, xs=0.53, ys=1.12, n=184, cells=6, rel=+5.7),
-    "S1": dict(series="srv_stillhold1_48_789b1f0", run="run_01",
+    "S1": dict(series="series_7e41f", run="run_01",
                sheep="sheep_00", touch="02:53:41.813Z", start="02:53:33.718Z",
                dt_touch=8.10, robot_dist=17.57,
                cx=2.60, cy=-0.96, xs=0.55, ys=1.08, n=126, cells=7, rel=+5.2),
-    "S3": dict(series="srv_stillhold1_48_789b1f0", run="run_04",
+    "S3": dict(series="series_7e41f", run="run_04",
                sheep="sheep_00", touch="02:53:17.347Z", start="02:53:09.498Z",
                dt_touch=7.85, robot_dist=17.57,
                cx=3.12, cy=-1.10, xs=0.58, ys=1.12, n=85, cells=7, rel=+5.2),
-    "S4": dict(series="srv_stillhold1_48_789b1f0", run="run_06",
+    "S4": dict(series="series_7e41f", run="run_06",
                sheep="sheep_00", touch="02:56:40.365Z", start="02:56:32.655Z",
                dt_touch=7.71, robot_dist=17.57,
                cx=2.53, cy=-1.08, xs=0.60, ys=1.14, n=131, cells=7, rel=+5.3),
-    "S5": dict(series="srv_stillhold1_48_789b1f0", run="run_19",
+    "S5": dict(series="series_7e41f", run="run_19",
                sheep="sheep_00", touch="03:06:02.012Z", start="03:05:53.233Z",
                dt_touch=8.78, robot_dist=13.26,
                cx=3.87, cy=-1.13, xs=0.44, ys=0.86, n=59, cells=5, rel=+3.0),
-    "C5": dict(series="srv_combo_v3hold1_48_fcee667", run="run_24",
+    "C5": dict(series="series_745ed", run="run_24",
                sheep="sheep_00", touch="04:04:18.506Z", start="04:04:09.811Z",
                dt_touch=8.69, robot_dist=13.39,
                cx=3.76, cy=-0.96, xs=0.45, ys=0.92, n=47, cells=5, rel=+3.1),
     # F2: isolated-visibility variants (|cy| <= 0.85 at the sample frame)
-    "S8a": dict(series="srv_stillhold1_48_789b1f0", run="run_33",
+    "S8a": dict(series="series_7e41f", run="run_33",
                 sheep="sheep_00", touch="03:19:27.321Z", start="03:19:20.825Z",
                 dt_touch=6.50, robot_dist=14.58,
                 cx=6.24, cy=-0.71, xs=0.31, ys=1.14, n=28, cells=5, rel=+2.7),
-    "S8b": dict(series="srv_stillhold1_48_789b1f0", run="run_33",
+    "S8b": dict(series="series_7e41f", run="run_33",
                 sheep="sheep_00", touch="03:19:27.321Z", start="03:19:20.825Z",
                 dt_touch=6.50, robot_dist=14.58,
                 cx=3.08, cy=-0.77, xs=0.32, ys=1.17, n=86, cells=7, rel=+3.8),
-    "C3": dict(series="srv_combo_v3hold1_48_fcee667", run="run_16",
+    "C3": dict(series="series_745ed", run="run_16",
                sheep="sheep_00", touch="03:56:36.961Z", start="03:56:29.834Z",
                dt_touch=7.13, robot_dist=18.63,
                cx=3.75, cy=-0.83, xs=0.23, ys=1.22, n=56, cells=5, rel=+5.6),
-    "C9": dict(series="srv_combo_v3hold1_48_fcee667", run="run_41",
+    "C9": dict(series="series_745ed", run="run_41",
                sheep="sheep_01", touch="04:22:19.486Z", start="04:22:12.668Z",
                dt_touch=6.82, robot_dist=18.72,
                cx=2.85, cy=+0.77, xs=0.21, ys=1.23, n=43, cells=5, rel=+5.7),
@@ -735,7 +735,7 @@ class SheepUnrecognizedLogTests(unittest.TestCase):
         self._isolated(("S8a", "S8b"), "F2b_two_sample_burst",
                        "two sampled frames 1.065 s apart")
 
-    def test_F2c_combo_run16_single_sample_cy_m083(self):
+    def test_F2c_combo_single_sample_cy_m083(self):
         """C3: single sample xy 3.75 -0.83 (n56 c5), inside the band.
         Minimum 1 Hz-consistent reading: present in exactly one 10 Hz
         frame.  NODROP (wip/sheep-fix final): the wait does NOT latch --

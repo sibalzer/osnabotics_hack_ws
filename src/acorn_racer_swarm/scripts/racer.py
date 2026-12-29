@@ -99,6 +99,19 @@ class SwarmRacer(Node):
         self.sheep_static_rehold_radius = float(
             self.declare_parameter("sheep_static_rehold_radius",
                                     1.0).value)
+        # v0.7 default ON: the run_16 pre-hold rest-match switch (when
+        # the re-hold latch would fire, the object's world point set is
+        # matched against the anchored blocking cluster's world point
+        # set by one-direction retained fraction (>= 80 % of the
+        # current points within 5 cm of the reference; robust to the
+        # robot's pose) plus point count ratio (>= 50 % of the
+        # reference's count); a same-spot static look-alike suppresses,
+        # a moving sheep re-latches; NOT a ControllerParams field; the
+        # pre-v0.7 candidate default was OFF (the legacy 1e-6 m
+        # world-point identity, bit-identical)).
+        self.sheep_static_rehold_rest_enable = bool(
+            self.declare_parameter("sheep_static_rehold_rest_enable",
+                                    True).value)
         # v0.7 default ON: the band-edge tier-1 confirm switch (NOT a
         # ControllerParams field: the pinned characterization asdict block
         # must not grow; same convention as start_escape_guard_enable).
@@ -119,6 +132,45 @@ class SwarmRacer(Node):
         self.sheep_timeout_decay_reset_path = float(
             self.declare_parameter("sheep_timeout_decay_reset_path",
                                     20.0).value)
+        # Return-to-track guard (v0.6 spec, productionized on v0.7.1;
+        # NOT a ControllerParams field: the pinned characterization
+        # asdict block must not grow; same convention as
+        # start_escape_guard_enable).  Default OFF (bit-identical
+        # baseline).  The guard also needs the start guard: it reuses
+        # the confirmed corridor pose and the start guard's return
+        # thresholds (return_speed_mps / return_kp / lost_lat_m), so
+        # return-track ON with start-escape OFF stays inactive with a
+        # warning instead of a silent no-op.
+        self.return_track_enable = bool(
+            self.declare_parameter("return_track_enable", False).value)
+        self._return_track_active = (
+            self.return_track_enable and self.start_escape_guard_enable)
+        if (self.return_track_enable
+                and not self.start_escape_guard_enable):
+            self.get_logger().warning(
+                "return_track_enable is ON but start_escape_guard_enable "
+                "is OFF: the return-to-track guard needs the start "
+                "guard (confirmed corridor pose) and stays inactive")
+        # Wedge-return guard (Gate W, v0.7.1; NOT a ControllerParams
+        # field: the pinned characterization asdict block must not grow;
+        # same convention as start_escape_guard_enable /
+        # return_track_enable).  Default OFF (bit-identical baseline);
+        # active only when the return-track and start-escape switches
+        # are ON as well: the wedge reuses the return guard's 20 m /
+        # 40 s caps and own-odometry trace ring and the start guard's
+        # return thresholds / 4.5 m rowok band edge, and leaves Gate C
+        # untouched.  Switched ON without them it stays inactive with a
+        # warning instead of a silent no-op.
+        self.wedge_return_enable = bool(
+            self.declare_parameter("wedge_return_enable", False).value)
+        self._wedge_return_active = (
+            self.wedge_return_enable and self._return_track_active)
+        if self.wedge_return_enable and not self._wedge_return_active:
+            self.get_logger().warning(
+                "wedge_return_enable is ON but return_track_enable "
+                "and/or start_escape_guard_enable is OFF: the "
+                "wedge-return guard needs both (return caps/own-odometry "
+                "trace, start guard return thresholds) and stays inactive")
         self.controller = core.ControllerCore(
             self.mount, self.params,
             start_escape_guard=(core.StartEscapeGuard()
@@ -128,9 +180,14 @@ class SwarmRacer(Node):
             sheep_static_rehold_enable=self.sheep_static_rehold_enable,
             sheep_static_rehold_window=self.sheep_static_rehold_window,
             sheep_static_rehold_radius=self.sheep_static_rehold_radius,
+            sheep_static_rehold_rest_enable=self.sheep_static_rehold_rest_enable,
             sheep_edge_confirm_enable=self.sheep_edge_confirm_enable,
             sheep_timeout_decay_enable=self.sheep_timeout_decay_enable,
-            sheep_timeout_decay_reset_path=self.sheep_timeout_decay_reset_path)
+            sheep_timeout_decay_reset_path=self.sheep_timeout_decay_reset_path,
+            return_track_guard=(core.ReturnTrackGuard()
+                                if self._return_track_active else None),
+            wedge_return_guard=(core.WedgeReturnGuard()
+                                if self._wedge_return_active else None))
 
         # RViz debug visualization (dev only; OFF in every scored run).
         # When OFF no module is imported, no publisher is created and no
@@ -514,6 +571,20 @@ class SwarmRacer(Node):
                          d.get("sg", "-"), d.get("rowok", "-"),
                          d.get("lost", "-"), d.get("ret", "-"),
                          d.get("cb", "-"), d.get("sd", "-")))
+        if self._return_track_active:
+            # The return switch's live state (the guard is ON only when
+            # both switches are on; OFF lines stay bit-identical).
+            extra += (" rt=%s rtd=%s rta=%s"
+                      % (d.get("rt", "-"), d.get("rtd", "-"),
+                         d.get("rta", "-")))
+        if self._wedge_return_active:
+            # The wedge switch's live state (ON only when the wedge,
+            # return and start switches are all on; appended behind the
+            # return suffix so OFF and Return-ON/Wedge-OFF lines stay
+            # bit-identical).
+            extra += (" wr=%s wrd=%s wra=%s wrn=%s"
+                      % (d.get("wr", "-"), d.get("wrd", "-"),
+                         d.get("wra", "-"), d.get("wrn", "-")))
         self.get_logger().info(
             "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg n=%s L=%s R=%s k=%s kc=%s free=%s v=%s w=%s gs=%s shw=%s shsw=%s shc=%s shb=%s rec=%s rn=%s rhold=%s rb=%s rc=%s roy=%s esc=%s escx=%s shd=%s dist=%.1f%s"
             % (v, w, self.pose[0], self.pose[1], self.pose[2],

@@ -4,7 +4,7 @@
 
 Provenance
 ----------
-run_16 (seed 996009, 720.8 m, width 0.86 m, v0.7 base 682377e, 1 Hz
+run_16 (seed 900009, 720.8 m, width 0.86 m, v0.7 base 682377e, 1 Hz
 controller log ``logs/run_16_a1.log``): the robot meets a STATIC candidate
 (a dense cluster that never leaves the lane) and is held by the sheep wait
 five times in a row at the SAME spot (pose ~ (83, 77) world, cluster at
@@ -211,7 +211,7 @@ def box_world(wx: float, wy: float, x_span: float,
     return np.concatenate(pts)
 
 
-def run16_statics() -> np.ndarray:
+def scene_statics() -> np.ndarray:
     """The static world of the run_16 fixture (box + walls + curb)."""
     return np.vstack((
         lane_walls_world(),
@@ -288,7 +288,7 @@ def run_fixture(body_fn, n_frames: int,
         ctrl._sheep_static_anchor = seed_anchor
     pose = np.zeros(3)
     path_distance = 0.0
-    statics = run16_statics() if body_fn is static_body_fn else None
+    statics = scene_statics() if body_fn is static_body_fn else None
     records = []
     for i in range(n_frames):
         t = i * DT
@@ -315,7 +315,7 @@ def run_fixture(body_fn, n_frames: int,
 
 def static_body_fn(i: int, t: float, pose: np.ndarray):
     """The run_16 fixture: the measured box, continuously present."""
-    return None  # the box is part of run16_statics()
+    return None  # the box is part of scene_statics()
 
 
 # ---------------------------------------------------------------------------
@@ -376,7 +376,7 @@ class SheepStaticReholdTests(unittest.TestCase):
     #     15 s timeout re-holds on the same static candidate
     # ------------------------------------------------------------------
 
-    def test_t1_run16_reproduction_off(self):
+    def test_t1_frozen_spot_reproduction_off(self):
         recs = run_fixture(static_body_fn, N_FRAMES)
         eps = wait_episodes(recs)
         print("\n=== T1 run_16 reproduction (switch OFF) ===")

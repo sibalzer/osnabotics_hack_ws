@@ -324,7 +324,12 @@ def _multi_scale_orbit(c: Any, now: float) -> bool:
 
 
 def _maybe_start_escape(
-    c: Any, obstacles: np.ndarray, now: float, p: Any
+    c: Any,
+    obstacles: np.ndarray,
+    now: float,
+    p: Any,
+    *,
+    pose_xy: tuple[float, float] | None = None,
 ) -> bool:
     """Count one aborted front+rear block cycle; spin toward the freer side.
 
@@ -346,13 +351,28 @@ def _maybe_start_escape(
         return False
     left, right = rotational_clearances(obstacles, p)
     if (getattr(c, "_anchor_static_enable", False)
-            and min(left, right) < ANCHOR_STATIC_SPIN_GUARD_M):
+            and min(left, right) < ANCHOR_STATIC_SPIN_GUARD_M
+            and _anchor_static_confirmed(c, now)
+            and _anchor_static_at_spot(c, pose_xy, now)):
         # Anchor-static spin guard (Class-B, switch ON only): both side
         # sectors too tight for a bounded in-place spin -> never start
         # the spin (it would sweep into the wall before it can clear the
         # sector).  Fail-open: the streak (already incremented above) is
         # dropped back to 0 and the caller's legacy abort + recovery
         # cooldown stay in effect; one-shot shag telemetry token.
+        #
+        # Guard scope (B1-v2): the block applies ONLY in confirmed
+        # timeout-anchor context -- >= 2 registered sheep-wait
+        # timeouts at the same fresh spot (``_anchor_static_confirmed``)
+        # AND the current pose within the re-hold radius of that spot
+        # (``_anchor_static_at_spot``; pose None -> fail-open OFF).
+        # The pre-B1-v2 guard keyed on the enable switch alone, so it
+        # deadlocked every tight-sector escape on a plain anchor-ON run
+        # (no confirmed anchor possible) -- the B1 regression.  Every
+        # unconfirmed context (no anchor yet, count < 2, stale
+        # registration, pose off the spot, no pose, switch OFF) takes
+        # the exact OFF behaviour: the spin is allowed and the streak
+        # is kept (no shag / shagc).
         c._rb_streak = 0
         c.last_debug["shag"] = 1
         return False
@@ -406,6 +426,8 @@ def _start_reverse(
     issuing: str,
     obstacles: np.ndarray | None = None,
     path_distance: float | None = None,
+    *,
+    pose_xy: tuple[float, float] | None = None,
 ) -> tuple[float, float]:
     """Open a fresh reverse window: the shared reverse-start bookkeeping.
 
@@ -474,7 +496,8 @@ def _start_reverse(
             return _abort_recovery(
                 c, obstacles, now, p,
                 spin_issuing="eb_abort_spin",
-                abort_issuing="eb_abort")
+                abort_issuing="eb_abort",
+                pose_xy=pose_xy)
     c._recovery_until = now + budget
     c._rb_streak = 0
     c._escape_count = 0
@@ -503,6 +526,7 @@ def _abort_recovery(
     clear_movement_histories: bool = False,
     clear_hold_done: bool = False,
     hold_debug: int | None = None,
+    pose_xy: tuple[float, float] | None = None,
 ) -> tuple[float, float]:
     """Abort the active recovery cycle: the shared recovery-abort core.
 
@@ -557,7 +581,7 @@ def _abort_recovery(
     if hold_debug is not None:
         c.last_debug["rhold"] = hold_debug
     c.last_debug["rb"] = 1
-    if _maybe_start_escape(c, obstacles, now, p):
+    if _maybe_start_escape(c, obstacles, now, p, pose_xy=pose_xy):
         c.last_command = (0.0, c._escape_omega)
         c.last_debug["esc"] = 1
         c.last_behavior_path = ("SPIN", spin_issuing)
@@ -1947,7 +1971,8 @@ def behavior_step(
                         abort_issuing="abort_ab1",
                         clear_reverse_window=True,
                         clear_zero_since=True,
-                        clear_movement_histories=True)
+                        clear_movement_histories=True,
+                        pose_xy=pose_xy)
                 c._recovery_until = min(c._recovery_until, now + budget)
                 c._rb_streak = 0
                 c._escape_count = 0
@@ -2025,10 +2050,12 @@ def behavior_step(
                         abort_issuing="abort_ab2",
                         clear_zero_since=True,
                         clear_hold_done=True,
-                        hold_debug=0)
+                        hold_debug=0,
+                        pose_xy=pose_xy)
                 return _start_reverse(
                     c, now, budget, p, "reverse_start_holdend",
-                    obstacles=obstacles, path_distance=path_distance)
+                    obstacles=obstacles, path_distance=path_distance,
+                    pose_xy=pose_xy)
         # Orbit / trapped-in-place detection using odometry only: moving
         # at speed but not getting anywhere for a few seconds means we
         # are circling a hazard or stuck on a wall.
@@ -2082,10 +2109,12 @@ def behavior_step(
                 return _abort_recovery(
                     c, obstacles, now, p,
                     spin_issuing="abort_ab3_spin",
-                    abort_issuing="abort_ab3")
+                    abort_issuing="abort_ab3",
+                    pose_xy=pose_xy)
             return _start_reverse(
                 c, now, budget, p, "reverse_start_orbit",
-                obstacles=obstacles, path_distance=path_distance)
+                obstacles=obstacles, path_distance=path_distance,
+                pose_xy=pose_xy)
         # The hold anchor (re-arm invariant) dies with odom progress:
         # the blockade episode is over and the next hold may re-arm.
         if (c._hold_short_enable and c._hold_spot is not None
@@ -2147,10 +2176,12 @@ def behavior_step(
                     c, obstacles, now, p,
                     spin_issuing="abort_ab4_spin",
                     abort_issuing="abort_ab4",
-                    clear_hold_done=True)
+                    clear_hold_done=True,
+                    pose_xy=pose_xy)
             return _start_reverse(
                 c, now, budget, p, "reverse_start_stuck",
-                obstacles=obstacles, path_distance=path_distance)
+                obstacles=obstacles, path_distance=path_distance,
+                pose_xy=pose_xy)
     # Candidate-only sheep pre-alert hold (switch ON): a single dense
     # in-band frame is under suspicion (the pre-alert is armed) and the
     # corridor is not clear at the existing release line -> hold here

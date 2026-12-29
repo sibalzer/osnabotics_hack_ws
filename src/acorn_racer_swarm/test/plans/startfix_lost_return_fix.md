@@ -1,7 +1,7 @@
 # SWE-Plan — Startfix-V3: lost-track Guard-Befehl wird nicht gesendet; Rückkehr nur entlang der letzten bestätigten Odom-Pose (≤ 0.5 m/s bei rowok=0)
 
 **Basis:** `1998537` (Worktree `swarm-startfix-lost`, Branch `wip/startfix-lost`; B-Seams, Guard/Hold default OFF).
-**Auslöser:** `srv_filler_v04_rand48_996` run_06 (Seed 996006, Filler `srv_filler_v04_rand48_996`, Score 4.901 m): Log `run_06_a1.log` (Zeilen 220–274), Report `run_06/run_1.json`.
+**Auslöser:** `series_a490d` run_06 (Seed 900006, Filler `series_a490d`, Score 4.901 m): Log `run_06_a1.log` (Zeilen 220–274), Report `run_06/run_1.json`.
 **rec_fail996:** `rec_fail996` existiert, aber alle 4 Versuche `rc=recorder-dead-20s` (≈664 KB, keine brauchbaren Wolken) → nicht verwendbar; Diagnose/Tests stützen sich auf die run_06-Logwerte (deterministisch rekonstruierbar, ohne GT/Track/Seed).
 
 ## 1. Ziel und Abnahmekriterien

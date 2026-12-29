@@ -1,6 +1,6 @@
 {
- "note": "1-Hz controller log window (lines 220-254), seed 996006 (v0.4 filler series, run_06 of srv_filler_v04_rand48_996 - the TRUE lost-track run; predates the last_command fix, so the lost=1 frames carry the planner's forward cmd in the log; the v2 replay feeds the guard its own decision and asserts on the ISSUED command).  The corridor was confirmed at frame 0 (rowok=1, pose (0.01, -0.00, -0.00)); the robot breaks out of the rows and both side sectors go clear (L, R > 4.5 m) from frame 11 (dist 16.5, L=7.97, R=11.16) - the v2 contract MUST trigger, no earlier than the 3rd consecutive both-clear frame.  The previous fixture extracted from srv_v05_3a_164fc5e/logs/run_06_a1.log (v1-3a series) is DISCARDED: that run never lost track (the robot stays in-row for 322 m).",
- "seed": "996006",
+ "note": "1-Hz controller log window (lines 220-254), seed 900006 (v0.4 filler series, run_06 of series_a490d - the TRUE lost-track run; predates the last_command fix, so the lost=1 frames carry the planner's forward cmd in the log; the v2 replay feeds the guard its own decision and asserts on the ISSUED command).  The corridor was confirmed at frame 0 (rowok=1, pose (0.01, -0.00, -0.00)); the robot breaks out of the rows and both side sectors go clear (L, R > 4.5 m) from frame 11 (dist 16.5, L=7.97, R=11.16) - the v2 contract MUST trigger, no earlier than the 3rd consecutive both-clear frame.  The previous fixture extracted from series_d8ce4/logs/run_06_a1.log (v1-3a series) is DISCARDED: that run never lost track (the robot stays in-row for 322 m).",
+ "seed": "900006",
  "confirmed_from_log": "last rowok=1 frame before the first lost=1",
  "frames": [
   {

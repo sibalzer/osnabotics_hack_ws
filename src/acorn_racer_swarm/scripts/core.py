@@ -275,16 +275,24 @@ class InRowRecoveryEscalation:
     base-recovery cycles in a true in-row stall (rowok=0, start region
     done, a confirmed corridor pose, obstacles present, no sheep wait /
     confirm / block, recovery cooldown elapsed, finite odometry pose,
-    progress chord from the confirmed pose at or below ``max_progress_m``)
-    ONE bounded reverse-breadcrumb maneuver runs: the reused reverse
-    speed, a P heading gain (``return_kp``) onto the confirmed axis
-    clamped to the existing spin budget, rear-gated EVERY frame with the
-    base reverse stop envelope, bounded by ``max_travel_m`` /
-    ``max_time_s``, healed by ``heal_frames`` consecutive rowok==1 frames.
+    progress chord from the confirmed pose at or below ``max_progress_m``,
+    and the base rear envelope passable RIGHT NOW (the pre-trigger rear
+    gate: a blocked frame consumes neither the latch nor the counted
+    cycles)) ONE bounded reverse-breadcrumb maneuver runs: the reused
+    reverse speed, a P heading gain (``return_kp``) onto the confirmed
+    axis clamped to the existing spin budget, rear-gated EVERY frame
+    with the base reverse stop envelope, bounded by ``max_travel_m`` /
+    ``max_time_s``, healed by a confirmed clean re-acquire (rowok==1
+    continuously for at least ``confirm_s``, closed by a DRIVE-forward
+    frame with finite pose and forward odometry progress; the reverse
+    counter deltas are counted FIRST on every inrow-running frame, and a
+    reset / latch clear / heal happens ONLY on such a confirmed clean
+    re-acquire -- short rowok==1 blips reset nothing).
     No GT/track/seed values; see test/test_inrow_recovery_unit.py and
     test/test_inrow_recovery_replay.py."""
-    # Failed base-recovery cycles (reverse-counter deltas) since the row
-    # last healed that open the escalation.
+    # Failed base-recovery cycles (reverse-counter deltas, counted first
+    # on every inrow-running frame) since the episode last closed on a
+    # confirmed clean re-acquire that open the escalation.
     trigger_min_cycles: int = 3
     # Progress chord from the confirmed corridor pose: above it the robot
     # is not dead in the row (it is making progress) -> no trigger.
@@ -292,9 +300,16 @@ class InRowRecoveryEscalation:
     # Reused bounded-maneuver caps (the base reverse envelope budget).
     max_travel_m: float = 20.0
     max_time_s: float = 40.0
-    # Consecutive rowok==1 maneuver frames that heal the row and end the
-    # maneuver (release code 1).
-    heal_frames: int = 3
+    # Confirmed clean re-acquire duration (fixed by the Q-OUTAGE2-01
+    # decision): the shared consecutive rowok==1 run (inrow-running
+    # frames only, frozen across HOLD/REVERSE/SPIN/sheep/NO_CLOUD frames)
+    # must be at least this long and closed by a DRIVE-forward frame
+    # (planner v > 0) with finite pose and forward odometry progress from
+    # the run start before it resets the episode (reset / latch clear) or
+    # heals an active maneuver (release code 1).  Single or brief
+    # rowok==1 frames -- also on HOLD/REVERSE/planner_stop frames --
+    # reset nothing.
+    confirm_s: float = 1.0
     # P heading gain onto the confirmed axis (1/s); the rate is clamped
     # to params.escape_spin_rate.
     return_kp: float = 2.0
@@ -500,8 +515,11 @@ class ControllerCore:
         # bounded reverse-breadcrumb maneuver (see
         # behavior._inrow_escalation_step).  Inactive until a trigger;
         # _ire_done is the once-per-episode latch (resets only on a
-        # rowok==1 frame -- no retry storm); _ire_total is the cumulative
-        # trigger count for the run (survives reset()).
+        # confirmed clean re-acquire -- no retry storm); _ire_rowok1_since
+        # / _ire_odom_prev are the shared consecutive rowok==1 run tracker
+        # (set/cleared on inrow-running frames only, frozen across the
+        # other frames); _ire_total is the cumulative trigger count for the
+        # run (survives reset()).
         self._inrow_esc = inrow_recovery_escalation
         self._ire_cycles = 0
         self._ire_last_rn = 0
@@ -510,7 +528,8 @@ class ControllerCore:
         self._ire_last_t: float | None = None
         self._ire_travel_m = 0.0
         self._ire_elapsed_s = 0.0
-        self._ire_heal = 0
+        self._ire_rowok1_since: float | None = None
+        self._ire_odom_prev: tuple[float, float] | None = None
         self._ire_release_code = 0
         self._ire_total = 0
         # Planner seam (b03 process() decomposition): the single protocol
@@ -598,7 +617,8 @@ class ControllerCore:
         self._ire_last_t = None
         self._ire_travel_m = 0.0
         self._ire_elapsed_s = 0.0
-        self._ire_heal = 0
+        self._ire_rowok1_since = None
+        self._ire_odom_prev = None
         self._ire_release_code = 0
 
     def _rear_clearance(self, obstacles: np.ndarray, p: ControllerParams) -> float:

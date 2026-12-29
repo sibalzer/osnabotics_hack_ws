@@ -447,7 +447,72 @@ def _window_expiry(c: Any, now: float, p: Any) -> None:
 # In-row recovery escalation (candidate-only, default OFF; see
 # core.InRowRecoveryEscalation).  OFF (c._inrow_esc is None): no state, no
 # key, no regime pair -- the released baseline stays bit-identical.
+#
+# Bookkeeping rule (the Q-OUTAGE2-01 decision, fixed -- not tuned): the
+# reverse-counter deltas count FIRST on every inrow-running frame (a
+# rowok==1 start frame and a reverse-start frame count the same way; the
+# increment of a reverse start lands on the NEXT inrow-running frame),
+# and a reset / latch clear / maneuver heal happens ONLY on a confirmed
+# clean re-acquire (rowok==1 continuously for at least confirm_s, closed
+# by a DRIVE-forward frame with finite pose and forward odometry
+# progress).  Short rowok==1 blips reset nothing.  The trigger runs on an
+# explicit rowok==0 frame and only while the base rear envelope is
+# passable RIGHT NOW (the pre-trigger rear gate: no latch consumption,
+# no new threshold).
 # ---------------------------------------------------------------------------
+
+def _inrow_rear_passable(c: Any, obstacles: np.ndarray, p: Any) -> bool:
+    """The pre-trigger rear gate: the base reverse stop envelope
+    (``clearance - extent - margin >= min_move``) applied BEFORE a
+    trigger.  Fail-closed: no trigger while the envelope is not
+    passable right now.  Evaluated without side effects -- no ``rc`` /
+    ``irrc`` debug write, no latch consumption, no budget side effect
+    (the envelope is the existing ``recovery_rear_*`` values)."""
+    clearance = _rear_clearance(c, obstacles, p)
+    return (not math.isfinite(clearance)
+            or clearance - p.recovery_rear_extent_m
+            - p.recovery_rear_margin_m
+            >= p.recovery_rear_min_move_m)
+
+
+def _inrow_clean_reacquire(
+    c: Any,
+    now: float,
+    esc: Any,
+    pose_xy: tuple[float, float] | None,
+    pose_yaw: float | None,
+    command: tuple[float, float],
+) -> bool:
+    """The confirmed clean re-acquire (the O1 close rule).
+
+    The shared consecutive rowok==1 run (inrow-running frames only;
+    frozen across HOLD/REVERSE/SPIN/sheep/NO_CLOUD frames, which never
+    reach the escalation step) is at least ``confirm_s`` long AND this
+    frame closes it: DRIVE forward (the planner v > 0) with a finite
+    odometry pose and forward progress (the step from the run-start
+    pose projected onto the heading is positive), in an in-row-loss
+    episode (start done, a confirmed corridor pose, no sheep wait /
+    confirm / block).  Single or brief rowok==1 frames, and rowok==1
+    while HOLD/REVERSE/planner_stop owns the frame, reset nothing.
+    """
+    return (c._ire_rowok1_since is not None
+            and now - c._ire_rowok1_since >= esc.confirm_s
+            and command[0] > 0.0
+            and c._ire_odom_prev is not None
+            and pose_xy is not None
+            and pose_yaw is not None
+            and math.isfinite(pose_xy[0])
+            and math.isfinite(pose_xy[1])
+            and math.isfinite(pose_yaw)
+            and ((pose_xy[0] - c._ire_odom_prev[0]) * math.cos(pose_yaw)
+                  + (pose_xy[1] - c._ire_odom_prev[1])
+                  * math.sin(pose_yaw)) > 0.0
+            and c._seg_start_done
+            and c._seg_confirmed is not None
+            and not int(c.last_debug.get("shw", 0))
+            and not int(c.last_debug.get("shc", 0))
+            and not int(c.last_debug.get("shb", 0)))
+
 
 def _inrow_abort(
     c: Any,
@@ -470,8 +535,9 @@ def _inrow_abort(
     episode, like the base reverse starts).  The frame is handed back to
     the base chain by the caller (the abort never claims a frame).  The
     once-per-episode latch (``_ire_done``) is deliberately NOT cleared:
-    one maneuver per episode -- it resets only on a rowok==1 frame (no
-    retry storm, no infinite halt: every release is a handback).
+    one maneuver per episode -- it resets only on a confirmed clean
+    re-acquire (the heal release does that explicitly).  No infinite
+    halt: every release is a handback.
     """
     c.last_debug["ire"] = 0
     c.last_debug["ired"] = round(c._ire_travel_m, 2)
@@ -483,7 +549,8 @@ def _inrow_abort(
     c._ire_active = False
     c._ire_travel_m = 0.0
     c._ire_elapsed_s = 0.0
-    c._ire_heal = 0
+    c._ire_rowok1_since = None
+    c._ire_odom_prev = None
     c._ire_last_t = None
     c._recovery_cooldown_until = now + p.recovery_cooldown
     c._zero_since = None
@@ -499,16 +566,20 @@ def _inrow_maneuver_frame(
     p: Any,
     pose_xy: tuple[float, float] | None,
     pose_yaw: float | None,
+    command: tuple[float, float],
 ) -> bool:
     """One ACTIVE in-row maneuver frame.
 
     Fail-closed gates in the frozen order -- no evidence (empty obstacle
     set, no confirmed axis, invalid odometry pose) aborts with code 4;
     the rear gate runs EVERY frame with the base reverse stop envelope
-    (extent + margin vs the minimum move) and aborts with code 2;
-    ``heal_frames`` consecutive rowok==1 frames heal the row and release
-    with code 1 (the episode resets: that frame is a rowok==1 frame);
-    the travel / elapsed budgets (the reused caps) abort with code 3 --
+    (extent + margin vs the minimum move) and aborts with code 2; a
+    confirmed clean re-acquire (rowok==1 continuously for at least
+    ``confirm_s``, closed by a DRIVE-forward frame with finite pose and
+    forward odometry progress from the run start) heals the row and
+    releases with code 1 (the episode closes: that frame is the
+    confirmed clean re-acquire; short rowok==1 blips heal nothing); the
+    travel / elapsed budgets (the reused caps) abort with code 3 --
     then the bounded breadcrumb is issued.  Returns True when the frame
     is claimed (the breadcrumb was issued).
     """
@@ -532,19 +603,28 @@ def _inrow_maneuver_frame(
                 < p.recovery_rear_min_move_m):
             _inrow_abort(c, now, esc, p, 2, irrc=irrc)
             return False
-    # (c) Heal: sustained rowok==1 ends the maneuver (release code 1).
+    # (c) Heal: the confirmed clean re-acquire ends the maneuver
+    # (release code 1).  The shared rowok==1 run tracker updates here
+    # (inrow-running frames only); short blips heal nothing.
     if int(c._seg_rowok) == 1:
-        c._ire_heal += 1
-        if c._ire_heal >= esc.heal_frames:
+        if c._ire_rowok1_since is None:
+            c._ire_rowok1_since = now
+            c._ire_odom_prev = (pose_xy[0], pose_xy[1])
+        if _inrow_clean_reacquire(
+                c, now, esc, pose_xy, pose_yaw, command):
+            c._ire_rowok1_since = None
+            c._ire_odom_prev = None
             _inrow_abort(c, now, esc, p, 1, irrc=irrc)
-            # A heal release is a rowok==1 frame: the episode resets
-            # (one maneuver per episode, the latch re-arms).
+            # A heal release is the confirmed clean re-acquire: the
+            # episode closes (one maneuver per episode, the latch
+            # re-arms).
             c._ire_done = False
             c._ire_cycles = 0
             c._ire_last_rn = c._recovery_count
             return False
     else:
-        c._ire_heal = 0
+        c._ire_rowok1_since = None
+        c._ire_odom_prev = None
     # (d) Budget: commanded travel and elapsed time (the reused caps).
     if c._ire_last_t is not None:
         dt = max(0.0, now - c._ire_last_t)
@@ -579,43 +659,76 @@ def _inrow_escalation_step(
     obstacles: np.ndarray,
     pose_xy: tuple[float, float] | None,
     pose_yaw: float | None,
+    command: tuple[float, float],
 ) -> bool:
     """In-row recovery escalation step (candidate-only, default OFF).
 
     Runs on every frame the behaviour chain reaches without an earlier
     regime having claimed it (the inrow-running frames).  Inactive, it
-    keeps the per-episode bookkeeping the trigger needs -- the reverse
-    counter deltas since the row last healed (``_recovery_count`` only
-    increments on the base reverse starts; a rowok==1 frame resets the
-    episode) -- and evaluates the frozen trigger gates.  Active, it
-    steps the bounded reverse-breadcrumb maneuver.  Returns True when
-    the step CLAIMS the frame (a trigger, or an active maneuver frame)
-    and the chain returns the issued command; otherwise the frame falls
-    through to the base chain.  The ON-only telemetry (``ire`` / ``ired``
-    / ``iren`` / ``irea``, plus ``irrc`` on maneuver frames with a finite
-    rear clearance) is written on every inrow-running frame -- and,
-    through :func:`_inrow_abort`, on the NO_CLOUD code-4 abort frame;
-    OFF (``c._inrow_esc is None``) the step is inert and writes nothing.
+    keeps the per-episode bookkeeping the trigger needs: the reverse
+    counter deltas are counted FIRST on every inrow-running frame (a
+    rowok==1 start frame and a reverse-start frame count the same way;
+    the increment of a reverse start lands on the NEXT inrow-running
+    frame), and the frozen trigger gates evaluate on an explicit
+    rowok==0 frame.  A reset, a latch clear and a maneuver heal happen
+    ONLY on a confirmed clean re-acquire (rowok==1 continuously for at
+    least ``confirm_s``, closed by a DRIVE-forward frame with finite
+    pose and forward odometry progress); short rowok==1 blips -- also
+    on HOLD/REVERSE/SPIN/planner_stop frames, which never reach this
+    step -- reset nothing.  The trigger additionally requires the base
+    rear envelope to be passable RIGHT NOW (the pre-trigger rear gate:
+    a blocked frame consumes no latch and keeps the counted cycles).
+    Active, it steps the bounded reverse-breadcrumb maneuver.  Returns
+    True when the step CLAIMS the frame (a trigger, or an active
+    maneuver frame) and the chain returns the issued command;
+    otherwise the frame falls through to the base chain.  The ON-only
+    telemetry (``ire`` / ``ired`` / ``iren`` / ``irea``, plus ``irrc`` on
+    maneuver frames with a finite rear clearance) is written on every
+    inrow-running frame -- and, through :func:`_inrow_abort`, on the
+    NO_CLOUD code-4 abort frame; OFF (``c._inrow_esc is None``) the
+    step is inert and writes nothing.
     """
     esc = c._inrow_esc
     if esc is None:
         return False
+    # Deltas first, on EVERY inrow-running frame (a rowok==1 start frame
+    # and a reverse-start frame included): the reverse-counter deltas
+    # count, then the episode close is checked.
+    c._ire_cycles += c._recovery_count - c._ire_last_rn
+    c._ire_last_rn = c._recovery_count
     if c._ire_active:
         return _inrow_maneuver_frame(
-            c, now, obstacles, esc, c.params, pose_xy, pose_yaw)
+            c, now, obstacles, esc, c.params, pose_xy, pose_yaw, command)
     if int(c._seg_rowok) == 1:
-        # The row is back: a new episode for the bookkeeping (the trigger
-        # latch, the cycle count and the reverse reference all reset).
-        c._ire_cycles = 0
-        c._ire_done = False
-        c._ire_last_rn = c._recovery_count
+        # The rowok==1 run tracker (inrow-running frames only: the run
+        # is frozen across the frames an earlier regime claimed).
+        if c._ire_rowok1_since is None:
+            c._ire_rowok1_since = now
+            c._ire_odom_prev = (
+                (pose_xy[0], pose_xy[1])
+                if (pose_xy is not None
+                     and math.isfinite(pose_xy[0])
+                     and math.isfinite(pose_xy[1]))
+                else None)
+        if _inrow_clean_reacquire(
+                c, now, esc, pose_xy, pose_yaw, command):
+            # The confirmed clean re-acquire closes the episode: the
+            # trigger latch, the cycle count and the reverse reference
+            # all reset (no retry storm).
+            c._ire_rowok1_since = None
+            c._ire_odom_prev = None
+            c._ire_cycles = 0
+            c._ire_done = False
+            c._ire_last_rn = c._recovery_count
         c.last_debug["ire"] = 0
         c.last_debug["ired"] = round(c._ire_travel_m, 2)
         c.last_debug["iren"] = c._ire_total
         c.last_debug["irea"] = c._ire_release_code
         return False
-    c._ire_cycles += c._recovery_count - c._ire_last_rn
-    c._ire_last_rn = c._recovery_count
+    # rowok==0: a brief rowok==1 blip ends here (it resets nothing: the
+    # run clears, the counted cycles and the latch stay).
+    c._ire_rowok1_since = None
+    c._ire_odom_prev = None
     if (not c._ire_done
             and c._seg_start_done
             and c._seg_confirmed is not None
@@ -632,9 +745,11 @@ def _inrow_escalation_step(
             and c._ire_cycles >= esc.trigger_min_cycles
             and math.hypot(pose_xy[0] - c._seg_confirmed[0],
                           pose_xy[1] - c._seg_confirmed[1])
-            <= esc.max_progress_m):
-        # Repeated failed recovery in a true in-row stall: open ONE
-        # bounded reverse-breadcrumb maneuver (this frame claims).
+            <= esc.max_progress_m
+            and _inrow_rear_passable(c, obstacles, c.params)):
+        # Repeated failed recovery in a true in-row stall, rear envelope
+        # passable right now: open ONE bounded reverse-breadcrumb
+        # maneuver (this frame claims).
         c._ire_done = True
         c._ire_active = True
         c._ire_total += 1
@@ -642,14 +757,13 @@ def _inrow_escalation_step(
         c._ire_last_t = now
         c._ire_travel_m = 0.0
         c._ire_elapsed_s = 0.0
-        c._ire_heal = 0
         # A fresh reverse episode (like the base reverse starts): the
         # zero-speed timestamp and movement histories clear.
         c._zero_since = None
         c._pos_hist.clear()
         c._yaw_hist.clear()
         return _inrow_maneuver_frame(
-            c, now, obstacles, esc, c.params, pose_xy, pose_yaw)
+            c, now, obstacles, esc, c.params, pose_xy, pose_yaw, command)
     c.last_debug["ire"] = 0
     c.last_debug["ired"] = round(c._ire_travel_m, 2)
     c.last_debug["iren"] = c._ire_total
@@ -1885,7 +1999,7 @@ def behavior_step(
         # reverse-breadcrumb maneuver (default OFF: inert, bit-identical;
         # the ON-only telemetry is written on every inrow-running frame).
         if _inrow_escalation_step(
-                c, now, obstacles, pose_xy, pose_yaw):
+                c, now, obstacles, pose_xy, pose_yaw, command):
             return c.last_command
         # Orbit / trapped-in-place detection using odometry only: moving
         # at speed but not getting anywhere for a few seconds means we

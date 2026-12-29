@@ -142,6 +142,15 @@ class SwarmRacer(Node):
         self.no_cloud_freeze_enable = bool(
             self.declare_parameter("no_cloud_freeze_enable",
                                      False).value)
+        # Candidate-only early-boundary gate switch (NOT a
+        # ControllerParams field: the pinned 91-field asdict block must
+        # not grow; same convention as start_escape_guard_enable).
+        # Default OFF (bit-identical baseline); the gate re-gates the
+        # three recovery reverse starts on early/curved/near-boundary
+        # context (see core.EarlyBoundaryGate).
+        self.early_boundary_enable = bool(
+            self.declare_parameter("early_boundary_enable",
+                                     False).value)
         self.controller = core.ControllerCore(
             self.mount, self.params,
             start_escape_guard=(core.StartEscapeGuard()
@@ -155,7 +164,9 @@ class SwarmRacer(Node):
             sheep_timeout_decay_enable=self.sheep_timeout_decay_enable,
             sheep_timeout_decay_reset_path=self.sheep_timeout_decay_reset_path,
             sheep_anchor_static_enable=self.sheep_anchor_static_enable,
-            no_cloud_freeze_enable=self.no_cloud_freeze_enable)
+            no_cloud_freeze_enable=self.no_cloud_freeze_enable,
+            early_boundary_gate=(core.EarlyBoundaryGate()
+                                 if self.early_boundary_enable else None))
 
         # RViz debug visualization (dev only; OFF in every scored run).
         # When OFF no module is imported, no publisher is created and no

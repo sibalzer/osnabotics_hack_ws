@@ -131,6 +131,17 @@ class SwarmRacer(Node):
         self.sheep_anchor_static_enable = bool(
             self.declare_parameter("sheep_anchor_static_enable",
                                     True).value)
+        # NO_CLOUD freeze guard (Bugfix-Paket B1; NOT a ControllerParams
+        # field: the pinned characterization asdict block must not grow;
+        # same convention as start_escape_guard_enable).  Default OFF
+        # (pre-B1 baseline, bit-identical stream).  When on, the
+        # recovery / row-loss wall-clock timers stop aging on NO_CLOUD
+        # frames (recovery decisions happen on valid frames only); the
+        # fresh fallback debug then carries the frozen rowok evidence
+        # and the ON-only "ncf" marker (see behavior._fallback).
+        self.no_cloud_freeze_enable = bool(
+            self.declare_parameter("no_cloud_freeze_enable",
+                                     False).value)
         self.controller = core.ControllerCore(
             self.mount, self.params,
             start_escape_guard=(core.StartEscapeGuard()
@@ -143,7 +154,8 @@ class SwarmRacer(Node):
             sheep_edge_confirm_enable=self.sheep_edge_confirm_enable,
             sheep_timeout_decay_enable=self.sheep_timeout_decay_enable,
             sheep_timeout_decay_reset_path=self.sheep_timeout_decay_reset_path,
-            sheep_anchor_static_enable=self.sheep_anchor_static_enable)
+            sheep_anchor_static_enable=self.sheep_anchor_static_enable,
+            no_cloud_freeze_enable=self.no_cloud_freeze_enable)
 
         # RViz debug visualization (dev only; OFF in every scored run).
         # When OFF no module is imported, no publisher is created and no
@@ -530,6 +542,11 @@ class SwarmRacer(Node):
         if self.sheep_anchor_static_enable:
             extra = (extra + " shas=%s shag=%s"
                       % (d.get("shas", "-"), d.get("shag", "-")))
+        if "ncf" in d:
+            # NO_CLOUD freeze guard ON: the fresh fallback frame carries
+            # the ON-only dropout marker -- append it only then, so every
+            # freeze-off log line stays byte-identical.
+            extra += " ncf=%s" % d["ncf"]
         self.get_logger().info(
             "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg n=%s L=%s R=%s k=%s kc=%s free=%s v=%s w=%s gs=%s shw=%s shsw=%s shc=%s shb=%s rec=%s rn=%s rhold=%s rb=%s rc=%s roy=%s esc=%s escx=%s shd=%s dist=%.1f%s"
             % (v, w, self.pose[0], self.pose[1], self.pose[2],

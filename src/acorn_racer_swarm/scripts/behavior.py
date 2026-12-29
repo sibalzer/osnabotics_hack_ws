@@ -194,6 +194,91 @@ def _reverse_budget(c: Any, obstacles: np.ndarray, p: Any) -> float:
     return min(p.recovery_reverse_time, allowed / p.recovery_reverse_speed)
 
 
+def _eb_rear_envelope(p: Any) -> float:
+    """The full reverse travel an ungated reverse may use: the rear
+    band's own limit (reverse speed x reverse time plus rear extent and
+    safety margin) that ``_rear_clearance`` scans behind for."""
+    return (p.recovery_reverse_speed * p.recovery_reverse_time
+            + p.recovery_rear_extent_m + p.recovery_rear_margin_m)
+
+
+def _eb_gate_active(
+    c: Any,
+    p: Any,
+    gate: Any,
+    obstacles: np.ndarray,
+    path_distance: float,
+) -> bool:
+    """The early-boundary context test at a would-be reverse start:
+    early in the run (path distance below the early-recovery line), at
+    a curved position (the last planned curvature at/above the gate's
+    kappa_min), or close to a rear boundary (rear clearance below the
+    full reverse travel).  Any term gates the reverse; none is read
+    from GT, track files or seeds."""
+    if path_distance < p.recovery_early_path:
+        return True
+    if abs(c.prev_kappa) >= gate.kappa_min:
+        return True
+    return _rear_clearance(c, obstacles, p) < _eb_rear_envelope(p)
+
+
+def _eb_arc_free(
+    c: Any, kappa: float, obstacles: np.ndarray, p: Any
+) -> float:
+    """The planner-quantised free length of the single constant-
+    curvature arc (curvature ``kappa``) from the robot origin: the
+    first arc step that enters an inflated cell, else the last step.
+    Rasterised exactly like ``planner.plan_corridor_arcs`` (same grid,
+    same inflation radius, same step quantisation) for one curvature
+    only; the planner itself is untouched.  Used by the early-boundary
+    gate to probe the row arc the realign window would re-scan."""
+    cell = p.plan_cell_m
+    x_min = -1.0
+    y_lim = 8.0
+    x_max = p.plan_range_m + 1.0
+    nx = int(math.ceil((x_max - x_min) / cell)) + 1
+    ny = int(math.ceil(2.0 * y_lim / cell)) + 1
+    occ = np.zeros((nx, ny), dtype=bool)
+    if obstacles.size:
+        ox = obstacles[:, 0]
+        oy = obstacles[:, 1]
+        ix = np.floor((ox - x_min) / cell).astype(np.int64)
+        iy = np.floor((oy + y_lim) / cell).astype(np.int64)
+        ok = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
+        occ[ix[ok], iy[ok]] = True
+    radius = p.path_half_width + p.plan_margin_m
+    rc = int(math.ceil(radius / cell))
+    limit = (radius / cell) ** 2 + 1e-9
+    inflated = np.zeros_like(occ)
+    for dx in range(-rc, rc + 1):
+        for dy in range(-rc, rc + 1):
+            if dx * dx + dy * dy > limit:
+                continue
+            xs0 = max(0, -dx)
+            xs1 = min(nx, nx - dx)
+            ys0 = max(0, -dy)
+            ys1 = min(ny, ny - dy)
+            if xs0 < xs1 and ys0 < ys1:
+                inflated[xs0 + dx:xs1 + dx, ys0 + dy:ys1 + dy] |= \
+                    occ[xs0:xs1, ys0:ys1]
+    steps = np.arange(p.plan_first_m, p.plan_range_m + 1e-9,
+                     p.plan_step_m)
+    if abs(kappa) < 1e-6:
+        xs = steps
+        ys = np.zeros_like(steps)
+    else:
+        angle = kappa * steps
+        xs = np.sin(angle) / kappa
+        ys = (1.0 - np.cos(angle)) / kappa
+    gx = np.floor((xs - x_min) / cell).astype(np.int64)
+    gy = np.floor((ys + y_lim) / cell).astype(np.int64)
+    inside = (gx >= 0) & (gx < nx) & (gy >= 0) & (gy < ny)
+    gx = np.clip(gx, 0, nx - 1)
+    gy = np.clip(gy, 0, ny - 1)
+    hit = inflated[gx, gy] & inside
+    return float(steps[np.argmax(hit)] if hit.any() else steps[-1])
+
+
 def _multi_scale_orbit(c: Any, now: float) -> bool:
     """Full-speed orbit test on an odometry yaw window (~6 s).
 
@@ -319,6 +404,8 @@ def _start_reverse(
     budget: float,
     p: Any,
     issuing: str,
+    obstacles: np.ndarray | None = None,
+    path_distance: float | None = None,
 ) -> tuple[float, float]:
     """Open a fresh reverse window: the shared reverse-start bookkeeping.
 
@@ -336,7 +423,58 @@ def _start_reverse(
     counter or re-arm the cooldown, and keeps the zero-speed timestamp and
     the movement histories.  It stays its own branch in
     :func:`behavior_step`.
+
+    Early-boundary gate hook (candidate-only, inert when
+    ``c.early_boundary_gate`` is None or the context inputs are not
+    passed): a would-be reverse started early in the run, at a curved
+    position or close to a rear boundary is answered by either the
+    bounded forward-only realign window (probe arc free at least
+    ``gate.realign_min_free_m``; the frame is claimed
+    ``("REALIGN", "realign_start")``) or the shared bounded spin/zero
+    abort (AB3 shape).
     """
+    gate = c.early_boundary_gate
+    if gate is not None and obstacles is not None \
+            and path_distance is not None:
+        if _eb_gate_active(c, p, gate, obstacles, path_distance):
+            if abs(c.prev_kappa) > 1e-6:
+                kappa_probe = math.copysign(
+                    gate.kappa_probe, c.prev_kappa)
+            else:
+                kappa_probe = gate.kappa_probe
+            free = _eb_arc_free(c, kappa_probe, obstacles, p)
+            c.last_debug["eg"] = 1
+            if free >= gate.realign_min_free_m:
+                # Forward-only bounded realign: re-scan the row arc
+                # slowly instead of backing toward the boundary
+                # (window bookkeeping mirrors the reverse start minus
+                # the reverse counter/window: no _recovery_until, no
+                # _recovery_count, no rn key).
+                c._eb_until = now + gate.realign_max_s
+                c._eb_kappa = kappa_probe
+                c._rb_streak = 0
+                c._escape_count = 0
+                c._recovery_cooldown_until = (
+                    c._eb_until + p.recovery_cooldown)
+                c._zero_since = None
+                c._pos_hist.clear()
+                c._yaw_hist.clear()
+                c.last_command = (
+                    gate.realign_speed,
+                    float(np.clip(
+                        kappa_probe * gate.realign_speed,
+                        -p.max_turn_rate, p.max_turn_rate)))
+                c.last_debug["rec"] = 1
+                c.last_debug["eb"] = 1
+                c.last_debug["ebf"] = round(float(free), 2)
+                c.last_behavior_path = ("REALIGN", "realign_start")
+                return c.last_command
+            # The probe arc is not free enough: fall back to the
+            # shared bounded spin/zero abort (AB3 shape).
+            return _abort_recovery(
+                c, obstacles, now, p,
+                spin_issuing="eb_abort_spin",
+                abort_issuing="eb_abort")
     c._recovery_until = now + budget
     c._rb_streak = 0
     c._escape_count = 0
@@ -1711,6 +1849,7 @@ def behavior_step(
         # frozen timers across dropouts; switch OFF: never written).
         c._ncf_prev_t = now
     p = c.params
+    gate = c.early_boundary_gate
     hold_cancelled = False
     # Candidate-only lost-track response (guard switch): owns the frame
     # while reversing, holding the reacquire window, or halting, so the
@@ -1819,6 +1958,47 @@ def behavior_step(
                 return c.last_command
             c._recovery_until = None
             _window_expiry(c, now, p)
+        # Early-boundary realign window (candidate-only; without a gate
+        # the branch is dead -> bit-identical): a gated reverse start
+        # arms the bounded forward-only re-scan.  The window owns its
+        # frames, fail-closes to a stop when the probe arc is blocked
+        # at the first step, cancels on a planner forward gap (handing
+        # the command back), and its expiry writes eb = 0 and falls
+        # through to the rest of the chain (no claim).
+        if gate is not None and c._eb_until is not None:
+            if now < c._eb_until:
+                free_now = _eb_arc_free(c, c._eb_kappa, obstacles, p)
+                if free_now <= gate.realign_stop_margin_m:
+                    # Blocked at the first probe step: fail close to a
+                    # stop instead of driving on (the window ends).
+                    c._eb_until = None
+                    c._eb_kappa = 0.0
+                    c._recovery_cooldown_until = now + p.recovery_cooldown
+                    c.last_debug["eb"] = 0
+                    c.last_command = (0.0, 0.0)
+                    c.last_behavior_path = ("DRIVE", "eb_failclose")
+                    return c.last_command
+                if command[0] > p.recovery_zero_speed:
+                    # The planner found a forward gap: cancel the
+                    # window and hand its command back.
+                    c._eb_until = None
+                    c._eb_kappa = 0.0
+                    c._recovery_cooldown_until = now + p.recovery_cooldown
+                    c.last_debug["eb"] = 0
+                    c.last_debug["ebc"] = 1
+                    c.last_behavior_path = ("DRIVE", "eb_cancel")
+                    return command
+                c.last_command = (
+                    gate.realign_speed,
+                    float(np.clip(
+                        c._eb_kappa * gate.realign_speed,
+                        -p.max_turn_rate, p.max_turn_rate)))
+                c.last_debug["eb"] = 1
+                c.last_behavior_path = ("REALIGN", "realign_hold")
+                return c.last_command
+            c._eb_until = None
+            c._eb_kappa = 0.0
+            c.last_debug["eb"] = 0
         # A blocked corridor may clear by itself (crossing sheep, moving
         # obstacle). Before backing out, hold still for several seconds;
         # cancel the hold as soon as a forward gap opens.
@@ -1847,7 +2027,8 @@ def behavior_step(
                         clear_hold_done=True,
                         hold_debug=0)
                 return _start_reverse(
-                    c, now, budget, p, "reverse_start_holdend")
+                    c, now, budget, p, "reverse_start_holdend",
+                    obstacles=obstacles, path_distance=path_distance)
         # Orbit / trapped-in-place detection using odometry only: moving
         # at speed but not getting anywhere for a few seconds means we
         # are circling a hazard or stuck on a wall.
@@ -1903,7 +2084,8 @@ def behavior_step(
                     spin_issuing="abort_ab3_spin",
                     abort_issuing="abort_ab3")
             return _start_reverse(
-                c, now, budget, p, "reverse_start_orbit")
+                c, now, budget, p, "reverse_start_orbit",
+                obstacles=obstacles, path_distance=path_distance)
         # The hold anchor (re-arm invariant) dies with odom progress:
         # the blockade episode is over and the next hold may re-arm.
         if (c._hold_short_enable and c._hold_spot is not None
@@ -1967,7 +2149,8 @@ def behavior_step(
                     abort_issuing="abort_ab4",
                     clear_hold_done=True)
             return _start_reverse(
-                c, now, budget, p, "reverse_start_stuck")
+                c, now, budget, p, "reverse_start_stuck",
+                obstacles=obstacles, path_distance=path_distance)
     # Candidate-only sheep pre-alert hold (switch ON): a single dense
     # in-band frame is under suspicion (the pre-alert is armed) and the
     # corridor is not clear at the existing release line -> hold here

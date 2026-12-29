@@ -265,6 +265,45 @@ class StartEscapeGuard:
     return_kp: float = 2.0
 
 
+@dataclass
+class EarlyBoundaryGate:
+    """Candidate-only early-boundary gate (switch, NOT a
+    ControllerParams field: a new params field would shift the pinned
+    characterization asdict block).  ``ControllerCore(...,
+    early_boundary_gate=None)`` keeps the bit-identical baseline; a
+    gate instance re-gates the three recovery reverse starts
+    (hold-end, orbit/stuck, stuck-after-hold) on context: an episode
+    that begins early in the run (path distance below
+    ``params.recovery_early_path``), at a curved position
+    (``|prev_kappa|`` at/above ``kappa_min``), or close to a rear
+    boundary (rear clearance below the full reverse travel) answers
+    the would-be reverse with either a bounded forward-only realign
+    window (the sharper probe arc free at least
+    ``realign_min_free_m``) or the shared bounded spin/zero abort.
+    Mid-row, straight, far-boundary episodes are untouched; no
+    GT/track/seed values.
+    """
+    # curved term: |prev_kappa| at/above this (1/m) gates the reverse.
+    kappa_min: float = 0.2
+    # realign probe curvature (1/m); signed by the last planned
+    # curvature when known (the probe re-scans the row arc).
+    kappa_probe: float = 0.45
+    # the probe arc must be free at least this far (planner-quantised
+    # metres) to arm the forward-only realign window; below it the
+    # gate falls back to the shared bounded spin/zero abort.
+    realign_min_free_m: float = 1.8
+    # window speed (m/s): a slow re-scan, always below the reverse
+    # speed so a misjudged gap cannot overshoot the boundary.
+    realign_speed: float = 0.5
+    # window duration cap (s) before the chain takes ownership back.
+    realign_max_s: float = 3.0
+    # planner-quantised fail-close threshold: the free values rise in
+    # params.plan_step_m steps from params.plan_first_m, so a free at/
+    # below this value means the probe arc is blocked at the first
+    # probe step (the tightest fail-close test the raster supports).
+    realign_stop_margin_m: float = 0.5
+
+
 class ControllerCore:
     """Stateful pure controller: feed sensor snapshots, get commands."""
 
@@ -284,6 +323,7 @@ class ControllerCore:
         sheep_timeout_decay_reset_path: float = 20.0,
         sheep_anchor_static_enable: bool = False,
         no_cloud_freeze_enable: bool = False,
+        early_boundary_gate: EarlyBoundaryGate | None = None,
     ):
         self.mount = mount or LidarMount()
         self.params = params or ControllerParams()
@@ -462,6 +502,13 @@ class ControllerCore:
         self._no_cloud_freeze_enable = bool(no_cloud_freeze_enable)
         self._ncf_prev_t: float | None = None
         self.start_escape_guard = start_escape_guard
+        # Early-boundary gate (candidate-only; inert when the gate
+        # switch is off -> bit-identical baseline).  _eb_until is the
+        # active realign window's deadline (None = no window);
+        # _eb_kappa its signed probe curvature.
+        self.early_boundary_gate = early_boundary_gate
+        self._eb_until: float | None = None
+        self._eb_kappa = 0.0
         # Start-escape guard state (candidate-only; inert when the guard
         # switch is off -> bit-identical baseline).
         self._seg_confirmed: tuple[float, float, float] | None = None
@@ -580,6 +627,9 @@ class ControllerCore:
         self._seg_rowok_last_t = None
         self._seg_start_done = False
         self._seg_last_kappa = 0.0
+        # Early-boundary gate state (see __init__).
+        self._eb_until = None
+        self._eb_kappa = 0.0
         self._gg = 0
         self.last_behavior_path = None
 

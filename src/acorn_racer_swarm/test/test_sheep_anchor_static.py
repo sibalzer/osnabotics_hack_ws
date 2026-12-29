@@ -882,51 +882,140 @@ class TestSheepAnchorStatic(unittest.TestCase):
                     "S5b OFF: no suppression (the gate defers to "
                     "the moving flag)")
 
-    # S6: the spin guard unit.  At escape start, min(left, right) from
-    # rotational_clearances < 0.7 m blocks the spin (streak back to 0,
-    # one-shot shag, no escape window) and the caller's legacy
-    # zero-command + recovery cooldown stays in effect (fail-open).
-    # Open sectors pass.  OFF: the base spins in the tight sector.
-    def test_s6_spin_guard_blocks_tight_sectors(self):
+    # S6: the spin guard SCOPE unit (B1-v2).  The anchor-static spin
+    # guard applies ONLY in confirmed timeout-anchor context: the switch
+    # is ON and >= 2 sheep-wait timeouts are registered at the same
+    # fresh spot (``_anchor_static_confirmed``) and the robot pose is
+    # within the re-hold radius of that spot (``_anchor_static_at_spot``)
+    # -- together the five required sub-conditions.  In that context a
+    # tight sector (min(L, R) < 0.7 m) blocks the spin (streak back to
+    # 0, one-shot shag + cumulative shagc, no escape window) and the
+    # caller's legacy zero-command + recovery cooldown stays in effect
+    # (fail-open).  Every UNCONFIRMED variant (count < 2, stale
+    # registration, pose off the spot, no pose) and the switch-OFF
+    # controller behave EXACTLY like OFF: the base spins in the tight
+    # sector, the (already incremented) streak is kept, and no shag /
+    # shagc is written.  Open sectors always pass.
+    def test_s6_spin_guard_scoped_to_confirmed_anchor(self):
         now = 10.0
         obs_tight = np.array([[0.4, 0.45, 0.5]])   # left 0.6021, right 12.0
         obs_open = np.empty((0, 3))
         p = core.ControllerParams()
-        _, _, ctrl_on = make_ctrl({"sheep_anchor_static_enable": True})
-        for obs, allowed in ((obs_tight, False), (obs_open, True)):
-            c = ctrl_on
+        spot = (1.49, -0.35)
+
+        def start(c, obs, pose_xy):
+            try:
+                return behavior._maybe_start_escape(
+                    c, obs, now, p, pose_xy=pose_xy)
+            except TypeError as exc:
+                raise AssertionError(
+                    "S6: behavior._maybe_start_escape(c, obstacles, "
+                    "now, p, *, pose_xy=None) is missing on the base "
+                    "(RED bridge)") from exc
+
+        no_pose = object()
+
+        def seed_ctx(c, count=2, stale=False, pose=no_pose):
+            """The confirmed-anchor context (anchor ON controller):
+            a registration at ``spot`` -- fresh (1 s old) unless
+            ``stale`` -- with ``count`` timeouts, and the matching
+            re-hold anchor; returns the pose to pass (inside the
+            radius by default; an explicit ``pose=None`` passes
+            through as no pose)."""
+            pos_t = (now - c._sheep_static_window - 1.0) if stale \
+                else now - 1.0
+            c._anchor_static_pos = (spot[0], spot[1], pos_t)
+            c._anchor_static_count = count
+            c._sheep_static_anchor = (spot[0], spot[1], now - 1.0)
+            if pose is no_pose:
+                pose = (spot[0] + 0.1, spot[1] + 0.1)
+            return pose
+
+        def fresh(on):
+            _, _, c = make_ctrl({"sheep_anchor_static_enable": True}
+                                if on else None)
             c._rb_streak = 2
             c.last_debug = {}
-            started = behavior._maybe_start_escape(c, obs, now, p)
-            if allowed:
-                self.assertTrue(started,
-                    "S6: open sectors must allow the spin")
-                self.assertAlmostEqual(abs(c._escape_omega),
-                                       p.escape_spin_rate, places=6)
-                self.assertEqual(c._escape_until,
-                                 now + p.escape_spin_time)
-            else:
-                self.assertFalse(started,
-                    "S6: min(L, R) < 0.7 m must block the spin "
-                    "(both sectors too tight for a bounded escape)")
-                self.assertEqual(c._rb_streak, 0,
-                    "S6: the guard resets the streak (fail-open to "
-                    "the legacy abort + cooldown); got %r"
-                    % (c._rb_streak,))
-                self.assertEqual(int(c.last_debug.get("shag", 0)), 1,
-                    "S6: the one-shot shag guard token is missing")
-                self.assertIsNone(c._escape_until,
-                    "S6: the guard must not open an escape window")
-        _, _, ctrl_off = make_ctrl(None)
-        c = ctrl_off
-        c._rb_streak = 2
-        c.last_debug = {}
-        self.assertTrue(behavior._maybe_start_escape(c, obs_tight,
-                                                     now, p),
-            "S6 OFF: the base must still spin in the tight sector "
-            "(no guard when the switch is OFF)")
+            return c
+
+        def assert_spin(c, label):
+            self.assertTrue(
+                started, "%s: the unconfirmed/OFF context must allow "
+                "the spin in the tight sector (no confirmed anchor -> "
+                "no guard)" % label)
+            self.assertAlmostEqual(abs(c._escape_omega),
+                                   p.escape_spin_rate, places=6,
+                msg="%s: the spin must be the OFF spin" % label)
+            self.assertEqual(c._escape_until, now + p.escape_spin_time,
+                msg="%s: the OFF escape window must open" % label)
+            self.assertEqual(c._rb_streak, 3,
+                "%s: the streak (2 + 1) must be KEPT (no guard "
+                "reset); got %r" % (label, c._rb_streak,))
+            self.assertNotIn("shag", c.last_debug,
+                msg="%s: no shag token without a confirmed anchor"
+                % label)
+            self.assertNotIn("shagc", c.last_debug,
+                msg="%s: no shagc token without a shag event" % label)
+
+        # (a) CONFIRMED anchor (count 2, fresh pos, pose at the spot)
+        # -> the guard blocks the tight-sector spin.
+        c = fresh(True)
+        pose_at = seed_ctx(c)
+        started = start(c, obs_tight, pose_at)
+        self.assertFalse(started,
+            "S6a: a confirmed anchor (count >= 2, fresh registration, "
+            "pose at the spot) must block the spin in the tight "
+            "sector")
+        self.assertEqual(c._rb_streak, 0,
+            "S6a: the guard resets the streak (fail-open to the "
+            "legacy abort + cooldown); got %r" % (c._rb_streak,))
+        self.assertEqual(int(c.last_debug.get("shag", 0)), 1,
+            "S6a: the one-shot shag guard token is missing")
+        self.assertIsNone(c._escape_until,
+            "S6a: the guard must not open an escape window")
+        self.assertEqual(int(c.last_debug.get("shagc", 0)), 1,
+            "S6a: shagc is the cumulative shag counter (B1-v2 "
+            "telemetry, ON-only)")
+        self.assertEqual(c._shag_count, 1,
+            "S6a: the _shag_count state must count the event")
+
+        # (b) CONFIRMED anchor + OPEN sectors: the guard is about the
+        # spin's sweep clearance only -- an open sector passes.
+        c = fresh(True)
+        pose_at = seed_ctx(c)
+        started = start(c, obs_open, pose_at)
+        self.assertTrue(started,
+            "S6b: open sectors must allow the spin even at a "
+            "confirmed anchor")
         self.assertAlmostEqual(abs(c._escape_omega), p.escape_spin_rate,
                                places=6)
+        self.assertEqual(c._escape_until, now + p.escape_spin_time)
+        self.assertNotIn("shag", c.last_debug)
+
+        # (c) UNCONFIRMED variants: exactly OFF behaviour (spin,
+        # streak kept, no shag / shagc).
+        for label, mutate in (
+                ("count=1",
+                 lambda c: seed_ctx(c, count=1)),
+                ("stale registration",
+                 lambda c: seed_ctx(c, stale=True)),
+                ("pose off the spot",
+                 lambda c: seed_ctx(
+                     c, pose=(spot[0] + 1.5, spot[1]))),
+                ("no pose",
+                 lambda c: seed_ctx(c, pose=None)),
+        ):
+            c = fresh(True)
+            pose_xy = mutate(c)
+            started = start(c, obs_tight, pose_xy)
+            assert_spin(c, label)
+
+        # (d) switch OFF: the base spins in the tight sector even with
+        # a fully seeded confirmed context (the guard never reads it).
+        c = fresh(False)
+        pose_at = seed_ctx(c)
+        started = start(c, obs_tight, pose_at)
+        assert_spin(c, "switch OFF")
 
     # S7: the _anchor_static_register_timeout helper: fresh spot ->
     # (anchor.xy, now)/1; same spot -> count 1 -> 2 (+ one-shot shas);
@@ -969,6 +1058,12 @@ class TestSheepAnchorStatic(unittest.TestCase):
             "S7: the same-spot second timeout counts to 2")
         self.assertEqual(int(c.last_debug.get("shas", 0)), 1,
             "S7: the 1 -> 2 transition writes the one-shot shas")
+        self.assertEqual(c._shas_count, 1,
+            "S7: the 1 -> 2 transition counts the shas once (B1-v2 "
+            "cumulative telemetry)")
+        self.assertEqual(int(c.last_debug.get("shasc", 0)), 1,
+            "S7: shasc is the cumulative shas counter, written with "
+            "the one-shot shas")
 
         # 3. cross spot: the spot moves -> reset to (anchor.xy, now), 1.
         c._sheep_static_anchor = (1.285, 0.8, 61.4)
@@ -1004,9 +1099,12 @@ class TestSheepAnchorStatic(unittest.TestCase):
         self.assertEqual(c._anchor_static_pos, (1.0, 2.0, 3.0),
             "S7: the anchor-None timeout is a no-op")
         self.assertEqual(c._anchor_static_count, 2)
+        self.assertEqual(c._shas_count, 1,
+            "S7: only the 1 -> 2 transition counted (cross-spot / "
+            "stale / anchor-None timeouts do not accumulate)")
 
-    # S8: reset() clears the registered spot state; the ctor-constant
-    # switch survives.
+    # S8: reset() clears the registered spot state and the B1-v2
+    # cumulative telemetry counters; the ctor-constant switch survives.
     def test_s8_reset_clears_state(self):
         mount = core.LidarMount()
         params = core.ControllerParams()
@@ -1014,15 +1112,30 @@ class TestSheepAnchorStatic(unittest.TestCase):
         plain._anchor_static_pos = (1.0, 2.0, 3.0)
         plain._anchor_static_count = 2
         plain._anchor_static_wait_confirmed = True
+        plain._shas_count = 3
+        plain._shag_count = 2
+        plain._eb_eg_count = 4
+        plain._eb_arm_count = 1
+        plain._eb_cancel_count = 5
         plain.reset()
         self.assertIsNone(plain._anchor_static_pos,
             "S8: reset() must clear the registered spot")
         self.assertEqual(plain._anchor_static_count, 0)
         self.assertFalse(plain._anchor_static_wait_confirmed)
+        self.assertEqual(
+            (plain._shas_count, plain._shag_count,
+             plain._eb_eg_count, plain._eb_arm_count,
+             plain._eb_cancel_count),
+            (0, 0, 0, 0, 0),
+            "S8: reset() must clear the cumulative telemetry "
+            "counters (shasc / shagc / egc / ebac / ebcc)")
         _, _, on = make_ctrl({"sheep_anchor_static_enable": True})
+        on._shas_count = 1
+        on._shag_count = 1
         on.reset()
         self.assertIs(on._anchor_static_enable, True,
             "S8: the switch is ctor-constant (survives reset)")
+        self.assertEqual((on._shas_count, on._shag_count), (0, 0))
 
     # S9: (c) hold selection.  Scene A, the wait LATCHES at 0.1 in both
     # halves (default confirm, full 15 s wait 0.1-15.0) and releases, so
@@ -1085,6 +1198,16 @@ class TestSheepAnchorStatic(unittest.TestCase):
                                  sheep_anchor_static_enable=True)
         self.assertIs(on._anchor_static_enable, True,
             "S10: the ctor kwarg must switch the state ON")
+        for c in (plain, on):
+            self.assertEqual(
+                (c._shas_count, c._shag_count,
+                 c._eb_eg_count, c._eb_arm_count,
+                 c._eb_cancel_count),
+                (0, 0, 0, 0, 0),
+                "S10: the B1-v2 cumulative telemetry counters must "
+                "exist on EVERY ctor (ON and OFF) and default to 0 "
+                "(zero counters write no key -> OFF stream "
+                "bit-identical)")
 
 
 if __name__ == "__main__":

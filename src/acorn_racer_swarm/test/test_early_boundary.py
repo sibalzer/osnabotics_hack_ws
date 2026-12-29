@@ -62,8 +62,16 @@ _DT = 0.1
 _RACER = _HERE.parent / "scripts" / "racer.py"
 
 # Candidate debug keys the gate may add (ON-only; never written when
-# the gate never fires).
-_CAND_KEYS = frozenset({"eg", "eb", "ebf", "ebc"})
+# the gate never fires).  The cumulative B1-v2 event counters
+# (egc/ebac/ebcc) are ON-only in the same sense: a zero counter writes
+# no key, so the all-OFF stream stays bit-identical.
+_CAND_KEYS = frozenset({"eg", "eb", "ebf", "ebc",
+                       "egc", "ebac", "ebcc"})
+
+# Anchor-static telemetry keys (ON-only with the default-ON
+# sheep_anchor_static_enable switch; the same zero-counter-writes-no-
+# key rule).  Part of the OFF-union key contract of T5/T7.
+_ANCHOR_TELEM_KEYS = frozenset({"shas", "shag", "shagc", "shasc"})
 
 # Behaviour-layer recovery-regime keys a gated scene may write when ON
 # diverges into recovery (rb/esc/rc/... that the same-scene OFF never
@@ -143,6 +151,11 @@ _KWS_OFF = dict(
 def _kws_on():
     kws = dict(_KWS_OFF)
     kws["early_boundary_gate"] = core.EarlyBoundaryGate()
+    # B1-v2: the measurement copy runs the anchor-static switch ON
+    # (node default sheep_anchor_static_enable=True); the T7 replays
+    # are re-pinned with this combination (guard-scoped: no confirmed
+    # anchor -> the guard can never fire in these fixtures).
+    kws["sheep_anchor_static_enable"] = True
     return kws
 
 
@@ -703,9 +716,11 @@ class T5WedgeScene(unittest.TestCase):
             d_off = r_off.rows[i][3]
             self.assertLessEqual(
                                  set(d) - set(d_off),
-                                 _CAND_KEYS | _STD_REGIME_KEYS,
-                                 "frame %d: only candidate or recovery-regime "
-                                 "keys may be added" % i)
+                                 _CAND_KEYS | _STD_REGIME_KEYS
+                                 | _ANCHOR_TELEM_KEYS,
+                                 "frame %d: only candidate, recovery-regime "
+                                 "or anchor-telemetry keys may be added"
+                                 % i)
         # prefix identity up to the first gate event
         first_eg = next(i for i, d in enumerate(r_on.dbg)
                         if d.get("eg") == 1)
@@ -781,10 +796,17 @@ _FIX_E95 = Path.home() / "acorn" / "fixtures" / "fr_outageA_04"
 
 def _replay(fixdir, make_core):
     """Open-loop replay of a fixture npz (sensor-frame points, odom
-    pose; the fixture's path-distance rule: += step when step < 1.0)."""
+    pose; the fixture's path-distance rule: += step when step < 1.0).
+
+    B1-v2: the controller runs the NODE params (the AST
+    declare_parameter defaults of scripts/racer.py), not the class
+    defaults of ``core.ControllerParams()`` -- the pre-B1-v2 class-
+    params replays drifted from the measured node (documented params
+    fix; the T7 pins are re-pinned accordingly, e95 OFF: 5 -> 4
+    reverse starts)."""
     frames = np.load(fixdir / "fixture.npz",
                       allow_pickle=True)["frames"]
-    ctrl = make_core(core.LidarMount(), core.ControllerParams())
+    ctrl = make_core(core.LidarMount(), node_params())
     path_dist, prev_xy = 0.0, None
     rows = []
     for fr in frames:
@@ -803,13 +825,22 @@ def _replay(fixdir, make_core):
 
 
 class T7ReplayA05E95(unittest.TestCase):
-    """Fixture replays (single-thread BLAS).  The OFF pins reproduce
-    the evidence table (a05: 6 reverse starts, e95: 5).  ON: every
-    reverse in the early/boundary context is replaced by a gate event
-    (e95: 0 reverse starts), while a05's three mid-run reverses in the
-    ungated context (path distance >= 100 m, straight, rear clear)
-    keep the legal reverse; at least one e95 gate arms the realign
-    window and is cancelled by the planner gap (eb/ebc).  The key
+    """Fixture replays (single-thread BLAS).
+
+    B1-v2 re-pin on the NODE params (racer.py defaults; the pre-B1-v2
+    class-defaults replays drifted from the measured node -- documented
+    params fix, e95 OFF: 5 -> 4 reverse starts).  The OFF pins
+    reproduce the evidence table (a05: 6 reverse starts, e95: 4).
+    ON = the EB gate + the default-ON anchor-static switch (the
+    measurement combination): every early/boundary-context reverse is
+    replaced by a gate event (e95: 0 reverse starts), while a05's two
+    mid-run reverses in the ungated context (path distance, straight,
+    rear clear) keep the legal reverse.  The anchor spin guard never
+    fires in these fixtures (no sheep-wait timeouts -> no confirmed
+    anchor -> the scoped guard degenerates to OFF), so the ON pins are
+    the anchor-OFF/EB-ON control combination -- including 0 shag
+    frames, where the pre-B1-v2 global guard fired twice in a05 (the
+    regression signature: 2 shag / 1 esc / deadlock).  The key
     contract is the OFF-union form (a gated scene may diverge into the
     recovery regime and write keys the same-scene OFF never writes),
     and the prefix stays identical to the OFF run up to the first
@@ -837,7 +868,7 @@ class T7ReplayA05E95(unittest.TestCase):
 
     @staticmethod
     def _rev_starts(rows):
-        return [(t, p[1]) for (t, v, w, pose, p, d) in rows
+        return [(round(t, 2), p[1]) for (t, v, w, pose, p, d) in rows
                 if p is not None and p[0] == "REVERSE"
                 and p[1].startswith("reverse_start")]
 
@@ -851,25 +882,50 @@ class T7ReplayA05E95(unittest.TestCase):
         return [t for (t, v, w, pose, p, d) in rows if d.get(key) == 1]
 
     @staticmethod
+    def _ebf_frames(rows):
+        """(t, free-length) of the realign arm frames (ebf is a rounded
+        free-length float, e.g. 3.0 -- never matched with == 1)."""
+        return [(t, d.get("ebf")) for (t, v, w, pose, p, d) in rows
+                if "ebf" in d]
+
+    @staticmethod
+    def _path_frames(rows, entry, issuing):
+        return [t for (t, v, w, pose, p, d) in rows
+                if p == (entry, issuing)]
+
+    @staticmethod
     def _key_contract(rows_on, rows_off):
         off_union = set()
         for row in rows_off:
             off_union |= set(row[5])
-        allowed = off_union | _CAND_KEYS | _STD_REGIME_KEYS
+        allowed = off_union | _CAND_KEYS | _STD_REGIME_KEYS \
+            | _ANCHOR_TELEM_KEYS
         for i, row_on in enumerate(rows_on):
             assert set(row_on[5]) <= allowed, \
-                "frame %d: key outside the OFF union + candidate and " \
-                "recovery-regime keys" % i
+                "frame %d: key outside the OFF union + candidate, " \
+                "recovery-regime and anchor-telemetry keys" % i
 
     @unittest.skipUnless(
         _FIX_A05.joinpath("fixture.npz").exists()
         and _FIX_E95.joinpath("fixture.npz").exists(),
         "outageA fixtures not present in this workspace")
     def test_off_pins(self):
-        self.assertEqual(len(self._rev_starts(self.a05_off)), 6,
-                         "a05 OFF: the evidence pins 6 reverse starts")
-        self.assertEqual(len(self._rev_starts(self.e95_off)), 5,
-                         "e95 OFF: the evidence pins 5 reverse starts")
+        self.assertEqual(self._rev_starts(self.a05_off), [
+            (28.33, "reverse_start_holdend"),
+            (34.05, "reverse_start_holdend"),
+            (40.70, "reverse_start_holdend"),
+            (65.87, "reverse_start_holdend"),
+            (72.53, "reverse_start_holdend"),
+            (78.56, "reverse_start_holdend")],
+            "a05 OFF (node params): 6 reverse starts, all hold-end "
+            "(evidence pin)")
+        self.assertEqual(self._rev_starts(self.e95_off), [
+            (92.19, "reverse_start_holdend"),
+            (104.26, "reverse_start_stuck"),
+            (109.87, "reverse_start_holdend"),
+            (115.38, "reverse_start_holdend")],
+            "e95 OFF (node params): 4 reverse starts (the pre-B1-v2 "
+            "class-defaults replay had 5 -- documented params fix)")
 
     @unittest.skipUnless(
         _FIX_A05.joinpath("fixture.npz").exists()
@@ -878,32 +934,121 @@ class T7ReplayA05E95(unittest.TestCase):
     def test_on_gates_every_reverse(self):
         a05_on = self._on("a05")
         e95_on = self._on("e95")
-        rev_a05 = [(round(t, 2), issuing)
-                   for (t, issuing) in self._rev_starts(a05_on)]
-        self.assertEqual(rev_a05, [
-            (69.62, "reverse_start_holdend"),
-            (71.59, "reverse_start_stuck"),
-            (78.87, "reverse_start_orbit")],
-            "a05 ON: exactly the three ungated-context reverses "
-            "survive (mid-run path distance, straight, rear clear)")
-        self.assertEqual(len(self._rev_starts(e95_on)), 0,
+        self.assertEqual(self._rev_starts(a05_on), [
+            (70.03, "reverse_start_holdend"),
+            (72.01, "reverse_start_stuck")],
+            "a05 ON (EB + anchor ON): exactly the two ungated-context "
+            "reverses survive (mid-run path distance, straight, rear "
+            "clear) -- the anchor-OFF/EB-ON control combination")
+        self.assertEqual(self._rev_starts(e95_on), [],
                          "e95 ON: every reverse start is early and must "
                          "be gated")
-        self.assertGreaterEqual(len(self._eg_frames(a05_on)), 6,
-                                "a05 ON: one gate event per OFF reverse "
-                                "start (at least)")
-        self.assertGreaterEqual(len(self._eg_frames(e95_on)), 5,
-                                "e95 ON: one gate event per OFF reverse "
-                                "start (at least)")
-        self.assertGreaterEqual(len(self._key_frames(e95_on, "eb")), 1,
-                                "e95 ON: the realign window must arm at "
-                                "least once (probe free >= 1.8 m)")
-        self.assertGreaterEqual(len(self._key_frames(e95_on, "ebc")), 1,
-                                "e95 ON: at least one window is cancelled "
-                                "by the planner gap (command handed "
-                                "back)")
+        self.assertEqual(self._eg_frames(a05_on),
+            [28.33, 28.85, 34.05, 34.57, 40.7, 41.22, 65.87, 78.56,
+             79.08],
+            "a05 ON: 9 gate events (evidence pin)")
+        self.assertEqual(self._eg_frames(e95_on),
+            [92.19, 92.82, 104.26, 104.78, 105.3, 109.87, 110.5,
+             115.38, 115.9],
+            "e95 ON: 9 gate events (evidence pin)")
+        self.assertEqual(self._key_frames(a05_on, "eb"),
+            [34.57, 34.67],
+            "a05 ON: one realign window (arm + hold frame)")
+        self.assertEqual(self._ebf_frames(a05_on), [(34.57, 3.0)],
+            "a05 ON: the arm's free-length token (probe free 3.0 m)")
+        self.assertEqual(self._key_frames(a05_on, "ebc"), [34.78],
+            "a05 ON: the window is cancelled by the planner gap")
+        self.assertEqual(self._key_frames(e95_on, "eb"),
+            [92.82, 105.3, 115.9],
+            "e95 ON: three realign arms (probe free >= 1.8 m)")
+        self.assertEqual(self._ebf_frames(e95_on),
+            [(92.82, 4.5), (105.3, 4.25), (115.9, 4.0)],
+            "e95 ON: the arms' free-length tokens")
+        self.assertEqual(self._key_frames(e95_on, "ebc"),
+            [92.92, 105.4, 116.01],
+            "e95 ON: every window is cancelled by the planner gap "
+            "(command handed back)")
+        # esc: a05's spin bursts equal the anchor-OFF/EB-ON control
+        # combination -- the guard must never fire here (no confirmed
+        # anchor in the fixture).
+        self.assertEqual(self._key_frames(a05_on, "esc"),
+            [28.85, 41.22, 66.39, 66.5, 66.7, 66.81, 66.91, 67.02,
+             67.12],
+            "a05 ON: 9 spin starts -- the anchor-OFF/EB-ON control "
+            "combination")
+        self.assertEqual(self._key_frames(e95_on, "esc"), [],
+                         "e95 ON: no spin (the gated context never "
+                         "reaches the escape)")
+        # B1 regression pin: the pre-B1-v2 GLOBAL anchor spin guard
+        # fired twice in the a05 ON replay (shag frames at 41.22 /
+        # 66.39 -> 2 shag / 1 esc / the deadlock signature).  Guard-
+        # scoped: no confirmed anchor exists in these fixtures, so the
+        # guard must never fire.
+        self.assertEqual(self._key_frames(a05_on, "shag"), [],
+            "a05 ON: the spin guard must never fire (no confirmed "
+            "anchor in this fixture) -- the B1 global guard fired "
+            "twice here")
+        self.assertEqual(self._key_frames(e95_on, "shag"), [],
+            "e95 ON: the spin guard must never fire (no confirmed "
+            "anchor in this fixture)")
         self._key_contract(a05_on, self.a05_off)
         self._key_contract(e95_on, self.e95_off)
+
+    @unittest.skipUnless(
+        _FIX_A05.joinpath("fixture.npz").exists()
+        and _FIX_E95.joinpath("fixture.npz").exists(),
+        "outageA fixtures not present in this workspace")
+    def test_on_cumulative_counters(self):
+        """B1-v2 telemetry: the ON-only cumulative event counters
+        (egc / ebac / ebcc) end at the event counts (eg == gate
+        events; ebac == realign_start paths -- the eb=1 key also marks
+        the hold frames, so the COUNTER is the arm count, not the eb
+        key count; ebcc == eb_cancel paths); a zero counter writes no
+        key at all, so the prefix frames and the all-OFF stream stay
+        bit-identical."""
+        for rows_on, label in ((self._on("a05"), "a05"),
+                               (self._on("e95"), "e95")):
+            first_eg = next(i for i, row in enumerate(rows_on)
+                             if row[5].get("eg") == 1)
+            for i in range(first_eg):
+                d = rows_on[i][5]
+                for key in ("egc", "ebac", "ebcc"):
+                    self.assertNotIn(key, d,
+                                      "%s prefix frame %d: %s must not "
+                                      "be written before the first "
+                                      "gate event (zero counter writes "
+                                      "no key)" % (label, i, key))
+            seq = [d["egc"] for (t, v, w, pose, p, d) in rows_on
+                    if "egc" in d]
+            self.assertTrue(seq,
+                            "%s: egc must be written once the first "
+                            "gate event happened" % label)
+            self.assertEqual(seq, sorted(seq),
+                             "%s: egc is cumulative (non-decreasing)"
+                             % label)
+            self.assertEqual(
+                seq[-1], len(self._eg_frames(rows_on)),
+                "%s: egc must end at the gate-event count" % label)
+            d_last = rows_on[-1][5]
+            self.assertEqual(
+                d_last.get("egc"), len(self._eg_frames(rows_on)),
+                "%s: the last frame carries the full egc count"
+                % label)
+            self.assertEqual(
+                d_last.get("ebac"),
+                len(self._path_frames(
+                    rows_on, "REALIGN", "realign_start")),
+                "%s: ebac must end at the realign_start count"
+                % label)
+            self.assertEqual(
+                d_last.get("ebcc"),
+                len(self._path_frames(rows_on, "DRIVE", "eb_cancel")),
+                "%s: ebcc must end at the eb_cancel count" % label)
+            for i, (t, v, w, pose, p, d) in enumerate(rows_on):
+                self.assertNotIn("shagc", d,
+                                 "%s frame %d: no shag event in these "
+                                 "fixtures, so shagc must never be "
+                                 "written (ON-only)" % (label, i))
 
     @unittest.skipUnless(
         _FIX_A05.joinpath("fixture.npz").exists()

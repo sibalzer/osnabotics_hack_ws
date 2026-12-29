@@ -680,5 +680,89 @@ class CloudQoSReliableDepth1Tests(unittest.TestCase):
             len([s for s in node.subs if s.topic == "/ouster/points"]), 1)
 
 
+class CmdLogSuffixTests(unittest.TestCase):
+    """B1-v2: the ON-only telemetry blocks in the 1 Hz cmd log line.
+
+    The line keeps the legacy core format byte-identical; the one-shot
+    and cumulative tokens are appended as an ``extra`` suffix in a
+    fixed order: the start-escape guard block, the anchor-static block
+    (shas/shag/shagc/shasc), then the early-boundary block
+    (eg/eb/ebf/ebc/egc/ebac/ebcc), and finally the ON-only ``ncf``
+    marker (only present on NO_CLOUD fallback frames).  A node with
+    every switch OFF logs the byte-identical pre-B1-v2 line (no
+    suffix), even when the debug dict carries the telemetry keys --
+    the blocks are gated on the NODE switches, not on dict presence."""
+
+    BASE_LINE = ("cmd=(0.10, 0.20) pose=(0.00, 0.00, 0.00) dbg "
+                 "n=- L=- R=- k=- kc=- free=- v=- w=- gs=- "
+                 "shw=- shsw=- shc=- shb=- rec=- rn=- rhold=- rb=- "
+                 "rc=- roy=- esc=- escx=- shd=- dist=0.0")
+
+    @staticmethod
+    def _log_line(node, debug):
+        node.controller.last_command = (0.10, 0.20)
+        node.controller.last_debug = dict(debug)
+        node._maybe_log()
+        infos = [msg for (level, msg) in node.logger.records
+                 if level == "info"]
+        assert infos, "no info record emitted"
+        return infos[-1]
+
+    def test_anchor_block_carries_cumulative_counters(self):
+        # The default node: guard ON, anchor ON, EB OFF.
+        node = make_racer()
+        debug = {"gg": 1, "mr": 0, "sg": 1, "rowok": 2, "lost": 0,
+                 "ret": -1, "cb": 0, "sd": 0,
+                 "shas": 1, "shag": 0, "shagc": 3, "shasc": 2}
+        line = self._log_line(node, debug)
+        self.assertEqual(
+            line,
+            self.BASE_LINE
+            + " gg=1 mr=0 sg=1 rowok=2 lost=0 ret=-1 cb=0 sd=0"
+            + " shas=1 shag=0 shagc=3 shasc=2",
+            "anchor-ON node: the anchor block must carry the "
+            "cumulative shagc/shasc counters after shas/shag")
+        self.assertNotIn(" eg=", line,
+                         "anchor-ON node: no EB block without the "
+                         "early_boundary_enable switch")
+
+    def test_eb_block_between_anchor_and_ncf(self):
+        node = make_racer(overrides={"early_boundary_enable": True})
+        debug = {"gg": 0, "mr": 1, "sg": 1, "rowok": 3, "lost": 1,
+                 "ret": 0, "cb": 1, "sd": 1,
+                 "shas": 0, "shag": 1, "shagc": 1, "shasc": 4,
+                 "eg": 1, "eb": 1, "ebf": 3.0, "ebc": 1,
+                 "egc": 9, "ebac": 2, "ebcc": 1,
+                 "ncf": 1}
+        line = self._log_line(node, debug)
+        expected_extra = (" gg=0 mr=1 sg=1 rowok=3 lost=1 ret=0 cb=1 sd=1"
+                          " shas=0 shag=1 shagc=1 shasc=4"
+                          " eg=1 eb=1 ebf=3.0 ebc=1 egc=9 ebac=2 ebcc=1"
+                          " ncf=1")
+        self.assertEqual(line, self.BASE_LINE + expected_extra,
+                         "EB-ON node: the EB block (eg/eb/ebf/ebc/"
+                         "egc/ebac/ebcc) must sit between the anchor "
+                         "block and the ncf marker")
+        self.assertLess(line.index("shasc=4"), line.index(" eg=1"))
+        self.assertLess(line.index("ebcc=1"), line.index(" ncf=1"))
+
+    def test_fully_off_line_stays_byte_identical(self):
+        node = make_racer(overrides={
+            "start_escape_guard_enable": False,
+            "sheep_anchor_static_enable": False,
+            "early_boundary_enable": False})
+        # The debug dict carries every telemetry key -- the line must
+        # still be the plain pre-B1-v2 format (gated on the node
+        # switches, not on dict presence).
+        debug = {"shas": 1, "shag": 1, "shagc": 5, "shasc": 6,
+                 "eg": 1, "eb": 1, "ebf": 4.0, "ebc": 1,
+                 "egc": 9, "ebac": 2, "ebcc": 3}
+        line = self._log_line(node, debug)
+        self.assertEqual(line, self.BASE_LINE,
+                         "all-OFF node: the cmd log line must stay "
+                         "byte-identical (no gg/anchor/EB suffix, no "
+                         "ncf marker)")
+
+
 if __name__ == "__main__":
     unittest.main()

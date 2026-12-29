@@ -119,6 +119,15 @@ class SwarmRacer(Node):
         self.sheep_timeout_decay_reset_path = float(
             self.declare_parameter("sheep_timeout_decay_reset_path",
                                     20.0).value)
+        # Q-OUTAGE2-01: the in-row recovery escalation switch (NOT a
+        # ControllerParams field: the pinned characterization asdict block
+        # must not grow; same convention as start_escape_guard_enable).
+        # Default OFF (released baseline); a measurement copy enables it
+        # explicitly via the parameter.  See
+        # behavior._inrow_escalation_step / core.InRowRecoveryEscalation.
+        self.inrow_recovery_escalation_enable = bool(
+            self.declare_parameter("inrow_recovery_escalation_enable",
+                                     False).value)
         self.controller = core.ControllerCore(
             self.mount, self.params,
             start_escape_guard=(core.StartEscapeGuard()
@@ -130,7 +139,10 @@ class SwarmRacer(Node):
             sheep_static_rehold_radius=self.sheep_static_rehold_radius,
             sheep_edge_confirm_enable=self.sheep_edge_confirm_enable,
             sheep_timeout_decay_enable=self.sheep_timeout_decay_enable,
-            sheep_timeout_decay_reset_path=self.sheep_timeout_decay_reset_path)
+            sheep_timeout_decay_reset_path=self.sheep_timeout_decay_reset_path,
+            inrow_recovery_escalation=(
+                core.InRowRecoveryEscalation()
+                if self.inrow_recovery_escalation_enable else None))
 
         # RViz debug visualization (dev only; OFF in every scored run).
         # When OFF no module is imported, no publisher is created and no
@@ -514,6 +526,11 @@ class SwarmRacer(Node):
                          d.get("sg", "-"), d.get("rowok", "-"),
                          d.get("lost", "-"), d.get("ret", "-"),
                          d.get("cb", "-"), d.get("sd", "-")))
+        if self.inrow_recovery_escalation_enable:
+            extra = (extra + " ire=%s ired=%s iren=%s irea=%s irrc=%s"
+                      % (d.get("ire", "-"), d.get("ired", "-"),
+                         d.get("iren", "-"), d.get("irea", "-"),
+                         d.get("irrc", "-")))
         self.get_logger().info(
             "cmd=(%.2f, %.2f) pose=(%.2f, %.2f, %.2f) dbg n=%s L=%s R=%s k=%s kc=%s free=%s v=%s w=%s gs=%s shw=%s shsw=%s shc=%s shb=%s rec=%s rn=%s rhold=%s rb=%s rc=%s roy=%s esc=%s escx=%s shd=%s dist=%.1f%s"
             % (v, w, self.pose[0], self.pose[1], self.pose[2],
